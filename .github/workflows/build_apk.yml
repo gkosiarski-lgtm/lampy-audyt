@@ -29,23 +29,21 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Create Android platform files if missing
-        run: flutter create --platforms=android .
+      - name: Create Android platform files
+        run: flutter create --platforms=android --project-name lampy_audyt .
 
       - name: Patch AndroidManifest permissions and minSdk
         run: |
-          python3 -c '
+          python3 - << 'EOF'
           import re
           manifest_path = "android/app/src/main/AndroidManifest.xml"
           with open(manifest_path, "r", encoding="utf-8") as f:
               content = f.read()
-          perms = """
-              <uses-permission android:name="android.permission.CAMERA" />
+          perms = """    <uses-permission android:name="android.permission.CAMERA" />
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
               <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
-          """
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />"""
           if "android.permission.CAMERA" not in content:
               content = content.replace("<application", perms + "\n    <application", 1)
           with open(manifest_path, "w", encoding="utf-8") as f:
@@ -60,7 +58,7 @@ jobs:
                       f.write(g)
               except FileNotFoundError:
                   pass
-          '
+          EOF
 
       - name: Build Release APK
         run: flutter build apk --release
@@ -70,4 +68,3 @@ jobs:
         with:
           name: LampyAudyt-Android-APK
           path: build/app/outputs/flutter-apk/app-release.apk
-
