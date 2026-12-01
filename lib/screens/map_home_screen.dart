@@ -3,8 +3,9 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:pdfx/pdfx.dart';
+import 'package:printing/printing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:syncfusion_flutter_pdf/pdf.dart' as sf_pdf;
 import '../models/lamp_record.dart';
 import '../services/google_sync_service.dart';
 import '../services/local_db.dart';
@@ -34,9 +35,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
 
   List<LampPin> _pagePins = [];
   Map<String, LampStatus> _statusesMap = {};
-  LampPin? _lastDonePin; // pulsujący znacznik ostatniej zrobionej oprawy
+  LampPin? _lastDonePin;
 
-  String? _pendingNewLampIdToPlace; // tryb wskazywania palcem nowego punktu na mapie
+  String? _pendingNewLampIdToPlace;
   int _pendingSyncCount = 0;
   bool _syncing = false;
 
@@ -80,22 +81,22 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
   Future<void> _loadPdfPage(String pdfName, int pageIndex) async {
     final appDir = await getApplicationDocumentsDirectory();
     final filePath = p.join(appDir.path, 'rzuty_pdf', pdfName);
-    if (!File(filePath).existsSync()) return;
+    final file = File(filePath);
+    if (!file.existsSync()) return;
 
-    final doc = await PdfDocument.openFile(filePath);
-    final safePage = pageIndex.clamp(0, doc.pagesCount - 1);
-    final page = await doc.getPage(safePage + 1); // pdfx używa 1-based pageNumber
+    final pdfBytes = await file.readAsBytes();
+    final sfDoc = sf_pdf.PdfDocument(inputBytes: pdfBytes);
+    final pagesCount = sfDoc.pages.count;
+    final safePage = pageIndex.clamp(0, pagesCount - 1);
+    final pageW = sfDoc.pages[safePage].size.width;
+    final pageH = sfDoc.pages[safePage].size.height;
+    sfDoc.dispose();
 
-    // Render w wysokiej rozdzielczości do płynnego powiększania szczegółów na dużych planach
-    const double renderScale = 2.5;
-    final pageImage = await page.render(
-      width: page.width * renderScale,
-      height: page.height * renderScale,
-      format: PdfPageImageFormat.png,
-      backgroundColor: '#FFFFFF',
-    );
-    await page.close();
-    await doc.close();
+    Uint8List? renderedPng;
+    await for (final raster in Printing.raster(pdfBytes, pages: [safePage], dpi: 180)) {
+      renderedPng = await raster.toPng();
+      break;
+    }
 
     final pins = await LocalDb.instance.getPinsForPage(pdfName, safePage);
     final statuses = await LocalDb.instance.getAllStatusesMap();
@@ -103,10 +104,10 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
     setState(() {
       _selectedPdf = pdfName;
       _selectedPage = safePage;
-      _totalPages = doc.pagesCount;
-      _pdfPageWidth = page.width;
-      _pdfPageHeight = page.height;
-      _renderedPageBytes = pageImage?.bytes;
+      _totalPages = pagesCount;
+      _pdfPageWidth = pageW;
+      _pdfPageHeight = pageH;
+      _renderedPageBytes = renderedPng;
       _pagePins = pins;
       _statusesMap = statuses;
     });
@@ -148,10 +149,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
         builder: (ctx) => AlertDialog(
           title: Text('Nie znaleziono $scannedId na mapie'),
           content: const Text(
-            'Co chcesz zrobić?
-'
-            '1. Wskaż palcem nowe miejsce na planie i dodaj oprawę.
-'
+            'Co chcesz zrobić?\n'
+            '1. Wskaż palcem nowe miejsce na planie i dodaj oprawę.\n'
             '2. Lub kliknij istniejącą lampę na planie, aby podmienić jej numer.',
           ),
           actions: [
@@ -196,7 +195,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
         _lastDonePin = pin;
       });
 
-      // Próba synchronizacji w tle jeśli jest internet
       _syncNow(silent: true);
     }
   }
@@ -322,7 +320,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
             )
           : Column(
               children: [
-                // Pasek wyboru pliku PDF i strony
                 Container(
                   color: Colors.grey.shade200,
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -332,7 +329,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
                         child: DropdownButton<String>(
                           isExpanded: true,
                           value: _selectedPdf,
-                          items: _pdfNames.map((n) => DropdownMenuItem(value: n, child: Text(n, overflow: TextOverflow.ellipsis))).toList(),
+                          items: _pdfNames
+                              .map((n) => DropdownMenuItem(value: n, child: Text(n, overflow: TextOverflow.ellipsis)))
+                              .toList(),
                           onChanged: (v) {
                             if (v != null) _loadPdfPage(v, 0);
                           },
@@ -374,7 +373,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
                     ),
                   ),
 
-                // Interaktywna mapa PDF + natychmiastowe ramki GPU
                 Expanded(
                   child: _renderedPageBytes == null
                       ? const Center(child: CircularProgressIndicator())
