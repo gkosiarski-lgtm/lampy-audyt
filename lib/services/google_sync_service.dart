@@ -136,12 +136,11 @@ class GoogleSyncService {
         importedCount++;
       }
 
-      // Odczyt pozycji spoza bazy (kolumna M + współrzędne mapy jeśli dodane z terenu)
       final outVal = cellStr(idxOutBase);
       if (outVal.isNotEmpty) {
         final outComment = cellStr(idxOutBase + 1);
         final outAuthor = cellStr(idxOutBase + 2);
-        final pinMeta = cellStr(idxOutBase + 3); // format: PDF_NAME|PAGE|X|Y|ID
+        final pinMeta = cellStr(idxOutBase + 3);
 
         final mId = RegExp(r'\[([0-9A-F-]{12,17})\]', caseSensitive: false).firstMatch(outVal);
         final extractedId = mId != null ? IdUtils.formatMacId(mId.group(1)!) : outVal;
@@ -196,7 +195,8 @@ class GoogleSyncService {
       }
     }
 
-    return 'Zsynchronizowano $importedCount opraw z Excela ($dailyName).';
+    final todayTag = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    return 'Zsynchronizowano $importedCount opraw z Excela (Wymiana_Baterii_$todayTag.xlsx).';
   }
 
   /// Wysyła kolejkę offline (zdjęcia na Google Drive + dopisanie wierszy/komórek do dziennego Excela)
@@ -227,7 +227,6 @@ class GoogleSyncService {
     final targetFileId = await _ensureDailyExcelFileOnDrive(api, folderId, baseExcelId);
     if (targetFileId == null) return 'Błąd dostępu do dziennego arkusza.';
 
-    // 1. Wysyłka zdjęć na Google Drive
     final Map<int, String> uploadedLinks = {};
     for (final item in pending) {
       if (item.photoLocalPath.isNotEmpty && File(item.photoLocalPath).existsSync()) {
@@ -245,7 +244,6 @@ class GoogleSyncService {
       }
     }
 
-    // 2. Pobranie najświeższej wersji pliku Excel z Dysku Google (aby nie nadpisać zmian kolegi)
     final media = await api.files.get(targetFileId, downloadOptions: drive.DownloadOptions.fullMedia) as drive.Media;
     final List<int> bytes = [];
     await for (final chunk in media.stream) {
@@ -265,7 +263,6 @@ class GoogleSyncService {
     final idxAuthor = idxPhoto + 2;
     final idxOutBase = IdUtils.colLetterToIndex(colOutBase);
 
-    // Nagłówki jeśli puste
     void ensureHeader(int colIdx, String title) {
       final cell = sheet.cell(CellIndex.indexByColumnRow(columnIndex: colIdx, rowIndex: 0));
       if (cell.value == null || cell.value.toString().trim().isEmpty) {
@@ -281,7 +278,6 @@ class GoogleSyncService {
     ensureHeader(idxOutBase + 2, 'Autor (spoza bazy)');
     ensureHeader(idxOutBase + 3, 'Współrzędne mapy');
 
-    // Mapa wierszy po kolumnie B i C
     final Map<String, int> rowById = {};
     for (int r = 1; r < sheet.maxRows; r++) {
       final row = sheet.rows[r];
@@ -325,7 +321,6 @@ class GoogleSyncService {
               TextCellValue(item.author);
         }
       } else {
-        // Dopisanie do sekcji "Spoza bazy" (pierwszy wolny wiersz w kolumnie idxOutBase)
         int freeRow = 1;
         while (freeRow < sheet.maxRows) {
           final v = sheet.cell(CellIndex.indexByColumnRow(columnIndex: idxOutBase, rowIndex: freeRow)).value;
@@ -361,7 +356,6 @@ class GoogleSyncService {
       }
     }
 
-    // 3. Zapis i wysyłka zaktualizowanego pliku .xlsx na Dysk Google
     final updatedBytes = excel.encode();
     if (updatedBytes != null) {
       final tmpDir = await getTemporaryDirectory();
