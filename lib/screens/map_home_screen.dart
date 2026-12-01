@@ -5,7 +5,6 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:printing/printing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:syncfusion_flutter_pdf/pdf.dart' as sf_pdf;
 import '../models/lamp_record.dart';
 import '../services/google_sync_service.dart';
 import '../services/local_db.dart';
@@ -29,6 +28,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
   int _selectedPage = 0;
   int _totalPages = 1;
 
+  // Bufor w pamięci RAM dla wyrenderowanych stron PDF (klucz: "nazwa.pdf_0")
+  final Map<String, Uint8List> _pageImageCache = {};
   Uint8List? _renderedPageBytes;
   double _pdfPageWidth = 1000;
   double _pdfPageHeight = 1000;
@@ -40,6 +41,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
   String? _pendingNewLampIdToPlace;
   int _pendingSyncCount = 0;
   bool _syncing = false;
+  bool _loadingMap = false;
 
   @override
   void initState() {
@@ -64,6 +66,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
     final statuses = await LocalDb.instance.getAllStatusesMap();
     final qCount = await LocalDb.instance.getPendingCount();
 
+    if (!mounted) return;
     setState(() {
       _pdfNames = pdfs;
       _statusesMap = statuses;
@@ -79,44 +82,77 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
   }
 
   Future<void> _loadPdfPage(String pdfName, int pageIndex) async {
-    final appDir = await getApplicationDocumentsDirectory();
-    final filePath = p.join(appDir.path, 'rzuty_pdf', pdfName);
-    final file = File(filePath);
-    if (!file.existsSync()) return;
-
-    final pdfBytes = await file.readAsBytes();
-    final sfDoc = sf_pdf.PdfDocument(inputBytes: pdfBytes);
-    final pagesCount = sfDoc.pages.count;
-    final safePage = pageIndex.clamp(0, pagesCount - 1);
-    final pageW = sfDoc.pages[safePage].size.width;
-    final pageH = sfDoc.pages[safePage].size.height;
-    sfDoc.dispose();
-
-    Uint8List? renderedPng;
-    await for (final raster in Printing.raster(pdfBytes, pages: [safePage], dpi: 180)) {
-      renderedPng = await raster.toPng();
-      break;
-    }
-
-    final pins = await LocalDb.instance.getPinsForPage(pdfName, safePage);
-    final statuses = await LocalDb.instance.getAllStatusesMap();
-
+    if (_loadingMap) return;
     setState(() {
+      _loadingMap = true;
       _selectedPdf = pdfName;
-      _selectedPage = safePage;
-      _totalPages = pagesCount;
-      _pdfPageWidth = pageW;
-      _pdfPageHeight = pageH;
-      _renderedPageBytes = renderedPng;
-      _pagePins = pins;
-      _statusesMap = statuses;
+      _selectedPage = pageIndex;
     });
+
+    try {
+      final pins = await LocalDb.instance.getPinsForPage(pdfName, pageIndex);
+      final statuses = await LocalDb.instance.getAllStatusesMap();
+
+      double pageW = _pdfPageWidth;
+      double pageH = _pdfPageHeight;
+      if (pins.isNotEmpty) {
+        pageW = pins.first.pageWidth;
+        pageH = pins.first.pageHeight;
+      }
+
+      final cacheKey = '${pdfName}_$pageIndex';
+      Uint8List? renderedPng = _pageImageCache[cacheKey];
+
+      if (renderedPng == null) {
+        final appDir = await getApplicationDocumentsDirectory();
+        final filePath = p.join(appDir.path, 'rzuty_pdf', pdfName);
+        final file = File(filePath);
+        if (!file.existsSync()) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Brak pliku $pdfName w pamięci — wczytaj go ponownie w Ustawieniach.')),
+            );
+          }
+          return;
+        }
+
+        final pdfBytes = await file.readAsBytes();
+        // Niższe, bezpieczne dla RAM telefonu DPI (110 zamiast 150) — 2x mniejsze zużycie pamięci przy dużych rzutach
+        await for (final raster in Printing.raster(pdfBytes, pages: [pageIndex], dpi: 110)) {
+          renderedPng = await raster.toPng();
+          break;
+        }
+        if (renderedPng != null) {
+          _pageImageCache[cacheKey] = renderedPng;
+        }
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _pdfPageWidth = pageW;
+        _pdfPageHeight = pageH;
+        _renderedPageBytes = renderedPng;
+        _pagePins = pins;
+        _statusesMap = statuses;
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Błąd ładowania planu $pdfName: $e')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _loadingMap = false);
+      }
+    }
   }
 
   void _focusOnPin(LampPin pin) {
+    if (!mounted) return;
     final screenW = MediaQuery.of(context).size.width;
     final screenH = MediaQuery.of(context).size.height - 180;
-    const double targetScale = 3.2;
+    const double targetScale = 2.8;
 
     final cx = (pin.x0 + pin.x1) / 2;
     final cy = (pin.y0 + pin.y1) / 2;
@@ -133,9 +169,22 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
     final scannedId = await Navigator.of(context).push<String>(
       MaterialPageRoute(builder: (_) => const ScannerScreen()),
     );
-    if (scannedId == null || scannedId.isEmpty) return;
+    if (scannedId == null || scannedId.isEmpty || !mounted) return;
 
-    final pin = await LocalDb.instance.findPinByAnyId(scannedId);
+    await Future.delayed(const Duration(milliseconds: 200));
+    if (!mounted) return;
+
+    LampPin? pin;
+    final normQuery = scannedId.trim().toLowerCase();
+    for (final pItem in _pagePins) {
+      if (pItem.rawId.toLowerCase() == normQuery || pItem.currentId.toLowerCase() == normQuery) {
+        pin = pItem;
+        break;
+      }
+    }
+    pin ??= await LocalDb.instance.findPinByAnyId(scannedId);
+
+    if (!mounted) return;
     if (pin != null) {
       if (pin.pdfName != _selectedPdf || pin.pageIndex != _selectedPage) {
         await _loadPdfPage(pin.pdfName, pin.pageIndex);
@@ -143,7 +192,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
       _focusOnPin(pin);
       await _openLampActionSheet(pin, prefilledScannedId: scannedId);
     } else {
-      if (!mounted) return;
       showDialog(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -172,6 +220,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
   }
 
   Future<void> _openLampActionSheet(LampPin pin, {String? prefilledScannedId}) async {
+    if (!mounted) return;
     final existingStatus = _statusesMap[pin.rawId.toLowerCase()] ?? _statusesMap[pin.displayId.toLowerCase()];
     final result = await showModalBottomSheet<LampStatus>(
       context: context,
@@ -183,7 +232,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
       ),
     );
 
-    if (result != null) {
+    if (result != null && mounted) {
       final updatedPins = await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage);
       final updatedStatuses = await LocalDb.instance.getAllStatusesMap();
       final qCount = await LocalDb.instance.getPendingCount();
@@ -223,6 +272,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
     await LocalDb.instance.insertOrUpdateManualPin(newPin);
     final updatedPins = await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage);
 
+    if (!mounted) return;
     setState(() {
       _pendingNewLampIdToPlace = null;
       _pagePins = updatedPins;
@@ -242,14 +292,19 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
           ? await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage)
           : <LampPin>[];
 
+      if (!mounted) return;
       setState(() {
         _statusesMap = statuses;
         _pendingSyncCount = qCount;
         _pagePins = pins;
       });
 
-      if (!silent && mounted) {
+      if (!silent) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      }
+    } catch (e) {
+      if (!silent && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Błąd synchronizacji: $e')));
       }
     } finally {
       if (mounted) setState(() => _syncing = false);
@@ -302,6 +357,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
             icon: const Icon(Icons.settings),
             onPressed: () async {
               await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
+              _pageImageCache.clear();
               await _initWorkspace();
             },
           ),
@@ -332,22 +388,20 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
                           items: _pdfNames
                               .map((n) => DropdownMenuItem(value: n, child: Text(n, overflow: TextOverflow.ellipsis)))
                               .toList(),
-                          onChanged: (v) {
-                            if (v != null) _loadPdfPage(v, 0);
-                          },
+                          onChanged: _loadingMap
+                              ? null
+                              : (v) {
+                                  if (v != null && v != _selectedPdf) {
+                                    _loadPdfPage(v, 0);
+                                  }
+                                },
                         ),
                       ),
-                      if (_totalPages > 1) ...[
-                        IconButton(
-                          icon: const Icon(Icons.chevron_left),
-                          onPressed: _selectedPage > 0 ? () => _loadPdfPage(_selectedPdf, _selectedPage - 1) : null,
+                      if (_loadingMap)
+                        const Padding(
+                          padding: EdgeInsets.only(left: 8),
+                          child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
                         ),
-                        Text('Str. ${_selectedPage + 1}/$_totalPages'),
-                        IconButton(
-                          icon: const Icon(Icons.chevron_right),
-                          onPressed: _selectedPage < _totalPages - 1 ? () => _loadPdfPage(_selectedPdf, _selectedPage + 1) : null,
-                        ),
-                      ],
                     ],
                   ),
                 ),
@@ -393,6 +447,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
                                     width: _pdfPageWidth,
                                     height: _pdfPageHeight,
                                     fit: BoxFit.fill,
+                                    gaplessPlayback: true,
                                   ),
                                   ..._pagePins.map((pin) => _buildPinOverlay(pin)),
                                 ],
@@ -438,6 +493,30 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
     final boxH = (pin.y1 - pin.y0).abs() + 4;
     final isVertical = boxH > (boxW * 1.2);
 
+    final staticBox = Container(
+      decoration: BoxDecoration(
+        color: bgColor ?? Colors.blue.withOpacity(0.12),
+        border: bgColor == null ? Border.all(color: Colors.blue.withOpacity(0.4), width: 0.6) : null,
+      ),
+      alignment: Alignment.center,
+      child: bgColor != null
+          ? RotatedBox(
+              quarterTurns: isVertical ? 3 : 0,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  pin.displayId,
+                  style: TextStyle(
+                    color: textColor,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 8,
+                  ),
+                ),
+              ),
+            )
+          : null,
+    );
+
     return Positioned(
       left: pin.x0 - 3,
       top: pin.y0 - 2,
@@ -445,48 +524,47 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
       height: boxH,
       child: GestureDetector(
         onTap: () => _openLampActionSheet(pin),
-        child: AnimatedBuilder(
-          animation: _pulseCtrl,
-          builder: (context, child) {
-            return Container(
-              decoration: BoxDecoration(
-                color: bgColor ?? Colors.blue.withOpacity(0.12),
-                border: isLastDone
-                    ? Border.all(
+        child: !isLastDone
+            ? staticBox
+            : AnimatedBuilder(
+                animation: _pulseCtrl,
+                builder: (context, child) {
+                  return Container(
+                    decoration: BoxDecoration(
+                      color: bgColor ?? Colors.blue.withOpacity(0.12),
+                      border: Border.all(
                         color: Colors.cyanAccent.withOpacity(0.4 + 0.6 * _pulseCtrl.value),
                         width: 2.5 + 2.0 * _pulseCtrl.value,
-                      )
-                    : (bgColor == null ? Border.all(color: Colors.blue.withOpacity(0.4), width: 0.6) : null),
-                boxShadow: isLastDone
-                    ? [
+                      ),
+                      boxShadow: [
                         BoxShadow(
                           color: Colors.cyanAccent.withOpacity(0.75 * _pulseCtrl.value),
                           blurRadius: 10,
                           spreadRadius: 3,
                         )
-                      ]
-                    : null,
-              ),
-              alignment: Alignment.center,
-              child: bgColor != null
-                  ? RotatedBox(
-                      quarterTurns: isVertical ? 3 : 0,
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          pin.displayId,
-                          style: TextStyle(
-                            color: textColor,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 8,
+                      ],
+                    ),
+                    alignment: Alignment.center,
+                    child: child,
+                  );
+                },
+                child: bgColor != null
+                    ? RotatedBox(
+                        quarterTurns: isVertical ? 3 : 0,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            pin.displayId,
+                            style: TextStyle(
+                              color: textColor,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 8,
+                            ),
                           ),
                         ),
-                      ),
-                    )
-                  : null,
-            );
-          },
-        ),
+                      )
+                    : null,
+              ),
       ),
     );
   }
