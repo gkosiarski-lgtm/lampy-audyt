@@ -32,7 +32,7 @@ jobs:
       - name: Create Android platform files
         run: flutter create --platforms=android --project-name lampy_audyt .
 
-      - name: Patch AndroidManifest permissions and minSdk
+      - name: Patch AndroidManifest, Gradle and ProGuard
         run: |
           python3 - << 'EOF'
           import re
@@ -49,11 +49,21 @@ jobs:
           with open(manifest_path, "w", encoding="utf-8") as f:
               f.write(content)
 
+          with open("android/app/proguard-rules.pro", "w", encoding="utf-8") as f:
+              f.write("-dontwarn com.google.mlkit.vision.text.**\n-keep class com.google.mlkit.** { *; }\n")
+
           for gradle_file in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
               try:
                   with open(gradle_file, "r", encoding="utf-8") as f:
                       g = f.read()
                   g = re.sub(r"minSdk(?:Version)?\s*=?\s*\d+", "minSdk = 23" if gradle_file.endswith(".kts") else "minSdkVersion 23", g)
+                  g = re.sub(r"isMinifyEnabled\s*=\s*true", "isMinifyEnabled = false", g)
+                  g = re.sub(r"minifyEnabled\s+true", "minifyEnabled false", g)
+                  if "buildTypes" in g and "minifyEnabled" not in g and "isMinifyEnabled" not in g:
+                      if gradle_file.endswith(".kts"):
+                          g = g.replace("buildTypes {", "buildTypes {\n        getByName(\"release\") {\n            isMinifyEnabled = false\n            isShrinkResources = false\n        }")
+                      else:
+                          g = g.replace("buildTypes {", "buildTypes {\n        release {\n            minifyEnabled false\n            shrinkResources false\n        }")
                   with open(gradle_file, "w", encoding="utf-8") as f:
                       f.write(g)
               except FileNotFoundError:
@@ -61,7 +71,7 @@ jobs:
           EOF
 
       - name: Build Release APK
-        run: flutter build apk --release --no-shrink
+        run: flutter build apk --release
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
