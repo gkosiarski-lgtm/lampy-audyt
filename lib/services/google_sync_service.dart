@@ -169,17 +169,17 @@ class GoogleSyncService {
       }
 
       final status = LampStatus(
-        lampId: extracted,
-        newLampId: idC.isNotEmpty ? (IdUtils.extractLampIdFromText(idC) ?? idC) : '',
-        moduleDone: modVal.isNotEmpty,
+        baseId: extracted,
+        actualId: idC.isNotEmpty ? (IdUtils.extractLampIdFromText(idC) ?? idC) : '',
+        hasBattery: batVal.isNotEmpty,
         batteryCapacity: batVal,
-        comment: '',
+        hasModule: modVal.isNotEmpty,
         photoDriveUrl: photoUrl,
-        author: '',
+        isOutOfBase: idB.isEmpty && idC.isEmpty && idOut.isNotEmpty,
         updatedAt: DateTime.now().toIso8601String(),
       );
 
-      await LocalDb.instance.upsertLampStatus(status);
+      await LocalDb.instance.upsertStatus(status);
       importedCount++;
     }
 
@@ -188,7 +188,7 @@ class GoogleSyncService {
   }
 
   Future<String> flushOfflineQueue() async {
-    final pending = await LocalDb.instance.getPendingActions();
+    final pending = await LocalDb.instance.getPendingQueue();
     if (pending.isEmpty) {
       return 'Wszystkie dane są już zsynchronizowane.';
     }
@@ -245,21 +245,23 @@ class GoogleSyncService {
     int syncedCount = 0;
 
     for (final item in pending) {
-      final int qId = item['id'] as int;
-      final String rawId = (item['raw_id'] as String).trim();
-      final String newId = (item['new_id'] as String).trim();
-      final int moduleDone = item['module_done'] as int;
-      final String batCap = (item['battery_capacity'] as String).trim();
-      final String comment = (item['comment'] as String).trim();
-      final String localPhotoPath = (item['local_photo_path'] as String).trim();
-      final String author = (item['author'] as String).trim();
+      final int? qId = item.id;
+      final String rawId = item.baseId.trim();
+      final String newId = item.actualId.trim();
+      final bool moduleDone = item.hasModule;
+      final String batCap = item.batteryCapacity.trim();
+      final String comment = item.comment.trim();
+      final String localPhotoPath = item.photoLocalPath.trim();
+      final String author = item.author.trim();
 
       String uploadedPhotoUrl = '';
       if (localPhotoPath.isNotEmpty && File(localPhotoPath).existsSync()) {
         final photoFile = File(localPhotoPath);
         final ts = DateFormat('yyyy-MM-dd_HHmmss').format(DateTime.now());
         final idForName = (newId.isNotEmpty ? newId : rawId).replaceAll(':', '-');
-        final drivePhotoName = '${ts}_$idForName${p.extension(localPhotoPath)}';
+        final drivePhotoName = item.photoFileName.trim().isNotEmpty
+            ? item.photoFileName.trim()
+            : '${ts}_$idForName${p.extension(localPhotoPath)}';
 
         final drivePhotoMeta = drive.File()
           ..name = drivePhotoName
@@ -300,7 +302,7 @@ class GoogleSyncService {
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: idxC, rowIndex: targetRow)).value = TextCellValue(newId);
       }
 
-      if (moduleDone == 1) {
+      if (moduleDone) {
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: idxD, rowIndex: targetRow)).value = TextCellValue('X');
       }
       if (batCap.isNotEmpty) {
@@ -320,7 +322,9 @@ class GoogleSyncService {
             TextCellValue(author);
       }
 
-      await LocalDb.instance.markQueueItemSynced(qId);
+      if (qId != null) {
+        await LocalDb.instance.markQueueItemSynced(qId);
+      }
       syncedCount++;
     }
 
