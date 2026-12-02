@@ -110,8 +110,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final destPath = p.join(pdfDir.path, f.name);
         await File(f.path!).copy(destPath);
 
-        // 1. Indeksowanie współrzędnych numerów opraw
-        final count = await PdfIndexerService.instance.indexPdfFile(destPath, f.name);
+        // 1. Indeksowanie współrzędnych numerów opraw (metoda statyczna klasy PdfIndexerService)
+        final int count = await PdfIndexerService.indexPdfFile(destPath, f.name);
         totalPins += count;
 
         // 2. Jednorazowe wyrenderowanie strony do pliku PNG (aby otwieranie mapy trwało 0.1 s)
