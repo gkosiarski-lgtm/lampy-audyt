@@ -59,11 +59,16 @@ jobs:
                   g = re.sub(r"minSdk(?:Version)?\s*=?\s*\d+", "minSdk = 23" if gradle_file.endswith(".kts") else "minSdkVersion 23", g)
                   g = re.sub(r"isMinifyEnabled\s*=\s*true", "isMinifyEnabled = false", g)
                   g = re.sub(r"minifyEnabled\s+true", "minifyEnabled false", g)
-                  if "buildTypes" in g and "minifyEnabled" not in g and "isMinifyEnabled" not in g:
-                      if gradle_file.endswith(".kts"):
-                          g = g.replace("buildTypes {", "buildTypes {\n        getByName(\"release\") {\n            isMinifyEnabled = false\n            isShrinkResources = false\n        }")
-                      else:
-                          g = g.replace("buildTypes {", "buildTypes {\n        release {\n            minifyEnabled false\n            shrinkResources false\n        }")
+                  if gradle_file.endswith(".kts"):
+                      g = g.replace(
+                          "signingConfig = signingConfigs.getByName(\"debug\")",
+                          "signingConfig = signingConfigs.getByName(\"debug\")\n            isMinifyEnabled = false\n            isShrinkResources = false"
+                      )
+                  else:
+                      g = g.replace(
+                          "signingConfig signingConfigs.debug",
+                          "signingConfig signingConfigs.debug\n            minifyEnabled false\n            shrinkResources false"
+                      )
                   with open(gradle_file, "w", encoding="utf-8") as f:
                       f.write(g)
               except FileNotFoundError:
@@ -79,6 +84,9 @@ jobs:
 
       - name: Build Release APK
         run: flutter build apk --release
+
+      - name: Verify APK SHA1
+        run: keytool -printcert -jarfile build/app/outputs/flutter-apk/app-release.apk | grep SHA1
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
