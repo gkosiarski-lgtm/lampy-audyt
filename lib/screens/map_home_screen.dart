@@ -19,17 +19,13 @@ class MapHomeScreen extends StatefulWidget {
   State<MapHomeScreen> createState() => _MapHomeScreenState();
 }
 
-class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProviderStateMixin {
+class _MapHomeScreenState extends State<MapHomeScreen> {
   final TransformationController _transformCtrl = TransformationController();
-  late AnimationController _pulseCtrl;
 
   List<String> _pdfNames = [];
   String _selectedPdf = '';
   int _selectedPage = 0;
-  int _totalPages = 1;
 
-  // Bufor w pamięci RAM dla wyrenderowanych stron PDF (klucz: "nazwa.pdf_0")
-  final Map<String, Uint8List> _pageImageCache = {};
   Uint8List? _renderedPageBytes;
   double _pdfPageWidth = 1000;
   double _pdfPageHeight = 1000;
@@ -46,16 +42,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
   @override
   void initState() {
     super.initState();
-    _pulseCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 900),
-    )..repeat(reverse: true);
     _initWorkspace();
   }
 
   @override
   void dispose() {
-    _pulseCtrl.dispose();
     _transformCtrl.dispose();
     super.dispose();
   }
@@ -100,30 +91,29 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
         pageH = pins.first.pageHeight;
       }
 
-      final cacheKey = '${pdfName}_$pageIndex';
-      Uint8List? renderedPng = _pageImageCache[cacheKey];
+      final appDir = await getApplicationDocumentsDirectory();
+      final pdfDir = p.join(appDir.path, 'rzuty_pdf');
+      final pngFile = File(p.join(pdfDir, '${pdfName}_p$pageIndex.png'));
 
-      if (renderedPng == null) {
-        final appDir = await getApplicationDocumentsDirectory();
-        final filePath = p.join(appDir.path, 'rzuty_pdf', pdfName);
-        final file = File(filePath);
-        if (!file.existsSync()) {
+      Uint8List? renderedPng;
+      if (pngFile.existsSync()) {
+        // Błyskawiczny odczyt gotowego obrazu PNG (0 ms parsowania CAD)
+        renderedPng = await pngFile.readAsBytes();
+      } else {
+        final pdfFile = File(p.join(pdfDir, pdfName));
+        if (!pdfFile.existsSync()) {
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Brak pliku $pdfName w pamięci — wczytaj go ponownie w Ustawieniach.')),
+              SnackBar(content: Text('Brak pliku $pdfName — wczytaj go ponownie w Ustawieniach.')),
             );
           }
           return;
         }
-
-        final pdfBytes = await file.readAsBytes();
-        // Niższe, bezpieczne dla RAM telefonu DPI (110 zamiast 150) — 2x mniejsze zużycie pamięci przy dużych rzutach
-        await for (final raster in Printing.raster(pdfBytes, pages: [pageIndex], dpi: 110)) {
+        final pdfBytes = await pdfFile.readAsBytes();
+        await for (final raster in Printing.raster(pdfBytes, pages: [pageIndex], dpi: 72)) {
           renderedPng = await raster.toPng();
+          await pngFile.writeAsBytes(renderedPng);
           break;
-        }
-        if (renderedPng != null) {
-          _pageImageCache[cacheKey] = renderedPng;
         }
       }
 
@@ -134,6 +124,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
         _renderedPageBytes = renderedPng;
         _pagePins = pins;
         _statusesMap = statuses;
+        _transformCtrl.value = Matrix4.identity();
       });
     } catch (e) {
       if (mounted) {
@@ -152,7 +143,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
     if (!mounted) return;
     final screenW = MediaQuery.of(context).size.width;
     final screenH = MediaQuery.of(context).size.height - 180;
-    const double targetScale = 2.8;
+    const double targetScale = 2.2;
 
     final cx = (pin.x0 + pin.x1) / 2;
     final cy = (pin.y0 + pin.y1) / 2;
@@ -171,7 +162,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
     );
     if (scannedId == null || scannedId.isEmpty || !mounted) return;
 
-    await Future.delayed(const Duration(milliseconds: 200));
+    await Future.delayed(const Duration(milliseconds: 250));
     if (!mounted) return;
 
     LampPin? pin;
@@ -249,36 +240,55 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
   }
 
   Future<void> _handleTapOnMap(TapUpDetails details) async {
-    if (_pendingNewLampIdToPlace == null) return;
-
-    final newId = _pendingNewLampIdToPlace!;
     final tapX = details.localPosition.dx;
     final tapY = details.localPosition.dy;
 
-    final newPin = LampPin(
-      pdfName: _selectedPdf,
-      pageIndex: _selectedPage,
-      rawId: newId,
-      currentId: newId,
-      x0: tapX - 22,
-      y0: tapY - 7,
-      x1: tapX + 22,
-      y1: tapY + 7,
-      pageWidth: _pdfPageWidth,
-      pageHeight: _pdfPageHeight,
-      isManualPin: true,
-    );
+    if (_pendingNewLampIdToPlace != null) {
+      final newId = _pendingNewLampIdToPlace!;
+      final newPin = LampPin(
+        pdfName: _selectedPdf,
+        pageIndex: _selectedPage,
+        rawId: newId,
+        currentId: newId,
+        x0: tapX - 22,
+        y0: tapY - 7,
+        x1: tapX + 22,
+        y1: tapY + 7,
+        pageWidth: _pdfPageWidth,
+        pageHeight: _pdfPageHeight,
+        isManualPin: true,
+      );
 
-    await LocalDb.instance.insertOrUpdateManualPin(newPin);
-    final updatedPins = await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage);
+      await LocalDb.instance.insertOrUpdateManualPin(newPin);
+      final updatedPins = await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage);
 
-    if (!mounted) return;
-    setState(() {
-      _pendingNewLampIdToPlace = null;
-      _pagePins = updatedPins;
-    });
+      if (!mounted) return;
+      setState(() {
+        _pendingNewLampIdToPlace = null;
+        _pagePins = updatedPins;
+      });
 
-    await _openLampActionSheet(newPin, prefilledScannedId: newId);
+      await _openLampActionSheet(newPin, prefilledScannedId: newId);
+      return;
+    }
+
+    LampPin? hitPin;
+    double bestDist = double.infinity;
+    for (final pin in _pagePins) {
+      if (tapX >= pin.x0 - 12 && tapX <= pin.x1 + 12 && tapY >= pin.y0 - 12 && tapY <= pin.y1 + 12) {
+        final cx = (pin.x0 + pin.x1) / 2;
+        final cy = (pin.y0 + pin.y1) / 2;
+        final dist = (tapX - cx) * (tapX - cx) + (tapY - cy) * (tapY - cy);
+        if (dist < bestDist) {
+          bestDist = dist;
+          hitPin = pin;
+        }
+      }
+    }
+
+    if (hitPin != null) {
+      await _openLampActionSheet(hitPin);
+    }
   }
 
   Future<void> _syncNow({bool silent = false}) async {
@@ -315,7 +325,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Audyt Lamp — Mapa'),
+        title: Text('Audyt (${_pagePins.length} pkt)'),
         actions: [
           if (_lastDonePin != null)
             IconButton(
@@ -357,7 +367,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
             icon: const Icon(Icons.settings),
             onPressed: () async {
               await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
-              _pageImageCache.clear();
               await _initWorkspace();
             },
           ),
@@ -432,8 +441,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
                       ? const Center(child: CircularProgressIndicator())
                       : InteractiveViewer(
                           transformationController: _transformCtrl,
-                          minScale: 0.4,
-                          maxScale: 12.0,
+                          minScale: 0.3,
+                          maxScale: 10.0,
                           boundaryMargin: const EdgeInsets.all(200),
                           child: GestureDetector(
                             onTapUp: _handleTapOnMap,
@@ -448,8 +457,16 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
                                     height: _pdfPageHeight,
                                     fit: BoxFit.fill,
                                     gaplessPlayback: true,
+                                    cacheWidth: _pdfPageWidth.round().clamp(400, 2400),
                                   ),
-                                  ..._pagePins.map((pin) => _buildPinOverlay(pin)),
+                                  CustomPaint(
+                                    size: Size(_pdfPageWidth, _pdfPageHeight),
+                                    painter: _PinsCanvasPainter(
+                                      pins: _pagePins,
+                                      statusesMap: _statusesMap,
+                                      lastDonePin: _lastDonePin,
+                                    ),
+                                  ),
                                 ],
                               ),
                             ),
@@ -465,107 +482,89 @@ class _MapHomeScreenState extends State<MapHomeScreen> with SingleTickerProvider
       ),
     );
   }
+}
 
-  Widget _buildPinOverlay(LampPin pin) {
-    final st = _statusesMap[pin.rawId.toLowerCase()] ?? _statusesMap[pin.displayId.toLowerCase()];
-    final vType = st?.visualType ?? 'NONE';
-    final isLastDone = _lastDonePin != null &&
-        _lastDonePin!.rawId.toLowerCase() == pin.rawId.toLowerCase() &&
-        _lastDonePin!.pdfName == pin.pdfName;
+class _PinsCanvasPainter extends CustomPainter {
+  final List<LampPin> pins;
+  final Map<String, LampStatus> statusesMap;
+  final LampPin? lastDonePin;
 
-    Color? bgColor;
-    Color textColor = Colors.white;
-    if (vType == 'BAT') {
-      bgColor = const Color(0xFFA61499);
-      textColor = Colors.white;
-    } else if (vType == 'BOTH') {
-      bgColor = const Color(0xFFA61499);
-      textColor = const Color(0xFFFF3333);
-    } else if (vType == 'MOD') {
-      bgColor = const Color(0xFFD90D0D);
-      textColor = Colors.white;
-    } else if (vType == 'COMMENT_ONLY') {
-      bgColor = Colors.amber.shade600;
-      textColor = Colors.black;
+  _PinsCanvasPainter({
+    required this.pins,
+    required this.statusesMap,
+    required this.lastDonePin,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final fillPaint = Paint()..style = PaintingStyle.fill;
+    final strokePaint = Paint()..style = PaintingStyle.stroke;
+
+    for (final pin in pins) {
+      final st = statusesMap[pin.rawId.toLowerCase()] ?? statusesMap[pin.displayId.toLowerCase()];
+      final vType = st?.visualType ?? 'NONE';
+      final isLastDone = lastDonePin != null &&
+          lastDonePin!.rawId.toLowerCase() == pin.rawId.toLowerCase() &&
+          lastDonePin!.pdfName == pin.pdfName;
+
+      final rect = Rect.fromLTRB(pin.x0 - 3, pin.y0 - 2, pin.x1 + 3, pin.y1 + 2);
+
+      if (vType == 'NONE') {
+        fillPaint.color = const Color(0x1E2196F3);
+        canvas.drawRect(rect, fillPaint);
+        strokePaint
+          ..color = const Color(0x662196F3)
+          ..strokeWidth = 0.7;
+        canvas.drawRect(rect, strokePaint);
+      } else {
+        if (vType == 'BAT' || vType == 'BOTH') {
+          fillPaint.color = const Color(0xFFA61499);
+        } else if (vType == 'MOD') {
+          fillPaint.color = const Color(0xFFD90D0D);
+        } else {
+          fillPaint.color = const Color(0xFFFFB300);
+        }
+        canvas.drawRect(rect, fillPaint);
+
+        final textColor = (vType == 'BOTH')
+            ? const Color(0xFFFF4444)
+            : (vType == 'COMMENT_ONLY' ? Colors.black : Colors.white);
+
+        final tp = TextPainter(
+          text: TextSpan(
+            text: pin.displayId,
+            style: TextStyle(
+              color: textColor,
+              fontSize: 7.5,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+
+        final isVertical = rect.height > (rect.width * 1.2);
+        canvas.save();
+        canvas.translate(rect.center.dx, rect.center.dy);
+        if (isVertical) {
+          canvas.rotate(-1.5707963);
+        }
+        tp.paint(canvas, Offset(-tp.width / 2, -tp.height / 2));
+        canvas.restore();
+      }
+
+      if (isLastDone) {
+        strokePaint
+          ..color = Colors.cyanAccent
+          ..strokeWidth = 3.5;
+        canvas.drawRect(rect.inflate(3), strokePaint);
+      }
     }
+  }
 
-    final boxW = (pin.x1 - pin.x0).abs() + 6;
-    final boxH = (pin.y1 - pin.y0).abs() + 4;
-    final isVertical = boxH > (boxW * 1.2);
-
-    final staticBox = Container(
-      decoration: BoxDecoration(
-        color: bgColor ?? Colors.blue.withOpacity(0.12),
-        border: bgColor == null ? Border.all(color: Colors.blue.withOpacity(0.4), width: 0.6) : null,
-      ),
-      alignment: Alignment.center,
-      child: bgColor != null
-          ? RotatedBox(
-              quarterTurns: isVertical ? 3 : 0,
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  pin.displayId,
-                  style: TextStyle(
-                    color: textColor,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 8,
-                  ),
-                ),
-              ),
-            )
-          : null,
-    );
-
-    return Positioned(
-      left: pin.x0 - 3,
-      top: pin.y0 - 2,
-      width: boxW,
-      height: boxH,
-      child: GestureDetector(
-        onTap: () => _openLampActionSheet(pin),
-        child: !isLastDone
-            ? staticBox
-            : AnimatedBuilder(
-                animation: _pulseCtrl,
-                builder: (context, child) {
-                  return Container(
-                    decoration: BoxDecoration(
-                      color: bgColor ?? Colors.blue.withOpacity(0.12),
-                      border: Border.all(
-                        color: Colors.cyanAccent.withOpacity(0.4 + 0.6 * _pulseCtrl.value),
-                        width: 2.5 + 2.0 * _pulseCtrl.value,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.cyanAccent.withOpacity(0.75 * _pulseCtrl.value),
-                          blurRadius: 10,
-                          spreadRadius: 3,
-                        )
-                      ],
-                    ),
-                    alignment: Alignment.center,
-                    child: child,
-                  );
-                },
-                child: bgColor != null
-                    ? RotatedBox(
-                        quarterTurns: isVertical ? 3 : 0,
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            pin.displayId,
-                            style: TextStyle(
-                              color: textColor,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 8,
-                            ),
-                          ),
-                        ),
-                      )
-                    : null,
-              ),
-      ),
-    );
+  @override
+  bool shouldRepaint(covariant _PinsCanvasPainter oldDelegate) {
+    return oldDelegate.pins != pins ||
+        oldDelegate.statusesMap != statusesMap ||
+        oldDelegate.lastDonePin != lastDonePin;
   }
 }
