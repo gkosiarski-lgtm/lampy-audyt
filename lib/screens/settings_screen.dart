@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -30,8 +29,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _colPhotoCtrl = TextEditingController(text: 'K');
   final _colOutBaseCtrl = TextEditingController(text: 'M');
 
-  String _serviceAccountJson = '';
-  String _jsonFileName = 'Nie wczytano klucza JSON';
+  String _googleEmail = '';
   List<String> _loadedPdfs = [];
   bool _busy = false;
   String _statusLog = '';
@@ -57,28 +55,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _colBatActiveCtrl.text = prefs.getString('col_bat_active') ?? 'H';
       _colPhotoCtrl.text = prefs.getString('col_photo') ?? 'K';
       _colOutBaseCtrl.text = prefs.getString('col_out_base') ?? 'M';
-      _serviceAccountJson = prefs.getString('service_account_json') ?? '';
-      if (_serviceAccountJson.isNotEmpty) {
-        try {
-          final parsed = json.decode(_serviceAccountJson);
-          _jsonFileName = 'Klucz OK: ${parsed['client_email'] ?? 'załączony'}';
-        } catch (_) {
-          _jsonFileName = 'Klucz zapisany';
-        }
-      }
+      _googleEmail = GoogleSyncService.instance.currentUser?.email ??
+          (prefs.getString('google_user_email') ?? '');
       _loadedPdfs = prefs.getStringList('loaded_pdfs') ?? [];
     });
   }
 
-  Future<void> _pickJsonKey() async {
-    final res = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['json']);
-    if (res == null || res.files.single.path == null) return;
-    final content = await File(res.files.single.path!).readAsString();
-    final parsed = json.decode(content);
+  Future<void> _handleGoogleSignIn() async {
     setState(() {
-      _serviceAccountJson = content;
-      _jsonFileName = 'Klucz OK: ${parsed['client_email'] ?? res.files.single.name}';
+      _busy = true;
+      _statusLog = 'Otwieranie logowania Google...';
     });
+    try {
+      final acc = await GoogleSyncService.instance.signInInteractive();
+      setState(() {
+        if (acc != null) {
+          _googleEmail = acc.email;
+          _statusLog = 'Połączono z kontem Google: ${acc.email}';
+        } else {
+          _statusLog = 'Anulowano logowanie Google.';
+        }
+      });
+    } catch (e) {
+      setState(() => _statusLog = 'Błąd logowania Google: $e');
+    } finally {
+      setState(() => _busy = false);
+    }
   }
 
   Future<void> _pickPdfPlans() async {
@@ -110,11 +112,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final destPath = p.join(pdfDir.path, f.name);
         await File(f.path!).copy(destPath);
 
-        // 1. Indeksowanie współrzędnych numerów opraw (metoda statyczna klasy PdfIndexerService)
         final int count = await PdfIndexerService.indexPdfFile(destPath, f.name);
         totalPins += count;
 
-        // 2. Jednorazowe wyrenderowanie strony do pliku PNG (aby otwieranie mapy trwało 0.1 s)
         final pdfBytes = await File(destPath).readAsBytes();
         await for (final raster in Printing.raster(pdfBytes, pages: [0], dpi: 72)) {
           final pngBytes = await raster.toPng();
@@ -163,9 +163,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       await prefs.setString('col_bat_active', _colBatActiveCtrl.text.trim().toUpperCase());
       await prefs.setString('col_photo', _colPhotoCtrl.text.trim().toUpperCase());
       await prefs.setString('col_out_base', _colOutBaseCtrl.text.trim().toUpperCase());
-      if (_serviceAccountJson.isNotEmpty) {
-        await prefs.setString('service_account_json', _serviceAccountJson);
-      }
 
       final syncMsg = await GoogleSyncService.instance.pullExcelStateToLocal();
       setState(() => _statusLog = syncMsg);
@@ -208,12 +205,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           const SizedBox(height: 18),
 
-          const Text('3. Google Drive & Konto Usługi (Service Account)', style: TextStyle(fontWeight: FontWeight.bold)),
+          const Text('3. Konto Google Drive (Twoja przestrzeń Google One)', style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 6),
-          OutlinedButton.icon(
-            onPressed: _busy ? null : _pickJsonKey,
-            icon: const Icon(Icons.key),
-            label: Text(_jsonFileName),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: _googleEmail.isNotEmpty ? Colors.green.shade700 : Colors.blue.shade700,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: _busy ? null : _handleGoogleSignIn,
+            icon: const Icon(Icons.account_circle),
+            label: Text(_googleEmail.isNotEmpty ? 'Zalogowano: $_googleEmail' : 'Zaloguj przez Google'),
           ),
           const SizedBox(height: 8),
           TextField(
