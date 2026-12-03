@@ -42,12 +42,10 @@ class _SheetColumns {
   final int oldNumber; // Stary numer (czerwony)
   final int actualNumber; // Aktualny numer
   final int lastModDate; // Ost.Wym. Mod.
-  final int moduleSpec; // Moc/technologia modułu
-  final int lastBatDate; // Ost.Wym.Bat.
-  final int batCapacity; // Pojemność baterii
-  final int batTech; // Technologia baterii
+  final int currentMonthBat; // np. XII 26 / XII 2026 / Ost.Wym.Bat.
   final int notes; // Uwagi
   final int photoUrl; // Weryfikacja zdjęciowa
+  final int batComment; // Komentarz (pojemność/opis baterii)
   final int deletedLamps; // lampy usunięte
   final int author; // Autor
 
@@ -56,12 +54,10 @@ class _SheetColumns {
     required this.oldNumber,
     required this.actualNumber,
     required this.lastModDate,
-    required this.moduleSpec,
-    required this.lastBatDate,
-    required this.batCapacity,
-    required this.batTech,
+    required this.currentMonthBat,
     required this.notes,
     required this.photoUrl,
+    required this.batComment,
     required this.deletedLamps,
     required this.author,
   });
@@ -70,41 +66,53 @@ class _SheetColumns {
     return h.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
   }
 
-  static int _findOrCreateColumn(Sheet sheet, List<String> matchSubstrings, String defaultHeaderName) {
-    if (sheet.maxRows == 0) {
-      sheet.cell(CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: 0)).value =
-          TextCellValue(defaultHeaderName);
-      return 0;
-    }
+  static int _findColumn(Sheet sheet, List<String> matchSubstrings) {
+    if (sheet.maxRows == 0) return -1;
     final headerRow = sheet.row(0);
     for (int c = 0; c < headerRow.length; c++) {
       final raw = headerRow[c]?.value?.toString() ?? '';
       final norm = _normHeader(raw);
       if (norm.isEmpty) continue;
       for (final sub in matchSubstrings) {
-        if (norm.contains(sub)) {
-          return c;
-        }
+        if (norm.contains(sub)) return c;
       }
     }
-    final newIdx = headerRow.length;
+    return -1;
+  }
+
+  static int _findOrCreateColumn(Sheet sheet, List<String> matchSubstrings, String defaultHeaderName) {
+    final found = _findColumn(sheet, matchSubstrings);
+    if (found != -1) return found;
+    final newIdx = sheet.maxRows > 0 ? sheet.row(0).length : 0;
     sheet.cell(CellIndex.indexByColumnRow(columnIndex: newIdx, rowIndex: 0)).value =
         TextCellValue(defaultHeaderName);
     return newIdx;
   }
 
+  static List<String> _currentMonthSubstrings() {
+    const romans = ['i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x', 'xi', 'xii'];
+    final now = DateTime.now();
+    final roman = romans[now.month - 1];
+    final yyyy = now.year.toString();
+    final yy = yyyy.substring(2);
+    return ['$roman $yyyy', '$roman $yy', 'ost.wym.bat', 'ost. wym. bat'];
+  }
+
   factory _SheetColumns.resolve(Sheet sheet) {
+    final monthSubs = _currentMonthSubstrings();
+    final now = DateTime.now();
+    const romans = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
+    final defaultMonthHeader = '${romans[now.month - 1]} ${now.year.toString().substring(2)}';
+
     return _SheetColumns(
       drawingName: _findOrCreateColumn(sheet, ['nazwa rysunku'], 'Nazwa rysunku'),
       oldNumber: _findOrCreateColumn(sheet, ['stary numer'], 'Stary numer (czerwony)'),
       actualNumber: _findOrCreateColumn(sheet, ['aktualny numer'], 'Aktualny numer'),
       lastModDate: _findOrCreateColumn(sheet, ['ost.wym. mod', 'ost. wym. mod', 'ost.wym.mod'], 'Ost.Wym. Mod.'),
-      moduleSpec: _findOrCreateColumn(sheet, ['moc/technologia modu', 'technologia modu'], 'Moc/technologia modułu'),
-      lastBatDate: _findOrCreateColumn(sheet, ['ost.wym.bat', 'ost. wym. bat', 'ost.wym. bat'], 'Ost.Wym.Bat.'),
-      batCapacity: _findOrCreateColumn(sheet, ['pojemność baterii', 'pojemnosc baterii'], 'Pojemność baterii'),
-      batTech: _findOrCreateColumn(sheet, ['technologia baterii'], 'Technologia baterii'),
+      currentMonthBat: _findOrCreateColumn(sheet, monthSubs, defaultMonthHeader),
       notes: _findOrCreateColumn(sheet, ['uwagi'], 'Uwagi'),
       photoUrl: _findOrCreateColumn(sheet, ['weryfikacja zdjęciowa', 'weryfikacja zdjeciowa'], 'Weryfikacja zdjęciowa'),
+      batComment: _findColumn(sheet, ['komentarz']),
       deletedLamps: _findOrCreateColumn(sheet, ['lampy usunięte', 'lampy usuniete'], 'lampy usunięte'),
       author: _findOrCreateColumn(sheet, ['autor'], 'Autor'),
     );
@@ -152,7 +160,6 @@ class GoogleSyncService {
     return drive.DriveApi(authClient);
   }
 
-  /// Pobiera listę folderów z Dysku Google (własnych i udostępnionych).
   Future<List<DriveItemInfo>> listDriveFolders() async {
     final api = await _getDriveApi();
     final res = await api.files.list(
@@ -171,7 +178,6 @@ class GoogleSyncService {
         .toList();
   }
 
-  /// Pobiera listę plików Excel (.xlsx) z podanego folderu (lub całego Dysku, jeśli folderId jest pusty).
   Future<List<DriveItemInfo>> listExcelFiles({String? insideFolderId}) async {
     final api = await _getDriveApi();
     final folderFilter = (insideFolderId != null && insideFolderId.trim().isNotEmpty)
@@ -193,14 +199,28 @@ class GoogleSyncService {
         .toList();
   }
 
-  Future<String> _ensureDailyExcelFileOnDrive(
+  /// Zwraca ID docelowego pliku Excel:
+  /// - jeśli wybrany plik (baseExcelId) już zawiera dzisiejszą datę (np. Wymiana_Baterii_2026-12-03_uproszczona.xlsx),
+  ///   zapisuje bezpośrednio w nim!
+  /// - w przeciwnym razie tworzy lub otwiera dzienną kopię w wybranym folderze.
+  Future<String> _resolveTargetExcelFileId(
     drive.DriveApi api,
     String folderId,
     String baseExcelId,
   ) async {
     final todayStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
-    final dailyFileName = 'Wymiana_Baterii_$todayStr.xlsx';
+    final baseMeta = await api.files.get(
+      baseExcelId,
+      supportsAllDrives: true,
+      $fields: 'id, name',
+    ) as drive.File;
 
+    final baseName = baseMeta.name ?? '';
+    if (baseName.contains(todayStr)) {
+      return baseExcelId;
+    }
+
+    final dailyFileName = 'Wymiana_Baterii_$todayStr.xlsx';
     final q = "name = '$dailyFileName' and '$folderId' in parents and trashed = false";
     final existing = await api.files.list(
       q: q,
@@ -240,7 +260,25 @@ class GoogleSyncService {
 
   String _cellStr(List<Data?> row, int idx) {
     if (idx < 0 || idx >= row.length || row[idx]?.value == null) return '';
-    return row[idx]!.value.toString().trim();
+    final val = row[idx]!.value.toString().trim();
+    if (val.startsWith('#') || val.startsWith('Err:')) return '';
+    return val;
+  }
+
+  /// Znajduje indeks wiersza do dopisania nowej oprawy (tuż pod ostatnim niepustym wierszem,
+  /// pomijając puste sformatowane wiersze na końcu arkusza).
+  int _findNextInsertRow(Sheet sheet, _SheetColumns cols) {
+    int lastDataRow = 0;
+    for (int r = 1; r < sheet.maxRows; r++) {
+      final row = sheet.row(r);
+      final oldVal = _cellStr(row, cols.oldNumber);
+      final actVal = _cellStr(row, cols.actualNumber);
+      final drawVal = _cellStr(row, cols.drawingName);
+      if (oldVal.isNotEmpty || actVal.isNotEmpty || drawVal.isNotEmpty) {
+        lastDataRow = r;
+      }
+    }
+    return lastDataRow + 1;
   }
 
   Future<String> updateDrawingNamesInExcel() async {
@@ -265,8 +303,8 @@ class GoogleSyncService {
     }
 
     final api = await _getDriveApi();
-    final dailyFileId = await _ensureDailyExcelFileOnDrive(api, folderId, baseExcelId);
-    final bytes = await _downloadDriveFileBytes(api, dailyFileId);
+    final targetFileId = await _resolveTargetExcelFileId(api, folderId, baseExcelId);
+    final bytes = await _downloadDriveFileBytes(api, targetFileId);
 
     final excel = Excel.decodeBytes(bytes);
     final sheetName = excel.tables.keys.first;
@@ -302,7 +340,7 @@ class GoogleSyncService {
           Stream.value(Uint8List.fromList(updatedBytes)),
           updatedBytes.length,
         );
-        await api.files.update(drive.File(), dailyFileId, uploadMedia: uploadMedia, supportsAllDrives: true);
+        await api.files.update(drive.File(), targetFileId, uploadMedia: uploadMedia, supportsAllDrives: true);
       }
     }
 
@@ -318,7 +356,7 @@ class GoogleSyncService {
     }
 
     final api = await _getDriveApi();
-    final targetFileId = await _ensureDailyExcelFileOnDrive(api, folderId, baseExcelId);
+    final targetFileId = await _resolveTargetExcelFileId(api, folderId, baseExcelId);
     final bytes = await _downloadDriveFileBytes(api, targetFileId);
 
     final excel = Excel.decodeBytes(bytes);
@@ -342,29 +380,28 @@ class GoogleSyncService {
       if (extractedBase == null) continue;
 
       final extractedActual = (actRaw.isNotEmpty && actRaw.toLowerCase() != 'brak')
-          ? (IdUtils.extractLampIdFromText(actRaw) ?? actRaw)
+          ? (IdUtils.extractLampIdFromText(actRaw) ?? '')
           : '';
 
-      final modDate = _cellStr(row, cols.lastModDate);
-      final modSpec = _cellStr(row, cols.moduleSpec);
-      final batDate = _cellStr(row, cols.lastBatDate);
-      final batCap = _cellStr(row, cols.batCapacity);
-      final batTech = _cellStr(row, cols.batTech);
+      final modVal = _cellStr(row, cols.lastModDate);
+      final batMonthVal = _cellStr(row, cols.currentMonthBat);
+      final batCommVal = cols.batComment != -1 ? _cellStr(row, cols.batComment) : '';
       final notes = _cellStr(row, cols.notes);
       final photoUrl = _cellStr(row, cols.photoUrl);
       final delDate = _cellStr(row, cols.deletedLamps);
       final author = _cellStr(row, cols.author);
 
       final isDeleted = delDate.isNotEmpty;
+      final effectiveBatCap = batMonthVal.isNotEmpty ? batMonthVal : batCommVal;
 
       final status = LampStatus(
         baseId: extractedBase,
         actualId: extractedActual,
-        hasBattery: batDate.isNotEmpty || batCap.isNotEmpty,
-        batteryCapacity: batCap,
-        batteryTech: batTech,
-        hasModule: modDate.isNotEmpty || modSpec.isNotEmpty,
-        moduleSpec: modSpec,
+        hasBattery: effectiveBatCap.isNotEmpty,
+        batteryCapacity: effectiveBatCap,
+        batteryTech: '',
+        hasModule: modVal.isNotEmpty,
+        moduleSpec: modVal,
         isDeleted: isDeleted,
         deletedAt: delDate,
         comment: notes,
@@ -382,8 +419,7 @@ class GoogleSyncService {
       importedCount++;
     }
 
-    final todayStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
-    return 'Zalogowano (${_googleSignIn.currentUser?.email}) i zsynchronizowano $importedCount opraw z pliku Wymiana_Baterii_$todayStr.xlsx.';
+    return 'Zalogowano (${_googleSignIn.currentUser?.email}) i zsynchronizowano $importedCount opraw z wybranego pliku Excel.';
   }
 
   Future<String> flushOfflineQueue() async {
@@ -401,8 +437,8 @@ class GoogleSyncService {
     }
 
     final api = await _getDriveApi();
-    final dailyFileId = await _ensureDailyExcelFileOnDrive(api, folderId, baseExcelId);
-    final bytes = await _downloadDriveFileBytes(api, dailyFileId);
+    final targetFileId = await _resolveTargetExcelFileId(api, folderId, baseExcelId);
+    final bytes = await _downloadDriveFileBytes(api, targetFileId);
     final excel = Excel.decodeBytes(bytes);
     final sheetName = excel.tables.keys.first;
     final sheet = excel.tables[sheetName]!;
@@ -412,8 +448,10 @@ class GoogleSyncService {
 
     for (final item in pending) {
       final int? qId = item.id;
-      final String baseId = item.baseId.trim();
-      final String actualId = item.actualId.trim();
+      final String baseId = IdUtils.formatMacId(item.baseId.trim());
+      final String actualId = (item.actualId.trim().isNotEmpty && item.actualId.trim().toLowerCase() != 'brak')
+          ? IdUtils.formatMacId(item.actualId.trim())
+          : '';
       final String localPhotoPath = item.photoLocalPath.trim();
       final String photoTimestamp = item.photoTakenAt.trim().isNotEmpty
           ? item.photoTakenAt.trim()
@@ -423,8 +461,7 @@ class GoogleSyncService {
       if (localPhotoPath.isNotEmpty && File(localPhotoPath).existsSync()) {
         final photoFile = File(localPhotoPath);
         final ts = DateFormat('yyyy-MM-dd_HHmmss').format(DateTime.now());
-        final idForName = (actualId.isNotEmpty && actualId.toLowerCase() != 'brak' ? actualId : baseId)
-            .replaceAll(':', '-');
+        final idForName = (actualId.isNotEmpty ? actualId : baseId).replaceAll(':', '-');
         final drivePhotoName = item.photoFileName.trim().isNotEmpty
             ? item.photoFileName.trim()
             : '${ts}_$idForName${p.extension(localPhotoPath)}';
@@ -446,6 +483,7 @@ class GoogleSyncService {
 
       int targetRow = -1;
       final normBase = IdUtils.normalizeRaw(baseId);
+      final normActual = actualId.isNotEmpty ? IdUtils.normalizeRaw(actualId) : '';
 
       for (int r = 1; r < sheet.maxRows; r++) {
         final row = sheet.row(r);
@@ -456,24 +494,25 @@ class GoogleSyncService {
           targetRow = r;
           break;
         }
-        if (actVal.isNotEmpty && actVal.toLowerCase() != 'brak' && IdUtils.normalizeRaw(actVal) == normBase) {
-          targetRow = r;
-          break;
+        if (actVal.isNotEmpty && actVal.toLowerCase() != 'brak') {
+          final normRowAct = IdUtils.normalizeRaw(actVal);
+          if (normRowAct == normBase || (normActual.isNotEmpty && normRowAct == normActual)) {
+            targetRow = r;
+            break;
+          }
         }
       }
 
       if (targetRow == -1) {
-        targetRow = sheet.maxRows;
-        final idToInsert = (actualId.isNotEmpty && actualId.toLowerCase() != 'brak') ? actualId : baseId;
+        targetRow = _findNextInsertRow(sheet, cols);
+        final idToInsert = actualId.isNotEmpty ? actualId : baseId;
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.oldNumber, rowIndex: targetRow)).value =
             TextCellValue('brak-nowa oprawa');
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.actualNumber, rowIndex: targetRow)).value =
             TextCellValue(idToInsert);
       } else {
         final existingOld = _cellStr(sheet.row(targetRow), cols.oldNumber);
-        if (actualId.isNotEmpty &&
-            actualId.toLowerCase() != 'brak' &&
-            IdUtils.normalizeRaw(actualId) != IdUtils.normalizeRaw(existingOld)) {
+        if (actualId.isNotEmpty && IdUtils.normalizeRaw(actualId) != IdUtils.normalizeRaw(existingOld)) {
           sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.actualNumber, rowIndex: targetRow)).value =
               TextCellValue(actualId);
         }
@@ -485,24 +524,24 @@ class GoogleSyncService {
       }
 
       if (item.hasModule) {
+        final modEntry = item.moduleSpec.trim().isNotEmpty
+            ? '$photoTimestamp (${item.moduleSpec.trim()})'
+            : photoTimestamp;
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.lastModDate, rowIndex: targetRow)).value =
-            TextCellValue(photoTimestamp);
-        if (item.moduleSpec.trim().isNotEmpty) {
-          sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.moduleSpec, rowIndex: targetRow)).value =
-              TextCellValue(item.moduleSpec.trim());
-        }
+            TextCellValue(modEntry);
       }
 
       if (item.hasBattery) {
-        sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.lastBatDate, rowIndex: targetRow)).value =
-            TextCellValue(photoTimestamp);
-        if (item.batteryCapacity.trim().isNotEmpty) {
-          sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.batCapacity, rowIndex: targetRow)).value =
-              TextCellValue(item.batteryCapacity.trim());
-        }
-        if (item.batteryTech.trim().isNotEmpty) {
-          sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.batTech, rowIndex: targetRow)).value =
-              TextCellValue(item.batteryTech.trim());
+        final batParts = <String>[];
+        if (item.batteryCapacity.trim().isNotEmpty) batParts.add(item.batteryCapacity.trim());
+        if (item.batteryTech.trim().isNotEmpty) batParts.add(item.batteryTech.trim());
+        final batEntry = batParts.isNotEmpty ? batParts.join(' ') : photoTimestamp;
+
+        sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.currentMonthBat, rowIndex: targetRow)).value =
+            TextCellValue(batEntry);
+        if (cols.batComment != -1) {
+          sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.batComment, rowIndex: targetRow)).value =
+              TextCellValue(batEntry);
         }
       }
 
@@ -539,7 +578,7 @@ class GoogleSyncService {
         Stream.value(Uint8List.fromList(updatedBytes)),
         updatedBytes.length,
       );
-      await api.files.update(drive.File(), dailyFileId, uploadMedia: uploadMedia, supportsAllDrives: true);
+      await api.files.update(drive.File(), targetFileId, uploadMedia: uploadMedia, supportsAllDrives: true);
     }
 
     final appDir = await getApplicationDocumentsDirectory();
@@ -548,6 +587,6 @@ class GoogleSyncService {
       await localBackup.writeAsBytes(updatedBytes);
     }
 
-    return 'Zsynchronizowano $syncedCount zmian (Excel + zdjęcia) na Twoje konto Google Drive.';
+    return 'Zsynchronizowano $syncedCount zmian bezpośrednio z wybranym plikiem Excel na Dysku Google.';
   }
 }
