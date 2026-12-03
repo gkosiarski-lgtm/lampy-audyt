@@ -344,6 +344,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
             pdfName: _selectedPdf,
             pageIndex: _selectedPage,
             rawId: targetId,
+            currentId: '',
             x0: tapX - 10,
             y0: tapY - 3,
             x1: tapX + 10,
