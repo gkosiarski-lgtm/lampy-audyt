@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
@@ -248,8 +249,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return 110.0;
     }
     final page = doc.pages[0];
-    final rect = page.cropBox.width > 0 ? page.cropBox : page.size;
-    final double maxPts = math.max(rect.width, rect.height);
+    final double maxPts = math.max(page.size.width, page.size.height);
     doc.dispose();
 
     // Celujemy w ~3400 px dłuższego boku: ostrość czerwonych numerów przy 0 ryzyku OutOfMemory/ANR
@@ -409,7 +409,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 12),
 
-          // Wybór folderu głównego z Dysku Google
           OutlinedButton.icon(
             onPressed: _busy ? null : () => _pickDriveFolder(forPhotos: false),
             icon: const Icon(Icons.folder_open),
@@ -421,7 +420,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 8),
 
-          // Wybór folderu na zdjęcia z Dysku Google
           OutlinedButton.icon(
             onPressed: _busy ? null : () => _pickDriveFolder(forPhotos: true),
             icon: const Icon(Icons.photo_library_outlined),
@@ -433,7 +431,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 8),
 
-          // Wybór bazowego pliku Excel z Dysku Google
           OutlinedButton.icon(
             onPressed: _busy ? null : _pickBaseExcelFromDrive,
             icon: const Icon(Icons.table_view),
