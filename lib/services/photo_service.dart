@@ -4,52 +4,96 @@ import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+class StampedPhotoResult {
+  final File file;
+  final String takenAt; // YYYY-MM-DD HH:mm
+
+  StampedPhotoResult({
+    required this.file,
+    required this.takenAt,
+  });
+}
+
 class PhotoService {
-  /// Przetwarza wykonane zdjęcie i dokleja u dołu czarną stopkę (bez zasłaniania kadru)
-  /// z datą, ID oprawy, autorem oraz opcjonalnym komentarzem.
-  static Future<File> savePhotoWithBanner({
+  static String _asciiSafe(String input) {
+    const plMap = {
+      'ą': 'a', 'ć': 'c', 'ę': 'e', 'ł': 'l', 'ń': 'n', 'ó': 'o', 'ś': 's', 'ź': 'z', 'ż': 'z',
+      'Ą': 'A', 'Ć': 'C', 'Ę': 'E', 'Ł': 'L', 'Ń': 'N', 'Ó': 'O', 'Ś': 'S', 'Ź': 'Z', 'Ż': 'Z',
+    };
+    final sb = StringBuffer();
+    for (int i = 0; i < input.length; i++) {
+      final ch = input[i];
+      sb.write(plMap[ch] ?? ch);
+    }
+    return sb.toString();
+  }
+
+  /// Przetwarza wykonane zdjęcie i dokleja u dołu czarną stopkę:
+  /// Linia 1: Numer lampy/modułu | Autor | Data i godzina | Parametry (Bateria/Moduł/Usunięta)
+  /// Linia 2 (opcjonalnie): Uwagi
+  static Future<StampedPhotoResult> savePhotoWithBanner({
     required String sourcePath,
     required String lampId,
     required String author,
-    required String capacity,
-    required String comment,
+    String capacity = '',
+    String batteryTech = '',
+    String moduleSpec = '',
+    bool isDeleted = false,
+    String comment = '',
   }) async {
+    final now = DateTime.now();
+    final dateStr = DateFormat('yyyy-MM-dd HH:mm').format(now);
+
     final bytes = await File(sourcePath).readAsBytes();
     img.Image? decoded = img.decodeImage(bytes);
     if (decoded == null) {
-      return File(sourcePath);
+      return StampedPhotoResult(file: File(sourcePath), takenAt: dateStr);
     }
 
-    // Optymalizacja rozdzielczości do max 1600px dłuższego boku (szybka wysyłka LTE, czytelna etykieta)
     if (decoded.width > 1600 || decoded.height > 1600) {
       decoded = decoded.width >= decoded.height
           ? img.copyResize(decoded, width: 1600)
           : img.copyResize(decoded, height: 1600);
     }
 
-    final dateStr = DateFormat('yyyy-MM-dd HH:mm').format(DateTime.now());
-    final parts = <String>[
-      dateStr,
+    final line1Parts = <String>[
       'ID: $lampId',
-      if (capacity.isNotEmpty) 'Bat: $capacity',
-      if (author.isNotEmpty) 'Autor: $author',
-      if (comment.trim().isNotEmpty) 'Uwaga: ${comment.trim()}',
+      if (author.trim().isNotEmpty) 'Autor: ${_asciiSafe(author.trim())}',
+      dateStr,
+      if (isDeleted) 'STATUS: LAMPA USUNIETA',
+      if (!isDeleted && capacity.isNotEmpty)
+        'Bat: $capacity${batteryTech.isNotEmpty ? " ($batteryTech)" : ""}',
+      if (!isDeleted && moduleSpec.isNotEmpty) 'Mod: ${_asciiSafe(moduleSpec)}',
     ];
-    final footerText = parts.join('  |  ');
+    final line1 = line1Parts.join('  |  ');
 
-    const bannerH = 64;
+    final cleanComment = _asciiSafe(comment.trim());
+    final hasLine2 = cleanComment.isNotEmpty;
+    final bannerH = hasLine2 ? 96 : 64;
+
     final canvas = img.Image(width: decoded.width, height: decoded.height + bannerH);
     img.fill(canvas, color: img.ColorRgb8(18, 18, 18));
     img.compositeImage(canvas, decoded, dstX: 0, dstY: 0);
 
     img.drawString(
       canvas,
-      footerText,
+      line1,
       font: img.arial24,
       x: 16,
-      y: decoded.height + 20,
+      y: decoded.height + 18,
       color: img.ColorRgb8(255, 255, 255),
     );
+
+    if (hasLine2) {
+      img.drawString(
+        canvas,
+        'Uwagi: $cleanComment',
+        font: img.arial24,
+        x: 16,
+        y: decoded.height + 54,
+        color: img.ColorRgb8(255, 224, 130),
+      );
+    }
 
     final appDir = await getApplicationDocumentsDirectory();
     final photosDir = Directory(p.join(appDir.path, 'zdjecia_audyt'));
@@ -57,15 +101,15 @@ class PhotoService {
       await photosDir.create(recursive: true);
     }
 
-    final fileDate = DateFormat('yyyy-MM-dd').format(DateTime.now());
-    final timeTag = DateFormat('HHmmss').format(DateTime.now());
+    final fileDate = DateFormat('yyyy-MM-dd').format(now);
+    final timeTag = DateFormat('HHmmss').format(now);
     final cleanId = lampId.replaceAll(RegExp(r'[^0-9A-Za-z-]'), '');
-    final capSuffix = capacity.isNotEmpty ? '_$capacity' : '';
-    final outName = '${fileDate}_${cleanId}${capSuffix}_$timeTag.jpg';
+    final tagSuffix = isDeleted ? '_USUNIETA' : (capacity.isNotEmpty ? '_$capacity' : '');
+    final outName = '${fileDate}_${cleanId}${tagSuffix}_$timeTag.jpg';
     final outFile = File(p.join(photosDir.path, outName));
 
     final jpgBytes = img.encodeJpg(canvas, quality: 90);
     await outFile.writeAsBytes(jpgBytes);
-    return outFile;
+    return StampedPhotoResult(file: outFile, takenAt: dateStr);
   }
 }
