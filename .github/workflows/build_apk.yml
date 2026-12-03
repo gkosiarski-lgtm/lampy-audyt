@@ -31,17 +31,28 @@ jobs:
             flutter create --platforms=android --org=pl.loginet.lampy --project-name=lampy_audyt .
           fi
 
-      - name: Configure Android permissions & Gradle
+      - name: Configure Android permissions, Gradle & ProGuard
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if ! grep -q "android.permission.CAMERA" "$MANIFEST"; then
             sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <uses-permission android:name="android.permission.CAMERA"\/>\n    <application/' "$MANIFEST"
           fi
+
           BUILD_GRADLE="android/app/build.gradle"
           if [ -f "$BUILD_GRADLE" ]; then
             sed -i 's/minSdk = .*/minSdk = 23/' "$BUILD_GRADLE"
             sed -i 's/minSdkVersion .*/minSdkVersion 23/' "$BUILD_GRADLE"
+            sed -i 's/compileSdk = .*/compileSdk = 35/' "$BUILD_GRADLE"
+            sed -i 's/compileSdkVersion .*/compileSdkVersion 35/' "$BUILD_GRADLE"
           fi
+
+          PROGUARD="android/app/proguard-rules.pro"
+          cat << 'EOF' >> "$PROGUARD"
+          -dontwarn com.google.mlkit.vision.text.chinese.**
+          -dontwarn com.google.mlkit.vision.text.devanagari.**
+          -dontwarn com.google.mlkit.vision.text.japanese.**
+          -dontwarn com.google.mlkit.vision.text.korean.**
+          EOF
 
       - name: Restore fixed signing keystore from cache
         id: cache-keystore
