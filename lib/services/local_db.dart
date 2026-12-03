@@ -2,6 +2,8 @@ import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 import '../models/lamp_record.dart';
 
+typedef LampStatusMap = Map<String, LampStatus>;
+
 class LocalDb {
   static final LocalDb instance = LocalDb._init();
   static Database? _database;
@@ -217,10 +219,10 @@ class LocalDb {
     );
   }
 
-  Future> getAllStatusesMap() async {
+  Future<LampStatusMap> getAllStatusesMap() async {
     final db = await database;
     final rows = await db.query('lamp_statuses');
-    final map = <String, LampStatus>{};
+    final LampStatusMap map = {};
     for (final r in rows) {
       final s = LampStatus.fromMap(r);
       map[s.baseId.toLowerCase()] = s;
