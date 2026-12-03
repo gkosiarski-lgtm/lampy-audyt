@@ -29,12 +29,30 @@ class PdfIndexerService {
           final raw = word.text.trim();
           if (idRegex.hasMatch(raw)) {
             final norm = IdUtils.formatMacId(raw);
-            final double x0 = word.bounds.left;
-            final double y0 = word.bounds.top;
-            final double x1 = word.bounds.right;
-            final double y1 = word.bounds.bottom;
+            final double rawW = word.bounds.width;
+            final double rawH = word.bounds.height;
 
-            final locKey = '${(x0 / 2).round()}_${(y0 / 2).round()}_${norm.toLowerCase()}';
+            // Odrzucamy uszkodzone, wielkie prostokąty graniczne z PDF CAD
+            if (rawW > 180 || rawH > 180) continue;
+
+            final double cx = (word.bounds.left + word.bounds.right) / 2.0;
+            final double cy = (word.bounds.top + word.bounds.bottom) / 2.0;
+            final bool isVertical = rawH > rawW * 1.2;
+
+            // Zachowujemy rzeczywisty rozmiar etykiety z ograniczeniem do bezpiecznego przedziału
+            final double finalW = isVertical
+                ? rawW.clamp(4.0, 12.0)
+                : rawW.clamp(14.0, 48.0);
+            final double finalH = isVertical
+                ? rawH.clamp(14.0, 48.0)
+                : rawH.clamp(4.0, 12.0);
+
+            final double x0 = cx - (finalW / 2.0);
+            final double y0 = cy - (finalH / 2.0);
+            final double x1 = cx + (finalW / 2.0);
+            final double y1 = cy + (finalH / 2.0);
+
+            final locKey = '${(cx / 3).round()}_${(cy / 3).round()}_${norm.toLowerCase()}';
             if (seenOnPage.contains(locKey)) continue;
             seenOnPage.add(locKey);
 
