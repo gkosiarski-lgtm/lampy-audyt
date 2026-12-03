@@ -32,7 +32,15 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   List<LampPin> _pagePins = [];
   Map<String, LampStatus> _statusesMap = {};
-  LampPin? _lastDonePin;
+
+  // Trwale pamiętane ID ostatniej aktywnej/wybranej oprawy (nie znika przy ruchu mapy)
+  String _lastHighlightedId = '';
+  String _lastHighlightedPdf = '';
+  int _lastHighlightedPage = 0;
+
+  // Stan weryfikacji lokalizacji po zeskanowaniu
+  LampPin? _pinPendingVerification;
+  String? _scannedIdPendingVerification;
 
   String? _pendingNewLampIdToPlace;
   int _pendingSyncCount = 0;
@@ -57,11 +65,18 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     final statuses = await LocalDb.instance.getAllStatusesMap();
     final qCount = await LocalDb.instance.getPendingCount();
 
+    final savedLastId = prefs.getString('last_highlighted_id') ?? '';
+    final savedLastPdf = prefs.getString('last_highlighted_pdf') ?? '';
+    final savedLastPage = prefs.getInt('last_highlighted_page') ?? 0;
+
     if (!mounted) return;
     setState(() {
       _pdfNames = pdfs;
       _statusesMap = statuses;
       _pendingSyncCount = qCount;
+      _lastHighlightedId = savedLastId;
+      _lastHighlightedPdf = savedLastPdf;
+      _lastHighlightedPage = savedLastPage;
       if (_pdfNames.isNotEmpty && (_selectedPdf.isEmpty || !_pdfNames.contains(_selectedPdf))) {
         _selectedPdf = _pdfNames.first;
       }
@@ -72,7 +87,20 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     }
   }
 
-  Future<void> _loadPdfPage(String pdfName, int pageIndex) async {
+  Future<void> _setLastHighlightedPin(LampPin pin) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('last_highlighted_id', pin.rawId);
+    await prefs.setString('last_highlighted_pdf', pin.pdfName);
+    await prefs.setInt('last_highlighted_page', pin.pageIndex);
+    if (!mounted) return;
+    setState(() {
+      _lastHighlightedId = pin.rawId;
+      _lastHighlightedPdf = pin.pdfName;
+      _lastHighlightedPage = pin.pageIndex;
+    });
+  }
+
+  Future<void> _loadPdfPage(String pdfName, int pageIndex, {bool resetTransform = true}) async {
     if (_loadingMap) return;
     setState(() {
       _loadingMap = true;
@@ -97,7 +125,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
       Uint8List? renderedPng;
       if (pngFile.existsSync()) {
-        // Błyskawiczny odczyt gotowego obrazu PNG (0 ms parsowania CAD)
         renderedPng = await pngFile.readAsBytes();
       } else {
         final pdfFile = File(p.join(pdfDir, pdfName));
@@ -110,7 +137,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
           return;
         }
         final pdfBytes = await pdfFile.readAsBytes();
-        await for (final raster in Printing.raster(pdfBytes, pages: [pageIndex], dpi: 72)) {
+        await for (final raster in Printing.raster(pdfBytes, pages: [pageIndex], dpi: 150)) {
           renderedPng = await raster.toPng();
           await pngFile.writeAsBytes(renderedPng);
           break;
@@ -124,7 +151,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         _renderedPageBytes = renderedPng;
         _pagePins = pins;
         _statusesMap = statuses;
-        _transformCtrl.value = Matrix4.identity();
+        if (resetTransform) {
+          _transformCtrl.value = Matrix4.identity();
+        }
       });
     } catch (e) {
       if (mounted) {
@@ -142,8 +171,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   void _focusOnPin(LampPin pin) {
     if (!mounted) return;
     final screenW = MediaQuery.of(context).size.width;
-    final screenH = MediaQuery.of(context).size.height - 180;
-    const double targetScale = 2.2;
+    final screenH = MediaQuery.of(context).size.height - 220;
+    const double targetScale = 2.8;
 
     final cx = (pin.x0 + pin.x1) / 2;
     final cy = (pin.y0 + pin.y1) / 2;
@@ -151,9 +180,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     final dx = (screenW / 2) - cx * targetScale;
     final dy = (screenH / 2) - cy * targetScale;
 
-    _transformCtrl.value = Matrix4.identity()
-      ..translate(dx, dy)
-      ..scale(targetScale);
+    setState(() {
+      _transformCtrl.value = Matrix4.identity()
+        ..translate(dx, dy)
+        ..scale(targetScale);
+    });
   }
 
   Future<void> _openScanner() async {
@@ -162,12 +193,17 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     );
     if (scannedId == null || scannedId.isEmpty || !mounted) return;
 
-    await Future.delayed(const Duration(milliseconds: 250));
+    await Future.delayed(const Duration(milliseconds: 200));
     if (!mounted) return;
 
     LampPin? pin;
     final normQuery = scannedId.trim().toLowerCase();
+    final statuses = await LocalDb.instance.getAllStatusesMap();
+
+    // Szukamy najpierw wśród nieusuniętych lamp na bieżącej stronie
     for (final pItem in _pagePins) {
+      final st = statuses[pItem.rawId.toLowerCase()];
+      if (st != null && st.isDeleted) continue;
       if (pItem.rawId.toLowerCase() == normQuery || pItem.currentId.toLowerCase() == normQuery) {
         pin = pItem;
         break;
@@ -178,10 +214,17 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     if (!mounted) return;
     if (pin != null) {
       if (pin.pdfName != _selectedPdf || pin.pageIndex != _selectedPage) {
-        await _loadPdfPage(pin.pdfName, pin.pageIndex);
+        await _loadPdfPage(pin.pdfName, pin.pageIndex, resetTransform: false);
       }
+      await _setLastHighlightedPin(pin);
       _focusOnPin(pin);
-      await _openLampActionSheet(pin, prefilledScannedId: scannedId);
+
+      // Najpierw pokazujemy lampę na planie i prosimy o potwierdzenie lokalizacji
+      setState(() {
+        _pinPendingVerification = pin;
+        _scannedIdPendingVerification = scannedId;
+        _pendingNewLampIdToPlace = null;
+      });
     } else {
       showDialog(
         context: context,
@@ -189,18 +232,21 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
           title: Text('Nie znaleziono $scannedId na mapie'),
           content: const Text(
             'Co chcesz zrobić?\n'
-            '1. Wskaż palcem nowe miejsce na planie i dodaj oprawę.\n'
-            '2. Lub kliknij istniejącą lampę na planie, aby podmienić jej numer.',
+            '1. Wskaż palcem miejsce na planie i dodaj jako nową oprawę (brak-nowa oprawa).\n'
+            '2. Lub dotknij istniejącą lampę na planie, aby podmienić jej numer.',
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('Kliknę istniejącą na mapie'),
+              child: const Text('Wskażę istniejącą lampę'),
             ),
             ElevatedButton(
               onPressed: () {
                 Navigator.pop(ctx);
-                setState(() => _pendingNewLampIdToPlace = scannedId);
+                setState(() {
+                  _pendingNewLampIdToPlace = scannedId;
+                  _pinPendingVerification = null;
+                });
               },
               child: const Text('Wskaż nowe miejsce na planie'),
             ),
@@ -210,9 +256,18 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     }
   }
 
-  Future<void> _openLampActionSheet(LampPin pin, {String? prefilledScannedId}) async {
+  Future<void> _openLampActionSheet(
+    LampPin pin, {
+    String? prefilledScannedId,
+    bool startAsDeleted = false,
+  }) async {
     if (!mounted) return;
-    final existingStatus = _statusesMap[pin.rawId.toLowerCase()] ?? _statusesMap[pin.displayId.toLowerCase()];
+    await _setLastHighlightedPin(pin);
+    final existingStatus = _statusesMap[pin.rawId.toLowerCase()] ??
+        (_statusesMap[pin.displayId.toLowerCase()]?.isDeleted == false
+            ? _statusesMap[pin.displayId.toLowerCase()]
+            : null);
+
     final result = await showModalBottomSheet<LampStatus>(
       context: context,
       isScrollControlled: true,
@@ -220,6 +275,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         pin: pin,
         existingStatus: existingStatus,
         prefilledScannedId: prefilledScannedId,
+        startAsDeleted: startAsDeleted,
       ),
     );
 
@@ -232,7 +288,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         _pagePins = updatedPins;
         _statusesMap = updatedStatuses;
         _pendingSyncCount = qCount;
-        _lastDonePin = pin;
+        _pinPendingVerification = null;
+        _scannedIdPendingVerification = null;
       });
 
       _syncNow(silent: true);
@@ -250,10 +307,10 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         pageIndex: _selectedPage,
         rawId: newId,
         currentId: newId,
-        x0: tapX - 22,
-        y0: tapY - 7,
-        x1: tapX + 22,
-        y1: tapY + 7,
+        x0: tapX - 30,
+        y0: tapY - 9,
+        x1: tapX + 30,
+        y1: tapY + 9,
         pageWidth: _pdfPageWidth,
         pageHeight: _pdfPageHeight,
         isManualPin: true,
@@ -275,7 +332,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     LampPin? hitPin;
     double bestDist = double.infinity;
     for (final pin in _pagePins) {
-      if (tapX >= pin.x0 - 12 && tapX <= pin.x1 + 12 && tapY >= pin.y0 - 12 && tapY <= pin.y1 + 12) {
+      if (tapX >= pin.x0 - 16 && tapX <= pin.x1 + 16 && tapY >= pin.y0 - 16 && tapY <= pin.y1 + 16) {
         final cx = (pin.x0 + pin.x1) / 2;
         final cy = (pin.y0 + pin.y1) / 2;
         final dist = (tapX - cx) * (tapX - cx) + (tapY - cy) * (tapY - cy);
@@ -287,6 +344,10 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     }
 
     if (hitPin != null) {
+      setState(() {
+        _pinPendingVerification = null;
+        _scannedIdPendingVerification = null;
+      });
       await _openLampActionSheet(hitPin);
     }
   }
@@ -327,15 +388,19 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       appBar: AppBar(
         title: Text('Audyt (${_pagePins.length} pkt)'),
         actions: [
-          if (_lastDonePin != null)
+          if (_lastHighlightedId.isNotEmpty)
             IconButton(
-              tooltip: 'Pokaż ostatnią zrobioną oprawę',
-              icon: const Icon(Icons.my_location, color: Colors.cyan),
+              tooltip: 'Pokaż ostatnią wybraną oprawę',
+              icon: const Icon(Icons.my_location, color: Colors.blue),
               onPressed: () async {
-                if (_lastDonePin!.pdfName != _selectedPdf || _lastDonePin!.pageIndex != _selectedPage) {
-                  await _loadPdfPage(_lastDonePin!.pdfName, _lastDonePin!.pageIndex);
+                if (_lastHighlightedPdf.isNotEmpty &&
+                    (_lastHighlightedPdf != _selectedPdf || _lastHighlightedPage != _selectedPage)) {
+                  await _loadPdfPage(_lastHighlightedPdf, _lastHighlightedPage, resetTransform: false);
                 }
-                _focusOnPin(_lastDonePin!);
+                final target = _pagePins.where((p) => p.rawId.toLowerCase() == _lastHighlightedId.toLowerCase());
+                if (target.isNotEmpty) {
+                  _focusOnPin(target.first);
+                }
               },
             ),
           Stack(
@@ -424,7 +489,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                       children: [
                         Expanded(
                           child: Text(
-                            'Dotknij palcem na planie miejsca dla nowej lampy: $_pendingNewLampIdToPlace',
+                            'Dotknij palcem na planie miejsca dla oprawy: $_pendingNewLampIdToPlace',
                             style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
                           ),
                         ),
@@ -436,14 +501,79 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                     ),
                   ),
 
+                // Pasek weryfikacji lokalizacji po zeskanowaniu
+                if (_pinPendingVerification != null)
+                  Container(
+                    width: double.infinity,
+                    color: Colors.blue.shade900,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          'Zlokalizowano na planie: ${_scannedIdPendingVerification ?? _pinPendingVerification!.displayId}\n'
+                          'Sprawdź, czy fizycznie stoisz pod tą oprawą na rysunku:',
+                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: Colors.green.shade600,
+                                foregroundColor: Colors.white,
+                              ),
+                              onPressed: () {
+                                final pConfirm = _pinPendingVerification!;
+                                final sId = _scannedIdPendingVerification;
+                                setState(() {
+                                  _pinPendingVerification = null;
+                                  _scannedIdPendingVerification = null;
+                                });
+                                _openLampActionSheet(pConfirm, prefilledScannedId: sId);
+                              },
+                              icon: const Icon(Icons.check, size: 18),
+                              label: const Text('Potwierdź i edytuj'),
+                            ),
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: Colors.amberAccent,
+                                side: const BorderSide(color: Colors.amberAccent),
+                              ),
+                              onPressed: () {
+                                final sId = _scannedIdPendingVerification ?? _pinPendingVerification!.displayId;
+                                setState(() {
+                                  _pinPendingVerification = null;
+                                  _scannedIdPendingVerification = null;
+                                  _pendingNewLampIdToPlace = sId;
+                                });
+                              },
+                              icon: const Icon(Icons.wrong_location, size: 18),
+                              label: const Text('Złe miejsce — wskaż na mapie'),
+                            ),
+                            TextButton(
+                              onPressed: () => setState(() {
+                                _pinPendingVerification = null;
+                                _scannedIdPendingVerification = null;
+                              }),
+                              child: const Text('Anuluj', style: TextStyle(color: Colors.white70)),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+
                 Expanded(
                   child: _renderedPageBytes == null
                       ? const Center(child: CircularProgressIndicator())
                       : InteractiveViewer(
                           transformationController: _transformCtrl,
                           minScale: 0.3,
-                          maxScale: 10.0,
-                          boundaryMargin: const EdgeInsets.all(200),
+                          maxScale: 12.0,
+                          boundaryMargin: const EdgeInsets.all(250),
                           child: GestureDetector(
                             onTapUp: _handleTapOnMap,
                             child: SizedBox(
@@ -457,14 +587,16 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                                     height: _pdfPageHeight,
                                     fit: BoxFit.fill,
                                     gaplessPlayback: true,
-                                    cacheWidth: _pdfPageWidth.round().clamp(400, 2400),
+                                    cacheWidth: (_pdfPageWidth * 2.1).round().clamp(800, 4096),
                                   ),
                                   CustomPaint(
                                     size: Size(_pdfPageWidth, _pdfPageHeight),
                                     painter: _PinsCanvasPainter(
                                       pins: _pagePins,
                                       statusesMap: _statusesMap,
-                                      lastDonePin: _lastDonePin,
+                                      lastHighlightedId: _lastHighlightedId,
+                                      lastHighlightedPdf: _lastHighlightedPdf,
+                                      lastHighlightedPage: _lastHighlightedPage,
                                     ),
                                   ),
                                 ],
@@ -487,12 +619,16 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 class _PinsCanvasPainter extends CustomPainter {
   final List<LampPin> pins;
   final Map<String, LampStatus> statusesMap;
-  final LampPin? lastDonePin;
+  final String lastHighlightedId;
+  final String lastHighlightedPdf;
+  final int lastHighlightedPage;
 
   _PinsCanvasPainter({
     required this.pins,
     required this.statusesMap,
-    required this.lastDonePin,
+    required this.lastHighlightedId,
+    required this.lastHighlightedPdf,
+    required this.lastHighlightedPage,
   });
 
   @override
@@ -501,21 +637,48 @@ class _PinsCanvasPainter extends CustomPainter {
     final strokePaint = Paint()..style = PaintingStyle.stroke;
 
     for (final pin in pins) {
-      final st = statusesMap[pin.rawId.toLowerCase()] ?? statusesMap[pin.displayId.toLowerCase()];
+      final st = statusesMap[pin.rawId.toLowerCase()] ??
+          (statusesMap[pin.displayId.toLowerCase()]?.isDeleted == false
+              ? statusesMap[pin.displayId.toLowerCase()]
+              : null);
       final vType = st?.visualType ?? 'NONE';
-      final isLastDone = lastDonePin != null &&
-          lastDonePin!.rawId.toLowerCase() == pin.rawId.toLowerCase() &&
-          lastDonePin!.pdfName == pin.pdfName;
 
-      final rect = Rect.fromLTRB(pin.x0 - 3, pin.y0 - 2, pin.x1 + 3, pin.y1 + 2);
+      final isLastSelected = lastHighlightedId.isNotEmpty &&
+          lastHighlightedId.toLowerCase() == pin.rawId.toLowerCase() &&
+          lastHighlightedPdf == pin.pdfName &&
+          lastHighlightedPage == pin.pageIndex;
+
+      // Większy margines ramki, żeby w pełni przykrywała oryginalny napis i mieściła 8-znakowy HEX
+      final rect = Rect.fromLTRB(pin.x0 - 6, pin.y0 - 3, pin.x1 + 6, pin.y1 + 3);
+      final isVertical = rect.height > (rect.width * 1.2);
 
       if (vType == 'NONE') {
-        fillPaint.color = const Color(0x1E2196F3);
+        fillPaint.color = const Color(0x182196F3);
         canvas.drawRect(rect, fillPaint);
         strokePaint
-          ..color = const Color(0x662196F3)
-          ..strokeWidth = 0.7;
+          ..color = const Color(0x882196F3)
+          ..strokeWidth = 0.9;
         canvas.drawRect(rect, strokePaint);
+      } else if (vType == 'DELETED') {
+        // Oprawa usunięta z planu -> przyciemnione tło + wyraźne czerwone przekreślenie
+        fillPaint.color = const Color(0xCC263238);
+        canvas.drawRect(rect, fillPaint);
+
+        _drawFittedLabel(
+          canvas: canvas,
+          rect: rect,
+          text: pin.rawId,
+          color: Colors.white70,
+          isVertical: isVertical,
+          strikeThrough: true,
+        );
+
+        strokePaint
+          ..color = Colors.redAccent
+          ..strokeWidth = 2.0;
+        canvas.drawRect(rect, strokePaint);
+        canvas.drawLine(rect.topLeft, rect.bottomRight, strokePaint);
+        canvas.drawLine(rect.bottomLeft, rect.topRight, strokePaint);
       } else {
         if (vType == 'BAT' || vType == 'BOTH') {
           fillPaint.color = const Color(0xFFA61499);
@@ -527,44 +690,79 @@ class _PinsCanvasPainter extends CustomPainter {
         canvas.drawRect(rect, fillPaint);
 
         final textColor = (vType == 'BOTH')
-            ? const Color(0xFFFF4444)
+            ? const Color(0xFFFF5252)
             : (vType == 'COMMENT_ONLY' ? Colors.black : Colors.white);
 
-        final tp = TextPainter(
-          text: TextSpan(
-            text: pin.displayId,
-            style: TextStyle(
-              color: textColor,
-              fontSize: 7.5,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          textDirection: TextDirection.ltr,
-        )..layout();
-
-        final isVertical = rect.height > (rect.width * 1.2);
-        canvas.save();
-        canvas.translate(rect.center.dx, rect.center.dy);
-        if (isVertical) {
-          canvas.rotate(-1.5707963);
-        }
-        tp.paint(canvas, Offset(-tp.width / 2, -tp.height / 2));
-        canvas.restore();
+        _drawFittedLabel(
+          canvas: canvas,
+          rect: rect,
+          text: pin.displayId,
+          color: textColor,
+          isVertical: isVertical,
+          strikeThrough: false,
+        );
       }
 
-      if (isLastDone) {
+      if (isLastSelected) {
         strokePaint
-          ..color = Colors.cyanAccent
+          ..color = const Color(0xFF00B0FF)
           ..strokeWidth = 3.5;
-        canvas.drawRect(rect.inflate(3), strokePaint);
+        canvas.drawRect(rect.inflate(3.5), strokePaint);
       }
     }
+  }
+
+  void _drawFittedLabel({
+    required Canvas canvas,
+    required Rect rect,
+    required String text,
+    required Color color,
+    required bool isVertical,
+    required bool strikeThrough,
+  }) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          color: color,
+          fontSize: 9.0,
+          fontWeight: FontWeight.bold,
+          decoration: strikeThrough ? TextDecoration.lineThrough : TextDecoration.none,
+          decorationColor: Colors.redAccent,
+          decorationThickness: 2.0,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+      maxLines: 1,
+    )..layout();
+
+    final double availW = (isVertical ? rect.height : rect.width) - 4.0;
+    final double availH = (isVertical ? rect.width : rect.height) - 2.0;
+    double scale = 1.0;
+    if (tp.width > availW && tp.width > 0) {
+      scale = availW / tp.width;
+    }
+    if (tp.height * scale > availH && tp.height > 0) {
+      final hScale = availH / tp.height;
+      if (hScale < scale) scale = hScale;
+    }
+
+    canvas.save();
+    canvas.translate(rect.center.dx, rect.center.dy);
+    if (isVertical) {
+      canvas.rotate(-1.5707963);
+    }
+    canvas.scale(scale);
+    tp.paint(canvas, Offset(-tp.width / 2, -tp.height / 2));
+    canvas.restore();
   }
 
   @override
   bool shouldRepaint(covariant _PinsCanvasPainter oldDelegate) {
     return oldDelegate.pins != pins ||
         oldDelegate.statusesMap != statusesMap ||
-        oldDelegate.lastDonePin != lastDonePin;
+        oldDelegate.lastHighlightedId != lastHighlightedId ||
+        oldDelegate.lastHighlightedPdf != lastHighlightedPdf ||
+        oldDelegate.lastHighlightedPage != lastHighlightedPage;
   }
 }
