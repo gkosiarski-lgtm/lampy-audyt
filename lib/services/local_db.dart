@@ -181,7 +181,6 @@ class LocalDb {
     final q = idQuery.trim().toLowerCase();
     final statuses = await getAllStatusesMap();
 
-    // Najpierw szukamy po aktualnym numerze (kolumna Aktualny numer) w nieusuniętych lampach
     final rowsActual = await db.query(
       'lamp_pins',
       where: 'LOWER(current_id) = ?',
@@ -193,7 +192,6 @@ class LocalDb {
       if (st == null || !st.isDeleted) return p;
     }
 
-    // Następnie szukamy po oryginalnym numerze (Stary numer (czerwony))
     final rowsRaw = await db.query(
       'lamp_pins',
       where: 'LOWER(raw_id) = ?',
@@ -226,7 +224,6 @@ class LocalDb {
     for (final r in rows) {
       final s = LampStatus.fromMap(r);
       map[s.baseId.toLowerCase()] = s;
-      // Jeśli lampa nie została oznaczona jako usunięta, mapujemy ją też po aktualnym numerze
       if (!s.isDeleted && s.actualId.isNotEmpty && s.actualId.toLowerCase() != 'brak') {
         map[s.actualId.toLowerCase()] = s;
       }
