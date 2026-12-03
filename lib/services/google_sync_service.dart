@@ -25,6 +25,83 @@ class _GoogleAuthClient extends http.BaseClient {
   }
 }
 
+class _SheetColumns {
+  final int drawingName; // Nazwa rysunku
+  final int oldNumber; // Stary numer (czerwony)
+  final int actualNumber; // Aktualny numer
+  final int lastModDate; // Ost.Wym. Mod.
+  final int moduleSpec; // Moc/technologia modułu
+  final int lastBatDate; // Ost.Wym.Bat.
+  final int batCapacity; // Pojemność baterii
+  final int batTech; // Technologia baterii
+  final int notes; // Uwagi
+  final int photoUrl; // Weryfikacja zdjęciowa
+  final int deletedLamps; // lampy usunięte
+  final int author; // Autor
+
+  _SheetColumns({
+    required this.drawingName,
+    required this.oldNumber,
+    required this.actualNumber,
+    required this.lastModDate,
+    required this.moduleSpec,
+    required this.lastBatDate,
+    required this.batCapacity,
+    required this.batTech,
+    required this.notes,
+    required this.photoUrl,
+    required this.deletedLamps,
+    required this.author,
+  });
+
+  static String _normHeader(String h) {
+    return h
+        .toLowerCase()
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  static int _findOrCreateColumn(Sheet sheet, List<String> matchSubstrings, String defaultHeaderName) {
+    if (sheet.maxRows == 0) {
+      sheet.cell(CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: 0)).value =
+          TextCellValue(defaultHeaderName);
+      return 0;
+    }
+    final headerRow = sheet.row(0);
+    for (int c = 0; c < headerRow.length; c++) {
+      final raw = headerRow[c]?.value?.toString() ?? '';
+      final norm = _normHeader(raw);
+      if (norm.isEmpty) continue;
+      for (final sub in matchSubstrings) {
+        if (norm.contains(sub)) {
+          return c;
+        }
+      }
+    }
+    final newIdx = headerRow.length;
+    sheet.cell(CellIndex.indexByColumnRow(columnIndex: newIdx, rowIndex: 0)).value =
+        TextCellValue(defaultHeaderName);
+    return newIdx;
+  }
+
+  factory _SheetColumns.resolve(Sheet sheet) {
+    return _SheetColumns(
+      drawingName: _findOrCreateColumn(sheet, ['nazwa rysunku'], 'Nazwa rysunku'),
+      oldNumber: _findOrCreateColumn(sheet, ['stary numer'], 'Stary numer (czerwony)'),
+      actualNumber: _findOrCreateColumn(sheet, ['aktualny numer'], 'Aktualny numer'),
+      lastModDate: _findOrCreateColumn(sheet, ['ost.wym. mod', 'ost. wym. mod', 'ost.wym.mod'], 'Ost.Wym. Mod.'),
+      moduleSpec: _findOrCreateColumn(sheet, ['moc/technologia modu', 'technologia modu'], 'Moc/technologia modułu'),
+      lastBatDate: _findOrCreateColumn(sheet, ['ost.wym.bat', 'ost. wym. bat', 'ost.wym. bat'], 'Ost.Wym.Bat.'),
+      batCapacity: _findOrCreateColumn(sheet, ['pojemność baterii', 'pojemnosc baterii'], 'Pojemność baterii'),
+      batTech: _findOrCreateColumn(sheet, ['technologia baterii'], 'Technologia baterii'),
+      notes: _findOrCreateColumn(sheet, ['uwagi'], 'Uwagi'),
+      photoUrl: _findOrCreateColumn(sheet, ['weryfikacja zdjęciowa', 'weryfikacja zdjeciowa'], 'Weryfikacja zdjęciowa'),
+      deletedLamps: _findOrCreateColumn(sheet, ['lampy usunięte', 'lampy usuniete'], 'lampy usunięte'),
+      author: _findOrCreateColumn(sheet, ['autor'], 'Autor'),
+    );
+  }
+}
+
 class GoogleSyncService {
   GoogleSyncService._();
   static final GoogleSyncService instance = GoogleSyncService._();
@@ -66,15 +143,6 @@ class GoogleSyncService {
     return drive.DriveApi(authClient);
   }
 
-  int _colToIndex(String colLetter) {
-    final clean = colLetter.trim().toUpperCase();
-    int res = 0;
-    for (int i = 0; i < clean.length; i++) {
-      res = res * 26 + (clean.codeUnitAt(i) - 64);
-    }
-    return (res - 1).clamp(0, 100);
-  }
-
   Future<String> _ensureDailyExcelFileOnDrive(
     drive.DriveApi api,
     String folderId,
@@ -109,6 +177,78 @@ class GoogleSyncService {
     return Uint8List.fromList(dataStore);
   }
 
+  String _cellStr(List<Data?> row, int idx) {
+    if (idx < 0 || idx >= row.length || row[idx]?.value == null) return '';
+    return row[idx]!.value.toString().trim();
+  }
+
+  /// Aktualizuje w Excelu kolumnę "Nazwa rysunku" na podstawie zaindeksowanych plików PDF.
+  Future<String> updateDrawingNamesInExcel() async {
+    final prefs = await SharedPreferences.getInstance();
+    final folderId = prefs.getString('drive_folder_id') ?? '';
+    final baseExcelId = prefs.getString('base_excel_id') ?? '';
+    if (folderId.isEmpty || baseExcelId.isEmpty) {
+      return 'Brak konfiguracji folderu/pliku Excel — pominięto aktualizację kolumny Nazwa rysunku.';
+    }
+
+    final allPins = await LocalDb.instance.getAllPins();
+    if (allPins.isEmpty) {
+      return 'Brak zaindeksowanych numerów na planach PDF.';
+    }
+
+    final Map<String, String> idToPdf = {};
+    for (final pin in allPins) {
+      idToPdf[IdUtils.normalizeRaw(pin.rawId)] = pin.pdfName;
+      if (pin.currentId.isNotEmpty && pin.currentId.toLowerCase() != 'brak') {
+        idToPdf[IdUtils.normalizeRaw(pin.currentId)] = pin.pdfName;
+      }
+    }
+
+    final api = await _getDriveApi();
+    final dailyFileId = await _ensureDailyExcelFileOnDrive(api, folderId, baseExcelId);
+    final bytes = await _downloadDriveFileBytes(api, dailyFileId);
+
+    final excel = Excel.decodeBytes(bytes);
+    final sheetName = excel.tables.keys.first;
+    final sheet = excel.tables[sheetName]!;
+    final cols = _SheetColumns.resolve(sheet);
+
+    int updatedRows = 0;
+    for (int r = 1; r < sheet.maxRows; r++) {
+      final row = sheet.row(r);
+      final oldVal = _cellStr(row, cols.oldNumber);
+      final actVal = _cellStr(row, cols.actualNumber);
+
+      String? matchedPdf;
+      if (actVal.isNotEmpty && actVal.toLowerCase() != 'brak') {
+        matchedPdf = idToPdf[IdUtils.normalizeRaw(actVal)];
+      }
+      matchedPdf ??= oldVal.isNotEmpty ? idToPdf[IdUtils.normalizeRaw(oldVal)] : null;
+
+      if (matchedPdf != null && matchedPdf.isNotEmpty) {
+        final currentPdf = _cellStr(row, cols.drawingName);
+        if (currentPdf != matchedPdf) {
+          sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.drawingName, rowIndex: r)).value =
+              TextCellValue(matchedPdf);
+          updatedRows++;
+        }
+      }
+    }
+
+    if (updatedRows > 0) {
+      final updatedBytes = excel.encode();
+      if (updatedBytes != null) {
+        final uploadMedia = drive.Media(
+          Stream.value(Uint8List.fromList(updatedBytes)),
+          updatedBytes.length,
+        );
+        await api.files.update(drive.File(), dailyFileId, uploadMedia: uploadMedia);
+      }
+    }
+
+    return 'Zaktualizowano kolumnę "Nazwa rysunku" dla $updatedRows opraw w Excelu.';
+  }
+
   Future<String> pullExcelStateToLocal() async {
     final prefs = await SharedPreferences.getInstance();
     final folderId = prefs.getString('drive_folder_id') ?? '';
@@ -124,62 +264,61 @@ class GoogleSyncService {
     final excel = Excel.decodeBytes(bytes);
     final sheetName = excel.tables.keys.first;
     final sheet = excel.tables[sheetName]!;
-
-    final idxB = _colToIndex(prefs.getString('col_b') ?? 'B');
-    final idxC = _colToIndex(prefs.getString('col_c') ?? 'C');
-    final idxD = _colToIndex(prefs.getString('col_d') ?? 'D');
-    final idxBatFrom = _colToIndex(prefs.getString('col_bat_from') ?? 'E');
-    final idxBatTo = _colToIndex(prefs.getString('col_bat_to') ?? 'H');
-    final idxPhoto = _colToIndex(prefs.getString('col_photo') ?? 'K');
-    final idxOutBase = _colToIndex(prefs.getString('col_out_base') ?? 'M');
+    final cols = _SheetColumns.resolve(sheet);
 
     int importedCount = 0;
 
     for (int r = 1; r < sheet.maxRows; r++) {
       final row = sheet.row(r);
-      String cellStr(int cIdx) {
-        if (cIdx >= row.length || row[cIdx]?.value == null) return '';
-        return row[cIdx]!.value.toString().trim();
-      }
+      final oldRaw = _cellStr(row, cols.oldNumber);
+      final actRaw = _cellStr(row, cols.actualNumber);
+      final drawingName = _cellStr(row, cols.drawingName);
 
-      final idB = cellStr(idxB);
-      final idC = cellStr(idxC);
-      final idOut = cellStr(idxOutBase);
+      final isNewOutOfBase = oldRaw.toLowerCase().contains('brak-nowa') || oldRaw.isEmpty;
+      final primaryRaw = !isNewOutOfBase ? oldRaw : actRaw;
+      if (primaryRaw.isEmpty || primaryRaw.toLowerCase() == 'brak') continue;
 
-      final rawId = idB.isNotEmpty ? idB : (idC.isNotEmpty ? idC : idOut);
-      if (rawId.isEmpty) continue;
+      final extractedBase = IdUtils.extractLampIdFromText(primaryRaw);
+      if (extractedBase == null) continue;
 
-      final extracted = IdUtils.extractLampIdFromText(rawId);
-      if (extracted == null) continue;
+      final extractedActual = (actRaw.isNotEmpty && actRaw.toLowerCase() != 'brak')
+          ? (IdUtils.extractLampIdFromText(actRaw) ?? actRaw)
+          : '';
 
-      final modVal = cellStr(idxD);
-      String batVal = '';
-      for (int c = idxBatFrom; c <= idxBatTo; c++) {
-        final v = cellStr(c);
-        if (v.isNotEmpty) batVal = v;
-      }
+      final modDate = _cellStr(row, cols.lastModDate);
+      final modSpec = _cellStr(row, cols.moduleSpec);
+      final batDate = _cellStr(row, cols.lastBatDate);
+      final batCap = _cellStr(row, cols.batCapacity);
+      final batTech = _cellStr(row, cols.batTech);
+      final notes = _cellStr(row, cols.notes);
+      final photoUrl = _cellStr(row, cols.photoUrl);
+      final delDate = _cellStr(row, cols.deletedLamps);
+      final author = _cellStr(row, cols.author);
 
-      String photoUrl = '';
-      for (int c = idxPhoto; c <= idxPhoto + 1 && c < row.length; c++) {
-        final v = cellStr(c);
-        if (v.startsWith('http')) {
-          photoUrl = v;
-          break;
-        }
-      }
+      final isDeleted = delDate.isNotEmpty;
 
       final status = LampStatus(
-        baseId: extracted,
-        actualId: idC.isNotEmpty ? (IdUtils.extractLampIdFromText(idC) ?? idC) : '',
-        hasBattery: batVal.isNotEmpty,
-        batteryCapacity: batVal,
-        hasModule: modVal.isNotEmpty,
+        baseId: extractedBase,
+        actualId: extractedActual,
+        hasBattery: batDate.isNotEmpty || batCap.isNotEmpty,
+        batteryCapacity: batCap,
+        batteryTech: batTech,
+        hasModule: modDate.isNotEmpty || modSpec.isNotEmpty,
+        moduleSpec: modSpec,
+        isDeleted: isDeleted,
+        deletedAt: delDate,
+        comment: notes,
+        author: author,
         photoDriveUrl: photoUrl,
-        isOutOfBase: idB.isEmpty && idC.isEmpty && idOut.isNotEmpty,
+        isOutOfBase: isNewOutOfBase,
+        pdfName: drawingName,
         updatedAt: DateTime.now().toIso8601String(),
       );
 
       await LocalDb.instance.upsertStatus(status);
+      if (!isDeleted && extractedActual.isNotEmpty && extractedActual != extractedBase) {
+        await LocalDb.instance.updatePinCurrentId(extractedBase, extractedActual);
+      }
       importedCount++;
     }
 
@@ -207,58 +346,25 @@ class GoogleSyncService {
     final excel = Excel.decodeBytes(bytes);
     final sheetName = excel.tables.keys.first;
     final sheet = excel.tables[sheetName]!;
-
-    final idxB = _colToIndex(prefs.getString('col_b') ?? 'B');
-    final idxC = _colToIndex(prefs.getString('col_c') ?? 'C');
-    final idxD = _colToIndex(prefs.getString('col_d') ?? 'D');
-    final idxBatActive = _colToIndex(prefs.getString('col_bat_active') ?? 'H');
-    final idxPhoto = _colToIndex(prefs.getString('col_photo') ?? 'K');
-    final idxOutBase = _colToIndex(prefs.getString('col_out_base') ?? 'M');
-
-    int idxComment = idxPhoto + 1;
-    int idxAuthor = idxPhoto + 2;
-    if (sheet.maxRows > 0) {
-      final headerRow = sheet.row(0);
-      bool foundComment = false;
-      bool foundAuthor = false;
-      for (int c = 0; c < headerRow.length; c++) {
-        final h = (headerRow[c]?.value?.toString() ?? '').toLowerCase();
-        if (h.contains('uwag') || h.contains('koment')) {
-          idxComment = c;
-          foundComment = true;
-        }
-        if (h.contains('autor') || h.contains('wykon')) {
-          idxAuthor = c;
-          foundAuthor = true;
-        }
-      }
-      if (!foundComment) {
-        idxComment = headerRow.length;
-        sheet.cell(CellIndex.indexByColumnRow(columnIndex: idxComment, rowIndex: 0)).value = TextCellValue('Uwagi');
-      }
-      if (!foundAuthor) {
-        idxAuthor = idxComment + 1;
-        sheet.cell(CellIndex.indexByColumnRow(columnIndex: idxAuthor, rowIndex: 0)).value = TextCellValue('Autor');
-      }
-    }
+    final cols = _SheetColumns.resolve(sheet);
 
     int syncedCount = 0;
 
     for (final item in pending) {
       final int? qId = item.id;
-      final String rawId = item.baseId.trim();
-      final String newId = item.actualId.trim();
-      final bool moduleDone = item.hasModule;
-      final String batCap = item.batteryCapacity.trim();
-      final String comment = item.comment.trim();
+      final String baseId = item.baseId.trim();
+      final String actualId = item.actualId.trim();
       final String localPhotoPath = item.photoLocalPath.trim();
-      final String author = item.author.trim();
+      final String photoTimestamp = item.photoTakenAt.trim().isNotEmpty
+          ? item.photoTakenAt.trim()
+          : item.createdAt.trim();
 
       String uploadedPhotoUrl = '';
       if (localPhotoPath.isNotEmpty && File(localPhotoPath).existsSync()) {
         final photoFile = File(localPhotoPath);
         final ts = DateFormat('yyyy-MM-dd_HHmmss').format(DateTime.now());
-        final idForName = (newId.isNotEmpty ? newId : rawId).replaceAll(':', '-');
+        final idForName = (actualId.isNotEmpty && actualId.toLowerCase() != 'brak' ? actualId : baseId)
+            .replaceAll(':', '-');
         final drivePhotoName = item.photoFileName.trim().isNotEmpty
             ? item.photoFileName.trim()
             : '${ts}_$idForName${p.extension(localPhotoPath)}';
@@ -273,53 +379,101 @@ class GoogleSyncService {
           uploadMedia: media,
           $fields: 'id, webViewLink',
         );
-        uploadedPhotoUrl = createdPhoto.webViewLink ?? 'https://drive.google.com/file/d/${createdPhoto.id}/view';
+        uploadedPhotoUrl =
+            createdPhoto.webViewLink ?? 'https://drive.google.com/file/d/${createdPhoto.id}/view';
       }
 
       int targetRow = -1;
-      final normSearch = IdUtils.normalizeRaw(rawId);
+      final normBase = IdUtils.normalizeRaw(baseId);
 
+      // Szukamy wiersza po kolumnie "Stary numer (czerwony)" lub "Aktualny numer"
       for (int r = 1; r < sheet.maxRows; r++) {
         final row = sheet.row(r);
-        final bVal = idxB < row.length ? (row[idxB]?.value?.toString() ?? '') : '';
-        final cVal = idxC < row.length ? (row[idxC]?.value?.toString() ?? '') : '';
-        final mVal = idxOutBase < row.length ? (row[idxOutBase]?.value?.toString() ?? '') : '';
+        final oldVal = _cellStr(row, cols.oldNumber);
+        final actVal = _cellStr(row, cols.actualNumber);
 
-        if (IdUtils.normalizeRaw(bVal) == normSearch ||
-            IdUtils.normalizeRaw(cVal) == normSearch ||
-            IdUtils.normalizeRaw(mVal) == normSearch) {
+        if (!oldVal.toLowerCase().contains('brak-nowa') && IdUtils.normalizeRaw(oldVal) == normBase) {
+          targetRow = r;
+          break;
+        }
+        if (actVal.isNotEmpty && actVal.toLowerCase() != 'brak' && IdUtils.normalizeRaw(actVal) == normBase) {
           targetRow = r;
           break;
         }
       }
 
       if (targetRow == -1) {
+        // Nowa oprawa spoza bazy -> wpisujemy "brak-nowa oprawa" w Stary numer i nowe ID w Aktualny numer
         targetRow = sheet.maxRows;
-        final idToInsert = newId.isNotEmpty ? newId : rawId;
-        sheet.cell(CellIndex.indexByColumnRow(columnIndex: idxOutBase, rowIndex: targetRow)).value =
+        final idToInsert = (actualId.isNotEmpty && actualId.toLowerCase() != 'brak') ? actualId : baseId;
+        sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.oldNumber, rowIndex: targetRow)).value =
+            TextCellValue('brak-nowa oprawa');
+        sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.actualNumber, rowIndex: targetRow)).value =
             TextCellValue(idToInsert);
-      } else if (newId.isNotEmpty && IdUtils.normalizeRaw(newId) != normSearch) {
-        sheet.cell(CellIndex.indexByColumnRow(columnIndex: idxC, rowIndex: targetRow)).value = TextCellValue(newId);
+      } else {
+        // Aktualizujemy "Aktualny numer", jeśli numer zmienił się względem "Stary numer (czerwony)"
+        final existingOld = _cellStr(sheet.row(targetRow), cols.oldNumber);
+        if (actualId.isNotEmpty &&
+            actualId.toLowerCase() != 'brak' &&
+            IdUtils.normalizeRaw(actualId) != IdUtils.normalizeRaw(existingOld)) {
+          sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.actualNumber, rowIndex: targetRow)).value =
+              TextCellValue(actualId);
+        }
       }
 
-      if (moduleDone) {
-        sheet.cell(CellIndex.indexByColumnRow(columnIndex: idxD, rowIndex: targetRow)).value = TextCellValue('X');
+      // Nazwa rysunku
+      if (item.pdfName.trim().isNotEmpty) {
+        sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.drawingName, rowIndex: targetRow)).value =
+            TextCellValue(item.pdfName.trim());
       }
-      if (batCap.isNotEmpty) {
-        sheet.cell(CellIndex.indexByColumnRow(columnIndex: idxBatActive, rowIndex: targetRow)).value =
-            TextCellValue(batCap);
+
+      // Wymiana modułu -> Ost.Wym. Mod. (data i godzina zdjęcia) + Moc/technologia modułu
+      if (item.hasModule) {
+        sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.lastModDate, rowIndex: targetRow)).value =
+            TextCellValue(photoTimestamp);
+        if (item.moduleSpec.trim().isNotEmpty) {
+          sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.moduleSpec, rowIndex: targetRow)).value =
+              TextCellValue(item.moduleSpec.trim());
+        }
       }
+
+      // Wymiana baterii -> Ost.Wym.Bat. (data i godzina zdjęcia) + Pojemność + Technologia
+      if (item.hasBattery) {
+        sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.lastBatDate, rowIndex: targetRow)).value =
+            TextCellValue(photoTimestamp);
+        if (item.batteryCapacity.trim().isNotEmpty) {
+          sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.batCapacity, rowIndex: targetRow)).value =
+              TextCellValue(item.batteryCapacity.trim());
+        }
+        if (item.batteryTech.trim().isNotEmpty) {
+          sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.batTech, rowIndex: targetRow)).value =
+              TextCellValue(item.batteryTech.trim());
+        }
+      }
+
+      // Lampa usunięta z planu -> lampy usunięte (data i godzina zdjęcia miejsca montażu)
+      if (item.isDeleted) {
+        final delTime = item.deletedAt.trim().isNotEmpty ? item.deletedAt.trim() : photoTimestamp;
+        sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.deletedLamps, rowIndex: targetRow)).value =
+            TextCellValue(delTime);
+      }
+
+      // Uwagi
+      if (item.comment.trim().isNotEmpty) {
+        sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.notes, rowIndex: targetRow)).value =
+            TextCellValue(item.comment.trim());
+      }
+
+      // Weryfikacja zdjęciowa
       if (uploadedPhotoUrl.isNotEmpty) {
-        sheet.cell(CellIndex.indexByColumnRow(columnIndex: idxPhoto, rowIndex: targetRow)).value =
+        sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.photoUrl, rowIndex: targetRow)).value =
             TextCellValue(uploadedPhotoUrl);
       }
-      if (comment.isNotEmpty) {
-        sheet.cell(CellIndex.indexByColumnRow(columnIndex: idxComment, rowIndex: targetRow)).value =
-            TextCellValue(comment);
-      }
-      if (author.isNotEmpty) {
-        sheet.cell(CellIndex.indexByColumnRow(columnIndex: idxAuthor, rowIndex: targetRow)).value =
-            TextCellValue(author);
+
+      // Autor
+      if (item.author.trim().isNotEmpty) {
+        sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.author, rowIndex: targetRow)).value =
+            TextCellValue(item.author.trim());
       }
 
       if (qId != null) {
