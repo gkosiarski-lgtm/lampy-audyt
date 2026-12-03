@@ -3,10 +3,10 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:printing/printing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/lamp_record.dart';
 import '../services/google_sync_service.dart';
+import '../services/id_utils.dart';
 import '../services/local_db.dart';
 import '../widgets/lamp_action_sheet.dart';
 import 'scanner_screen.dart';
@@ -20,37 +20,33 @@ class MapHomeScreen extends StatefulWidget {
 }
 
 class _MapHomeScreenState extends State<MapHomeScreen> {
-  final TransformationController _transformCtrl = TransformationController();
-
   List<String> _pdfNames = [];
   String _selectedPdf = '';
   int _selectedPage = 0;
 
-  Uint8List? _renderedPageBytes;
-  double _pdfPageWidth = 1000;
-  double _pdfPageHeight = 1000;
+  Uint8List? _pagePngBytes;
+  double _pdfPageWidth = 2384.0;
+  double _pdfPageHeight = 1684.0;
 
   List<LampPin> _pagePins = [];
-  Map<String, LampStatus> _statusesMap = {};
-
-  // Trwale pamiętane ID ostatniej aktywnej/wybranej oprawy (nie znika przy ruchu mapy)
-  String _lastHighlightedId = '';
-  String _lastHighlightedPdf = '';
-  int _lastHighlightedPage = 0;
-
-  // Stan weryfikacji lokalizacji po zeskanowaniu
-  LampPin? _pinPendingVerification;
-  String? _scannedIdPendingVerification;
-
-  String? _pendingNewLampIdToPlace;
+  LampStatusMap _statuses = {};
   int _pendingSyncCount = 0;
-  bool _syncing = false;
-  bool _loadingMap = false;
+  bool _isSyncing = false;
+
+  String? _lastHighlightedId;
+  LampPin? _pendingVerifyPin;
+  String? _pendingVerifyScannedId;
+
+  String? _pendingRelocateBaseId;
+  String? _pendingNewLampIdToPlace;
+
+  final TransformationController _transformCtrl = TransformationController();
+  final GlobalKey _mapStackKey = GlobalKey();
 
   @override
   void initState() {
     super.initState();
-    _initWorkspace();
+    _reloadAll();
   }
 
   @override
@@ -59,258 +55,256 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     super.dispose();
   }
 
-  Future<void> _initWorkspace() async {
+  Future<void> _reloadAll() async {
     final prefs = await SharedPreferences.getInstance();
     final pdfs = prefs.getStringList('loaded_pdfs') ?? [];
     final statuses = await LocalDb.instance.getAllStatusesMap();
-    final qCount = await LocalDb.instance.getPendingCount();
+    final pending = await LocalDb.instance.getPendingCount();
 
-    final savedLastId = prefs.getString('last_highlighted_id') ?? '';
-    final savedLastPdf = prefs.getString('last_highlighted_pdf') ?? '';
-    final savedLastPage = prefs.getInt('last_highlighted_page') ?? 0;
-
-    if (!mounted) return;
     setState(() {
       _pdfNames = pdfs;
-      _statusesMap = statuses;
-      _pendingSyncCount = qCount;
-      _lastHighlightedId = savedLastId;
-      _lastHighlightedPdf = savedLastPdf;
-      _lastHighlightedPage = savedLastPage;
-      if (_pdfNames.isNotEmpty && (_selectedPdf.isEmpty || !_pdfNames.contains(_selectedPdf))) {
-        _selectedPdf = _pdfNames.first;
+      if (_selectedPdf.isEmpty && pdfs.isNotEmpty) {
+        _selectedPdf = pdfs.first;
       }
+      _statuses = statuses;
+      _pendingSyncCount = pending;
     });
 
     if (_selectedPdf.isNotEmpty) {
-      await _loadPdfPage(_selectedPdf, _selectedPage);
+      await _loadPdfPageVisuals(_selectedPdf, _selectedPage);
     }
   }
 
-  Future<void> _setLastHighlightedPin(LampPin pin) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('last_highlighted_id', pin.rawId);
-    await prefs.setString('last_highlighted_pdf', pin.pdfName);
-    await prefs.setInt('last_highlighted_page', pin.pageIndex);
-    if (!mounted) return;
-    setState(() {
-      _lastHighlightedId = pin.rawId;
-      _lastHighlightedPdf = pin.pdfName;
-      _lastHighlightedPage = pin.pageIndex;
-    });
-  }
+  Future<void> _loadPdfPageVisuals(String pdfName, int pageIndex) async {
+    final pins = await LocalDb.instance.getPinsForPage(pdfName, pageIndex);
+    final appDir = await getApplicationDocumentsDirectory();
+    final pngFile = File(p.join(appDir.path, 'rzuty_pdf', '${pdfName}_p$pageIndex.png'));
 
-  Future<void> _loadPdfPage(String pdfName, int pageIndex, {bool resetTransform = true}) async {
-    if (_loadingMap) return;
-    setState(() {
-      _loadingMap = true;
-      _selectedPdf = pdfName;
-      _selectedPage = pageIndex;
-    });
-
-    try {
-      final pins = await LocalDb.instance.getPinsForPage(pdfName, pageIndex);
-      final statuses = await LocalDb.instance.getAllStatusesMap();
-
-      double pageW = _pdfPageWidth;
-      double pageH = _pdfPageHeight;
-      if (pins.isNotEmpty) {
-        pageW = pins.first.pageWidth;
-        pageH = pins.first.pageHeight;
-      }
-
-      final appDir = await getApplicationDocumentsDirectory();
-      final pdfDir = p.join(appDir.path, 'rzuty_pdf');
-      final pngFile = File(p.join(pdfDir, '${pdfName}_p$pageIndex.png'));
-
-      Uint8List? renderedPng;
-      if (pngFile.existsSync()) {
-        renderedPng = await pngFile.readAsBytes();
-      } else {
-        final pdfFile = File(p.join(pdfDir, pdfName));
-        if (!pdfFile.existsSync()) {
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Brak pliku $pdfName — wczytaj go ponownie w Ustawieniach.')),
-            );
-          }
-          return;
-        }
-        final pdfBytes = await pdfFile.readAsBytes();
-        await for (final raster in Printing.raster(pdfBytes, pages: [pageIndex], dpi: 150)) {
-          renderedPng = await raster.toPng();
-          await pngFile.writeAsBytes(renderedPng);
-          break;
-        }
-      }
-
-      if (!mounted) return;
-      setState(() {
-        _pdfPageWidth = pageW;
-        _pdfPageHeight = pageH;
-        _renderedPageBytes = renderedPng;
-        _pagePins = pins;
-        _statusesMap = statuses;
-        if (resetTransform) {
-          _transformCtrl.value = Matrix4.identity();
-        }
-      });
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Błąd ładowania planu $pdfName: $e')),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() => _loadingMap = false);
-      }
+    Uint8List? bytes;
+    if (pngFile.existsSync()) {
+      bytes = await pngFile.readAsBytes();
     }
-  }
 
-  void _focusOnPin(LampPin pin) {
+    double w = 2384.0;
+    double h = 1684.0;
+    if (pins.isNotEmpty) {
+      w = pins.first.pageWidth;
+      h = pins.first.pageHeight;
+    }
+
     if (!mounted) return;
-    final screenW = MediaQuery.of(context).size.width;
-    final screenH = MediaQuery.of(context).size.height - 220;
-    const double targetScale = 2.8;
-
-    final cx = (pin.x0 + pin.x1) / 2;
-    final cy = (pin.y0 + pin.y1) / 2;
-
-    final dx = (screenW / 2) - cx * targetScale;
-    final dy = (screenH / 2) - cy * targetScale;
-
     setState(() {
-      _transformCtrl.value = Matrix4.identity()
-        ..translate(dx, dy)
-        ..scale(targetScale);
+      _pagePins = pins;
+      _pagePngBytes = bytes;
+      _pdfPageWidth = w;
+      _pdfPageHeight = h;
     });
   }
 
-  Future<void> _openScanner() async {
+  void _zoomToPin(LampPin pin) {
+    final renderBox = _mapStackKey.currentContext?.findRenderObject() as RenderBox?;
+    if (renderBox == null) return;
+
+    final viewW = renderBox.size.width;
+    final viewH = renderBox.size.height;
+    final fitScale = (viewW / _pdfPageWidth) < (viewH / _pdfPageHeight)
+        ? (viewW / _pdfPageWidth)
+        : (viewH / _pdfPageHeight);
+
+    final renderedW = _pdfPageWidth * fitScale;
+    final renderedH = _pdfPageHeight * fitScale;
+    final offsetX = (viewW - renderedW) / 2;
+    final offsetY = (viewH - renderedH) / 2;
+
+    final pinCx = offsetX + ((pin.x0 + pin.x1) / 2) * fitScale;
+    final pinCy = offsetY + ((pin.y0 + pin.y1) / 2) * fitScale;
+
+    const double targetZoom = 7.0;
+    final dx = (viewW / 2) - (pinCx * targetZoom);
+    final dy = (viewH / 2) - (pinCy * targetZoom);
+
+    _transformCtrl.value = Matrix4.identity()
+      ..translate(dx, dy)
+      ..scale(targetZoom);
+  }
+
+  Future<void> _startScanFlow() async {
     final scannedId = await Navigator.of(context).push<String>(
       MaterialPageRoute(builder: (_) => const ScannerScreen()),
     );
-    if (scannedId == null || scannedId.isEmpty || !mounted) return;
+    if (scannedId == null || scannedId.trim().isEmpty) return;
+    final formattedId = IdUtils.formatMacId(scannedId.trim());
 
-    await Future.delayed(const Duration(milliseconds: 200));
-    if (!mounted) return;
-
-    LampPin? pin;
-    final normQuery = scannedId.trim().toLowerCase();
-    final statuses = await LocalDb.instance.getAllStatusesMap();
-
-    // Szukamy najpierw wśród nieusuniętych lamp na bieżącej stronie
-    for (final pItem in _pagePins) {
-      final st = statuses[pItem.rawId.toLowerCase()];
-      if (st != null && st.isDeleted) continue;
-      if (pItem.rawId.toLowerCase() == normQuery || pItem.currentId.toLowerCase() == normQuery) {
-        pin = pItem;
-        break;
+    final foundPin = await LocalDb.instance.findPinByAnyId(formattedId);
+    if (foundPin != null) {
+      if (_selectedPdf != foundPin.pdfName || _selectedPage != foundPin.pageIndex) {
+        setState(() {
+          _selectedPdf = foundPin.pdfName;
+          _selectedPage = foundPin.pageIndex;
+        });
+        await _loadPdfPageVisuals(foundPin.pdfName, foundPin.pageIndex);
       }
-    }
-    pin ??= await LocalDb.instance.findPinByAnyId(scannedId);
 
-    if (!mounted) return;
-    if (pin != null) {
-      if (pin.pdfName != _selectedPdf || pin.pageIndex != _selectedPage) {
-        await _loadPdfPage(pin.pdfName, pin.pageIndex, resetTransform: false);
-      }
-      await _setLastHighlightedPin(pin);
-      _focusOnPin(pin);
-
-      // Najpierw pokazujemy lampę na planie i prosimy o potwierdzenie lokalizacji
       setState(() {
-        _pinPendingVerification = pin;
-        _scannedIdPendingVerification = scannedId;
-        _pendingNewLampIdToPlace = null;
+        _lastHighlightedId = foundPin.rawId;
+        _pendingVerifyPin = foundPin;
+        _pendingVerifyScannedId = formattedId;
       });
+
+      WidgetsBinding.instance.addPostFrameCallback((_) => _zoomToPin(foundPin));
     } else {
-      showDialog(
+      if (!mounted) return;
+      final choice = await showDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: Text('Nie znaleziono $scannedId na mapie'),
+          title: Text('Nie znaleziono na planie: $formattedId'),
           content: const Text(
-            'Co chcesz zrobić?\n'
-            '1. Wskaż palcem miejsce na planie i dodaj jako nową oprawę (brak-nowa oprawa).\n'
-            '2. Lub dotknij istniejącą lampę na planie, aby podmienić jej numer.',
+            'Ten numer nie występuje na żadnym załadowanym rysunku PDF.\n\n'
+            '• Wybierz "Wskaż lokalizację nowej oprawy", jeśli to dodatkowa lampa spoza planu.\n'
+            '• Wybierz "Podmień starą oprawę", jeśli wymieniono uszkodzoną lampę i zmienił się jej numer.',
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Wskażę istniejącą lampę'),
+              onPressed: () => Navigator.of(ctx).pop('cancel'),
+              child: const Text('Anuluj'),
+            ),
+            OutlinedButton(
+              onPressed: () => Navigator.of(ctx).pop('replace_old'),
+              child: const Text('Podmień starą oprawę (kliknę na mapie)'),
             ),
             ElevatedButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                setState(() {
-                  _pendingNewLampIdToPlace = scannedId;
-                  _pinPendingVerification = null;
-                });
-              },
-              child: const Text('Wskaż nowe miejsce na planie'),
+              onPressed: () => Navigator.of(ctx).pop('new_lamp'),
+              child: const Text('Wskaż lokalizację nowej oprawy'),
             ),
           ],
         ),
       );
+
+      if (choice == 'new_lamp') {
+        setState(() {
+          _pendingNewLampIdToPlace = formattedId;
+          _pendingRelocateBaseId = null;
+          _pendingVerifyPin = null;
+        });
+      } else if (choice == 'replace_old') {
+        setState(() {
+          _pendingRelocateBaseId = formattedId;
+          _pendingNewLampIdToPlace = null;
+          _pendingVerifyPin = null;
+        });
+      }
     }
   }
 
-  Future<void> _openLampActionSheet(
-    LampPin pin, {
-    String? prefilledScannedId,
-    bool startAsDeleted = false,
-  }) async {
-    if (!mounted) return;
-    await _setLastHighlightedPin(pin);
-    final existingStatus = _statusesMap[pin.rawId.toLowerCase()] ??
-        (_statusesMap[pin.displayId.toLowerCase()]?.isDeleted == false
-            ? _statusesMap[pin.displayId.toLowerCase()]
-            : null);
+  LampPin? _hitTestPin(double tapX, double tapY, {bool manualOnly = false}) {
+    LampPin? closestPin;
+    double minDist = 36.0;
+    for (final pin in _pagePins) {
+      if (manualOnly && !pin.isManualPin) continue;
+      final cx = (pin.x0 + pin.x1) / 2;
+      final cy = (pin.y0 + pin.y1) / 2;
+      final dist = ((cx - tapX) * (cx - tapX) + (cy - tapY) * (cy - tapY));
+      if (dist < minDist * minDist) {
+        minDist = dist;
+        closestPin = pin;
+      }
+    }
+    return closestPin;
+  }
 
-    final result = await showModalBottomSheet<LampStatus>(
+  Offset? _globalToPdfCoords(Offset globalPosition) {
+    final renderBox = _mapStackKey.currentContext?.findRenderObject() as RenderBox?;
+    if (renderBox == null) return null;
+
+    final local = renderBox.globalToLocal(globalPosition);
+    final inverted = Matrix4.inverted(_transformCtrl.value);
+    final scenePoint = MatrixUtils.transformPoint(inverted, local);
+
+    final viewW = renderBox.size.width;
+    final viewH = renderBox.size.height;
+    final fitScale = (viewW / _pdfPageWidth) < (viewH / _pdfPageHeight)
+        ? (viewW / _pdfPageWidth)
+        : (viewH / _pdfPageHeight);
+
+    final renderedW = _pdfPageWidth * fitScale;
+    final renderedH = _pdfPageHeight * fitScale;
+    final offsetX = (viewW - renderedW) / 2;
+    final offsetY = (viewH - renderedH) / 2;
+
+    final tapX = (scenePoint.dx - offsetX) / fitScale;
+    final tapY = (scenePoint.dy - offsetY) / fitScale;
+
+    if (tapX < 0 || tapY < 0 || tapX > _pdfPageWidth || tapY > _pdfPageHeight) return null;
+    return Offset(tapX, tapY);
+  }
+
+  Future<void> _handleLongPressOnMap(LongPressStartDetails details) async {
+    final pdfPt = _globalToPdfCoords(details.globalPosition);
+    if (pdfPt == null) return;
+
+    final manualPin = _hitTestPin(pdfPt.dx, pdfPt.dy, manualOnly: true);
+    if (manualPin == null) return;
+
+    final confirm = await showDialog<bool>(
       context: context,
-      isScrollControlled: true,
-      builder: (_) => LampActionSheet(
-        pin: pin,
-        existingStatus: existingStatus,
-        prefilledScannedId: prefilledScannedId,
-        startAsDeleted: startAsDeleted,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Usunąć ręczny znacznik z mapy?'),
+        content: Text(
+          'Czy usunąć z rysunku ręcznie dodaną oprawę ${manualPin.rawId}?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Anuluj'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Usuń znacznik'),
+          ),
+        ],
       ),
     );
 
-    if (result != null && mounted) {
-      final updatedPins = await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage);
-      final updatedStatuses = await LocalDb.instance.getAllStatusesMap();
-      final qCount = await LocalDb.instance.getPendingCount();
-
-      setState(() {
-        _pagePins = updatedPins;
-        _statusesMap = updatedStatuses;
-        _pendingSyncCount = qCount;
-        _pinPendingVerification = null;
-        _scannedIdPendingVerification = null;
-      });
-
-      _syncNow(silent: true);
+    if (confirm == true) {
+      await LocalDb.instance.deleteManualPin(manualPin.rawId, manualPin.pdfName, manualPin.pageIndex);
+      if (_lastHighlightedId?.toLowerCase() == manualPin.rawId.toLowerCase()) {
+        _lastHighlightedId = null;
+      }
+      await _reloadAll();
     }
   }
 
   Future<void> _handleTapOnMap(TapUpDetails details) async {
-    final tapX = details.localPosition.dx;
-    final tapY = details.localPosition.dy;
+    final pdfPt = _globalToPdfCoords(details.globalPosition);
+    if (pdfPt == null) return;
+    final tapX = pdfPt.dx;
+    final tapY = pdfPt.dy;
 
+    // 1. Dodawanie nowej oprawy spoza bazy we wskazanym miejscu
     if (_pendingNewLampIdToPlace != null) {
-      final newId = _pendingNewLampIdToPlace!;
+      final newId = IdUtils.formatMacId(_pendingNewLampIdToPlace!);
+
+      // Dopasowujemy rozmiar nowej ramki do średniego rozmiaru oryginalnych etykiet na tym arkuszu
+      double halfW = 10.0;
+      double halfH = 3.0;
+      final autoPins = _pagePins.where((p) => !p.isManualPin).toList();
+      if (autoPins.isNotEmpty) {
+        final avgW = autoPins.map((p) => (p.x1 - p.x0).abs()).reduce((a, b) => a + b) / autoPins.length;
+        final avgH = autoPins.map((p) => (p.y1 - p.y0).abs()).reduce((a, b) => a + b) / autoPins.length;
+        halfW = (avgW / 2).clamp(6.0, 22.0);
+        halfH = (avgH / 2).clamp(2.0, 8.0);
+      }
+
       final newPin = LampPin(
         pdfName: _selectedPdf,
         pageIndex: _selectedPage,
         rawId: newId,
         currentId: newId,
-        x0: tapX - 30,
-        y0: tapY - 9,
-        x1: tapX + 30,
-        y1: tapY + 9,
+        x0: tapX - halfW,
+        y0: tapY - halfH,
+        x1: tapX + halfW,
+        y1: tapY + halfH,
         pageWidth: _pdfPageWidth,
         pageHeight: _pdfPageHeight,
         isManualPin: true,
@@ -329,56 +323,94 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       return;
     }
 
-    LampPin? hitPin;
-    double bestDist = double.infinity;
-    for (final pin in _pagePins) {
-      if (tapX >= pin.x0 - 16 && tapX <= pin.x1 + 16 && tapY >= pin.y0 - 16 && tapY <= pin.y1 + 16) {
-        final cx = (pin.x0 + pin.x1) / 2;
-        final cy = (pin.y0 + pin.y1) / 2;
-        final dist = (tapX - cx) * (tapX - cx) + (tapY - cy) * (tapY - cy);
-        if (dist < bestDist) {
-          bestDist = dist;
-          hitPin = pin;
-        }
+    // 2. Relokacja oprawy lub podmiana starej etykiety wskazanym kliknięciem
+    if (_pendingRelocateBaseId != null) {
+      final targetId = IdUtils.formatMacId(_pendingRelocateBaseId!);
+      final tappedPin = _hitTestPin(tapX, tapY);
+
+      if (tappedPin != null) {
+        setState(() {
+          _pendingRelocateBaseId = null;
+          _lastHighlightedId = tappedPin.rawId;
+        });
+        await _openLampActionSheet(tappedPin, prefilledScannedId: targetId);
+        return;
+      } else {
+        await LocalDb.instance.movePinCoordinates(targetId, _selectedPdf, _selectedPage, tapX, tapY);
+        final updatedPins = await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage);
+        final movedPin = updatedPins.firstWhere(
+          (p) => p.rawId.toLowerCase() == targetId.toLowerCase(),
+          orElse: () => LampPin(
+            pdfName: _selectedPdf,
+            pageIndex: _selectedPage,
+            rawId: targetId,
+            x0: tapX - 10,
+            y0: tapY - 3,
+            x1: tapX + 10,
+            y1: tapY + 3,
+            pageWidth: _pdfPageWidth,
+            pageHeight: _pdfPageHeight,
+            isManualPin: true,
+          ),
+        );
+
+        if (!mounted) return;
+        setState(() {
+          _pendingRelocateBaseId = null;
+          _pagePins = updatedPins;
+          _lastHighlightedId = movedPin.rawId;
+        });
+        await _openLampActionSheet(movedPin, prefilledScannedId: targetId);
+        return;
       }
     }
 
-    if (hitPin != null) {
+    // 3. Zwykłe kliknięcie na oprawę na mapie
+    final closestPin = _hitTestPin(tapX, tapY);
+    if (closestPin != null) {
       setState(() {
-        _pinPendingVerification = null;
-        _scannedIdPendingVerification = null;
+        _lastHighlightedId = closestPin.rawId;
+        _pendingVerifyPin = null;
       });
-      await _openLampActionSheet(hitPin);
+      await _openLampActionSheet(closestPin);
     }
   }
 
-  Future<void> _syncNow({bool silent = false}) async {
-    if (_syncing) return;
-    setState(() => _syncing = true);
+  Future<void> _openLampActionSheet(LampPin pin, {String? prefilledScannedId}) async {
+    final existing = _statuses[pin.rawId.toLowerCase()] ??
+        (pin.currentId.isNotEmpty ? _statuses[pin.currentId.toLowerCase()] : null);
+
+    final saved = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => LampActionSheet(
+        pin: pin,
+        existingStatus: existing,
+        prefilledScannedId: prefilledScannedId,
+      ),
+    );
+
+    if (saved == true) {
+      setState(() => _lastHighlightedId = pin.rawId);
+      await _reloadAll();
+    }
+  }
+
+  Future<void> _triggerManualSync() async {
+    if (_isSyncing) return;
+    setState(() => _isSyncing = true);
     try {
       final msg = await GoogleSyncService.instance.flushOfflineQueue();
-      final statuses = await LocalDb.instance.getAllStatusesMap();
-      final qCount = await LocalDb.instance.getPendingCount();
-      final pins = _selectedPdf.isNotEmpty
-          ? await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage)
-          : <LampPin>[];
-
-      if (!mounted) return;
-      setState(() {
-        _statusesMap = statuses;
-        _pendingSyncCount = qCount;
-        _pagePins = pins;
-      });
-
-      if (!silent) {
+      await _reloadAll();
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
       }
     } catch (e) {
-      if (!silent && mounted) {
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Błąd synchronizacji: $e')));
       }
     } finally {
-      if (mounted) setState(() => _syncing = false);
+      if (mounted) setState(() => _isSyncing = false);
     }
   }
 
@@ -388,30 +420,24 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       appBar: AppBar(
         title: Text('Audyt (${_pagePins.length} pkt)'),
         actions: [
-          if (_lastHighlightedId.isNotEmpty)
+          if (_lastHighlightedId != null)
             IconButton(
-              tooltip: 'Pokaż ostatnią wybraną oprawę',
+              tooltip: 'Wróć do ostatniej oprawy: $_lastHighlightedId',
               icon: const Icon(Icons.my_location, color: Colors.blue),
-              onPressed: () async {
-                if (_lastHighlightedPdf.isNotEmpty &&
-                    (_lastHighlightedPdf != _selectedPdf || _lastHighlightedPage != _selectedPage)) {
-                  await _loadPdfPage(_lastHighlightedPdf, _lastHighlightedPage, resetTransform: false);
-                }
-                final target = _pagePins.where((p) => p.rawId.toLowerCase() == _lastHighlightedId.toLowerCase());
-                if (target.isNotEmpty) {
-                  _focusOnPin(target.first);
-                }
+              onPressed: () {
+                final pin = _pagePins.where((p) => p.rawId == _lastHighlightedId).firstOrNull;
+                if (pin != null) _zoomToPin(pin);
               },
             ),
           Stack(
             alignment: Alignment.center,
             children: [
               IconButton(
-                tooltip: 'Synchronizuj z Google Drive / Excel',
-                icon: _syncing
+                tooltip: 'Synchronizuj z Google Drive',
+                icon: _isSyncing
                     ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Icon(Icons.cloud_sync),
-                onPressed: _syncing ? null : () => _syncNow(silent: false),
+                    : const Icon(Icons.cloud_upload),
+                onPressed: _triggerManualSync,
               ),
               if (_pendingSyncCount > 0)
                 Positioned(
@@ -420,195 +446,225 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                   child: Container(
                     padding: const EdgeInsets.all(4),
                     decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
-                    child: Text(
-                      '$_pendingSyncCount',
-                      style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
-                    ),
+                    child: Text('$_pendingSyncCount', style: const TextStyle(color: Colors.white, fontSize: 10)),
                   ),
                 ),
             ],
           ),
           IconButton(
+            tooltip: 'Ustawienia',
             icon: const Icon(Icons.settings),
             onPressed: () async {
               await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
-              await _initWorkspace();
+              await _reloadAll();
             },
           ),
         ],
       ),
-      body: _pdfNames.isEmpty
-          ? Center(
-              child: ElevatedButton.icon(
-                icon: const Icon(Icons.settings),
-                label: const Text('Wczytaj czyste pliki PDF w Ustawieniach'),
-                onPressed: () async {
-                  await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
-                  await _initWorkspace();
+      body: Column(
+        children: [
+          if (_pdfNames.isNotEmpty)
+            Container(
+              color: Colors.grey.shade200,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              child: DropdownButton<String>(
+                isExpanded: true,
+                value: _pdfNames.contains(_selectedPdf) ? _selectedPdf : _pdfNames.first,
+                items: _pdfNames.map((n) => DropdownMenuItem(value: n, child: Text(n, overflow: TextOverflow.ellipsis))).toList(),
+                onChanged: (val) async {
+                  if (val == null) return;
+                  setState(() {
+                    _selectedPdf = val;
+                    _selectedPage = 0;
+                    _pendingVerifyPin = null;
+                  });
+                  _transformCtrl.value = Matrix4.identity();
+                  await _loadPdfPageVisuals(val, 0);
                 },
               ),
-            )
-          : Column(
-              children: [
-                Container(
-                  color: Colors.grey.shade200,
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  child: Row(
+            ),
+
+          if (_pendingVerifyPin != null)
+            Container(
+              width: double.infinity,
+              color: Colors.blue.shade900,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Zlokalizowano na planie: ${_pendingVerifyPin!.rawId}\n'
+                    'Sprawdź, czy fizycznie stoisz pod tą oprawą na rysunku:',
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
                     children: [
-                      Expanded(
-                        child: DropdownButton<String>(
-                          isExpanded: true,
-                          value: _selectedPdf,
-                          items: _pdfNames
-                              .map((n) => DropdownMenuItem(value: n, child: Text(n, overflow: TextOverflow.ellipsis)))
-                              .toList(),
-                          onChanged: _loadingMap
-                              ? null
-                              : (v) {
-                                  if (v != null && v != _selectedPdf) {
-                                    _loadPdfPage(v, 0);
-                                  }
-                                },
-                        ),
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(backgroundColor: Colors.green, foregroundColor: Colors.white),
+                        icon: const Icon(Icons.check, size: 18),
+                        label: const Text('Potwierdź i edytuj'),
+                        onPressed: () async {
+                          final pin = _pendingVerifyPin!;
+                          final scanned = _pendingVerifyScannedId;
+                          setState(() => _pendingVerifyPin = null);
+                          await _openLampActionSheet(pin, prefilledScannedId: scanned);
+                        },
                       ),
-                      if (_loadingMap)
-                        const Padding(
-                          padding: EdgeInsets.only(left: 8),
-                          child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
-                        ),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(foregroundColor: Colors.amberAccent, side: const BorderSide(color: Colors.amberAccent)),
+                        icon: const Icon(Icons.wrong_location, size: 18),
+                        label: const Text('Złe miejsce — wskaż na mapie'),
+                        onPressed: () {
+                          final pin = _pendingVerifyPin!;
+                          setState(() {
+                            _pendingRelocateBaseId = pin.rawId;
+                            _pendingVerifyPin = null;
+                          });
+                        },
+                      ),
+                      TextButton(
+                        onPressed: () => setState(() => _pendingVerifyPin = null),
+                        child: const Text('Anuluj', style: TextStyle(color: Colors.white70)),
+                      ),
                     ],
                   ),
-                ),
-
-                if (_pendingNewLampIdToPlace != null)
-                  Container(
-                    width: double.infinity,
-                    color: Colors.orange.shade800,
-                    padding: const EdgeInsets.all(10),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Dotknij palcem na planie miejsca dla oprawy: $_pendingNewLampIdToPlace',
-                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: () => setState(() => _pendingNewLampIdToPlace = null),
-                          child: const Text('ANULUJ', style: TextStyle(color: Colors.white)),
-                        ),
-                      ],
-                    ),
-                  ),
-
-                // Pasek weryfikacji lokalizacji po zeskanowaniu
-                if (_pinPendingVerification != null)
-                  Container(
-                    width: double.infinity,
-                    color: Colors.blue.shade900,
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(
-                          'Zlokalizowano na planie: ${_scannedIdPendingVerification ?? _pinPendingVerification!.displayId}\n'
-                          'Sprawdź, czy fizycznie stoisz pod tą oprawą na rysunku:',
-                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
-                        ),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 6,
-                          children: [
-                            ElevatedButton.icon(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.green.shade600,
-                                foregroundColor: Colors.white,
-                              ),
-                              onPressed: () {
-                                final pConfirm = _pinPendingVerification!;
-                                final sId = _scannedIdPendingVerification;
-                                setState(() {
-                                  _pinPendingVerification = null;
-                                  _scannedIdPendingVerification = null;
-                                });
-                                _openLampActionSheet(pConfirm, prefilledScannedId: sId);
-                              },
-                              icon: const Icon(Icons.check, size: 18),
-                              label: const Text('Potwierdź i edytuj'),
-                            ),
-                            OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: Colors.amberAccent,
-                                side: const BorderSide(color: Colors.amberAccent),
-                              ),
-                              onPressed: () {
-                                final sId = _scannedIdPendingVerification ?? _pinPendingVerification!.displayId;
-                                setState(() {
-                                  _pinPendingVerification = null;
-                                  _scannedIdPendingVerification = null;
-                                  _pendingNewLampIdToPlace = sId;
-                                });
-                              },
-                              icon: const Icon(Icons.wrong_location, size: 18),
-                              label: const Text('Złe miejsce — wskaż na mapie'),
-                            ),
-                            TextButton(
-                              onPressed: () => setState(() {
-                                _pinPendingVerification = null;
-                                _scannedIdPendingVerification = null;
-                              }),
-                              child: const Text('Anuluj', style: TextStyle(color: Colors.white70)),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-
-                Expanded(
-                  child: _renderedPageBytes == null
-                      ? const Center(child: CircularProgressIndicator())
-                      : InteractiveViewer(
-                          transformationController: _transformCtrl,
-                          minScale: 0.3,
-                          maxScale: 12.0,
-                          boundaryMargin: const EdgeInsets.all(250),
-                          child: GestureDetector(
-                            onTapUp: _handleTapOnMap,
-                            child: SizedBox(
-                              width: _pdfPageWidth,
-                              height: _pdfPageHeight,
-                              child: Stack(
-                                children: [
-                                  Image.memory(
-                                    _renderedPageBytes!,
-                                    width: _pdfPageWidth,
-                                    height: _pdfPageHeight,
-                                    fit: BoxFit.fill,
-                                    gaplessPlayback: true,
-                                    cacheWidth: (_pdfPageWidth * 2.1).round().clamp(800, 4096),
-                                  ),
-                                  CustomPaint(
-                                    size: Size(_pdfPageWidth, _pdfPageHeight),
-                                    painter: _PinsCanvasPainter(
-                                      pins: _pagePins,
-                                      statusesMap: _statusesMap,
-                                      lastHighlightedId: _lastHighlightedId,
-                                      lastHighlightedPdf: _lastHighlightedPdf,
-                                      lastHighlightedPage: _lastHighlightedPage,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                ),
-              ],
+                ],
+              ),
             ),
+
+          if (_pendingNewLampIdToPlace != null)
+            Container(
+              width: double.infinity,
+              color: Colors.amber.shade800,
+              padding: const EdgeInsets.all(10),
+              child: Row(
+                children: [
+                  const Icon(Icons.touch_app, color: Colors.white),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Dotknij na rzucie miejsce, w którym wisi nowa oprawa $_pendingNewLampIdToPlace',
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    onPressed: () => setState(() => _pendingNewLampIdToPlace = null),
+                  ),
+                ],
+              ),
+            ),
+
+          if (_pendingRelocateBaseId != null)
+            Container(
+              width: double.infinity,
+              color: Colors.deepOrange.shade800,
+              padding: const EdgeInsets.all(10),
+              child: Row(
+                children: [
+                  const Icon(Icons.edit_location_alt, color: Colors.white),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Dotknij na mapie właściwe położenie oprawy $_pendingRelocateBaseId',
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    onPressed: () => setState(() => _pendingRelocateBaseId = null),
+                  ),
+                ],
+              ),
+            ),
+
+          Expanded(
+            child: _pdfNames.isEmpty
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.map_outlined, size: 64, color: Colors.grey),
+                          const SizedBox(height: 12),
+                          const Text('Brak wczytanych rzutów PDF.\nWejdź w Ustawienia i dodaj pliki PDF.', textAlign: TextAlign.center),
+                          const SizedBox(height: 16),
+                          ElevatedButton.icon(
+                            onPressed: () async {
+                              await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
+                              await _reloadAll();
+                            },
+                            icon: const Icon(Icons.settings),
+                            label: const Text('Otwórz Ustawienia'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                : GestureDetector(
+                    key: _mapStackKey,
+                    onTapUp: _handleTapOnMap,
+                    onLongPressStart: _handleLongPressOnMap,
+                    child: InteractiveViewer(
+                      transformationController: _transformCtrl,
+                      minScale: 0.8,
+                      maxScale: 24.0,
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          final viewW = constraints.maxWidth;
+                          final viewH = constraints.maxHeight;
+                          final fitScale = (viewW / _pdfPageWidth) < (viewH / _pdfPageHeight)
+                              ? (viewW / _pdfPageWidth)
+                              : (viewH / _pdfPageHeight);
+
+                          final renderedW = _pdfPageWidth * fitScale;
+                          final renderedH = _pdfPageHeight * fitScale;
+                          final offsetX = (viewW - renderedW) / 2;
+                          final offsetY = (viewH - renderedH) / 2;
+
+                          return Stack(
+                            children: [
+                              if (_pagePngBytes != null)
+                                Positioned(
+                                  left: offsetX,
+                                  top: offsetY,
+                                  width: renderedW,
+                                  height: renderedH,
+                                  child: Image.memory(
+                                    _pagePngBytes!,
+                                    fit: BoxFit.fill,
+                                    cacheWidth: 6144,
+                                  ),
+                                ),
+                              Positioned(
+                                left: offsetX,
+                                top: offsetY,
+                                width: renderedW,
+                                height: renderedH,
+                                child: CustomPaint(
+                                  painter: _PinsOverlayPainter(
+                                    pins: _pagePins,
+                                    statuses: _statuses,
+                                    scale: fitScale,
+                                    lastHighlightedId: _lastHighlightedId,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+          ),
+        ],
+      ),
       floatingActionButton: FloatingActionButton.extended(
-        onPressed: _openScanner,
+        onPressed: _pdfNames.isEmpty ? null : _startScanFlow,
         icon: const Icon(Icons.qr_code_scanner),
         label: const Text('SKANUJ LAMPĘ'),
       ),
@@ -616,153 +672,135 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   }
 }
 
-class _PinsCanvasPainter extends CustomPainter {
+class _PinsOverlayPainter extends CustomPainter {
   final List<LampPin> pins;
-  final Map<String, LampStatus> statusesMap;
-  final String lastHighlightedId;
-  final String lastHighlightedPdf;
-  final int lastHighlightedPage;
+  final LampStatusMap statuses;
+  final double scale;
+  final String? lastHighlightedId;
 
-  _PinsCanvasPainter({
+  _PinsOverlayPainter({
     required this.pins,
-    required this.statusesMap,
-    required this.lastHighlightedId,
-    required this.lastHighlightedPdf,
-    required this.lastHighlightedPage,
+    required this.statuses,
+    required this.scale,
+    this.lastHighlightedId,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
-    final fillPaint = Paint()..style = PaintingStyle.fill;
-    final strokePaint = Paint()..style = PaintingStyle.stroke;
-
     for (final pin in pins) {
-      final st = statusesMap[pin.rawId.toLowerCase()] ??
-          (statusesMap[pin.displayId.toLowerCase()]?.isDeleted == false
-              ? statusesMap[pin.displayId.toLowerCase()]
-              : null);
-      final vType = st?.visualType ?? 'NONE';
+      final st = statuses[pin.rawId.toLowerCase()] ??
+          (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null);
 
-      final isLastSelected = lastHighlightedId.isNotEmpty &&
-          lastHighlightedId.toLowerCase() == pin.rawId.toLowerCase() &&
-          lastHighlightedPdf == pin.pdfName &&
-          lastHighlightedPage == pin.pageIndex;
+      final rect = Rect.fromLTRB(
+        pin.x0 * scale - 2,
+        pin.y0 * scale - 2,
+        pin.x1 * scale + 2,
+        pin.y1 * scale + 2,
+      );
 
-      // Większy margines ramki, żeby w pełni przykrywała oryginalny napis i mieściła 8-znakowy HEX
-      final rect = Rect.fromLTRB(pin.x0 - 6, pin.y0 - 3, pin.x1 + 6, pin.y1 + 3);
-      final isVertical = rect.height > (rect.width * 1.2);
+      final isLast = lastHighlightedId != null &&
+          (pin.rawId.toLowerCase() == lastHighlightedId!.toLowerCase() ||
+              pin.currentId.toLowerCase() == lastHighlightedId!.toLowerCase());
 
-      if (vType == 'NONE') {
-        fillPaint.color = const Color(0x182196F3);
-        canvas.drawRect(rect, fillPaint);
-        strokePaint
-          ..color = const Color(0x882196F3)
-          ..strokeWidth = 0.9;
-        canvas.drawRect(rect, strokePaint);
-      } else if (vType == 'DELETED') {
-        // Oprawa usunięta z planu -> przyciemnione tło + wyraźne czerwone przekreślenie
-        fillPaint.color = const Color(0xCC263238);
-        canvas.drawRect(rect, fillPaint);
+      if (isLast) {
+        final glowPaint = Paint()
+          ..color = Colors.lightBlueAccent
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3.2;
+        canvas.drawRect(rect.inflate(3.0), glowPaint);
+      }
 
-        _drawFittedLabel(
-          canvas: canvas,
-          rect: rect,
-          text: pin.rawId,
-          color: Colors.white70,
-          isVertical: isVertical,
-          strikeThrough: true,
-        );
-
-        strokePaint
+      if (st != null && st.isDeleted) {
+        final delFill = Paint()..color = Colors.grey.shade800.withOpacity(0.85);
+        final delBorder = Paint()
           ..color = Colors.redAccent
-          ..strokeWidth = 2.0;
-        canvas.drawRect(rect, strokePaint);
-        canvas.drawLine(rect.topLeft, rect.bottomRight, strokePaint);
-        canvas.drawLine(rect.bottomLeft, rect.topRight, strokePaint);
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6;
+        canvas.drawRect(rect, delFill);
+        canvas.drawRect(rect, delBorder);
+
+        canvas.drawLine(rect.topLeft, rect.bottomRight, delBorder);
+        canvas.drawLine(rect.bottomLeft, rect.topRight, delBorder);
+
+        final tp = TextPainter(
+          text: TextSpan(
+            text: pin.rawId,
+            style: TextStyle(
+              color: Colors.white70,
+              fontSize: (rect.height * 0.58).clamp(4.0, 9.0),
+              decoration: TextDecoration.lineThrough,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout(maxWidth: rect.width + 20);
+        tp.paint(canvas, Offset(rect.left + (rect.width - tp.width) / 2, rect.top + (rect.height - tp.height) / 2));
+        continue;
+      }
+
+      if (st == null || (!st.hasBattery && !st.hasModule && st.comment.isEmpty && !pin.isManualPin)) {
+        final neutralPaint = Paint()
+          ..color = Colors.blue.withOpacity(0.32)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.8;
+        canvas.drawRect(rect, neutralPaint);
+        continue;
+      }
+
+      Color frameColor;
+      Color textColor = Colors.white;
+      if (st.hasBattery && st.hasModule) {
+        frameColor = const Color(0xFF9C27B0);
+        textColor = const Color(0xFFFF1744);
+      } else if (st.hasBattery) {
+        frameColor = const Color(0xFF9C27B0);
+      } else if (st.hasModule) {
+        frameColor = const Color(0xFFD32F2F);
       } else {
-        if (vType == 'BAT' || vType == 'BOTH') {
-          fillPaint.color = const Color(0xFFA61499);
-        } else if (vType == 'MOD') {
-          fillPaint.color = const Color(0xFFD90D0D);
-        } else {
-          fillPaint.color = const Color(0xFFFFB300);
-        }
-        canvas.drawRect(rect, fillPaint);
-
-        final textColor = (vType == 'BOTH')
-            ? const Color(0xFFFF5252)
-            : (vType == 'COMMENT_ONLY' ? Colors.black : Colors.white);
-
-        _drawFittedLabel(
-          canvas: canvas,
-          rect: rect,
-          text: pin.displayId,
-          color: textColor,
-          isVertical: isVertical,
-          strikeThrough: false,
-        );
+        frameColor = const Color(0xFF2E7D32);
       }
 
-      if (isLastSelected) {
-        strokePaint
-          ..color = const Color(0xFF00B0FF)
-          ..strokeWidth = 3.5;
-        canvas.drawRect(rect.inflate(3.5), strokePaint);
-      }
-    }
-  }
+      final fillPaint = Paint()..color = frameColor;
+      canvas.drawRect(rect, fillPaint);
 
-  void _drawFittedLabel({
-    required Canvas canvas,
-    required Rect rect,
-    required String text,
-    required Color color,
-    required bool isVertical,
-    required bool strikeThrough,
-  }) {
-    final tp = TextPainter(
-      text: TextSpan(
-        text: text,
-        style: TextStyle(
-          color: color,
-          fontSize: 9.0,
-          fontWeight: FontWeight.bold,
-          decoration: strikeThrough ? TextDecoration.lineThrough : TextDecoration.none,
-          decorationColor: Colors.redAccent,
-          decorationThickness: 2.0,
+      final displayId = (st.actualId.isNotEmpty && st.actualId.toLowerCase() != 'brak')
+          ? st.actualId
+          : pin.rawId;
+
+      final tp = TextPainter(
+        text: TextSpan(
+          text: displayId,
+          style: TextStyle(
+            color: textColor,
+            fontSize: (rect.height * 0.65).clamp(4.5, 10.0),
+            fontWeight: FontWeight.bold,
+          ),
         ),
-      ),
-      textDirection: TextDirection.ltr,
-      maxLines: 1,
-    )..layout();
+        textDirection: TextDirection.ltr,
+      )..layout(maxWidth: rect.width + 24);
 
-    final double availW = (isVertical ? rect.height : rect.width) - 4.0;
-    final double availH = (isVertical ? rect.width : rect.height) - 2.0;
-    double scale = 1.0;
-    if (tp.width > availW && tp.width > 0) {
-      scale = availW / tp.width;
-    }
-    if (tp.height * scale > availH && tp.height > 0) {
-      final hScale = availH / tp.height;
-      if (hScale < scale) scale = hScale;
-    }
+      tp.paint(
+        canvas,
+        Offset(rect.left + (rect.width - tp.width) / 2, rect.top + (rect.height - tp.height) / 2),
+      );
 
-    canvas.save();
-    canvas.translate(rect.center.dx, rect.center.dy);
-    if (isVertical) {
-      canvas.rotate(-1.5707963);
+      if (st.comment.trim().isNotEmpty) {
+        final noteTp = TextPainter(
+          text: TextSpan(
+            text: st.comment.trim(),
+            style: const TextStyle(
+              color: Colors.red,
+              fontSize: 6.5,
+              fontWeight: FontWeight.bold,
+              backgroundColor: Colors.white70,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout(maxWidth: 160);
+        noteTp.paint(canvas, Offset(rect.left, rect.bottom + 1));
+      }
     }
-    canvas.scale(scale);
-    tp.paint(canvas, Offset(-tp.width / 2, -tp.height / 2));
-    canvas.restore();
   }
 
   @override
-  bool shouldRepaint(covariant _PinsCanvasPainter oldDelegate) {
-    return oldDelegate.pins != pins ||
-        oldDelegate.statusesMap != statusesMap ||
-        oldDelegate.lastHighlightedId != lastHighlightedId ||
-        oldDelegate.lastHighlightedPdf != lastHighlightedPdf ||
-        oldDelegate.lastHighlightedPage != lastHighlightedPage;
-  }
+  bool shouldRepaint(covariant _PinsOverlayPainter oldDelegate) => true;
 }
