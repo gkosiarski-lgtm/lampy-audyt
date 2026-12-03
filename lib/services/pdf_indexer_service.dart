@@ -1,28 +1,25 @@
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:ui';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 import '../models/lamp_record.dart';
 import 'id_utils.dart';
 import 'local_db.dart';
 
+typedef PinRawMap = Map<String, dynamic>;
+
 class PdfIndexerService {
-  static List> _extractPinsInBackground(String filePath, String pdfName) {
+  static List<PinRawMap> _extractPinsInBackground(String filePath, String pdfName) {
     final bytes = File(filePath).readAsBytesSync();
     final PdfDocument document = PdfDocument(inputBytes: bytes);
     final PdfTextExtractor extractor = PdfTextExtractor(document);
 
-    final List> rawPins = [];
+    final List<PinRawMap> rawPins = [];
     final idRegex = RegExp(r'^00-15-[0-9A-F]{4}-[0-9A-F]{4}$', caseSensitive: false);
 
     for (int pageIdx = 0; pageIdx < document.pages.count; pageIdx++) {
       final page = document.pages[pageIdx];
-
-      final Rect crop = page.cropBox;
-      final double offsetX = crop.width > 0 ? crop.left : 0.0;
-      final double offsetY = crop.height > 0 ? crop.top : 0.0;
-      final double pageW = crop.width > 0 ? crop.width : page.size.width;
-      final double pageH = crop.height > 0 ? crop.height : page.size.height;
+      final double pageW = page.size.width;
+      final double pageH = page.size.height;
 
       final List<TextLine> lines = extractor.extractTextLines(startPageIndex: pageIdx, endPageIndex: pageIdx);
       final Set<String> seenOnPage = {};
@@ -32,10 +29,10 @@ class PdfIndexerService {
           final raw = word.text.trim();
           if (idRegex.hasMatch(raw)) {
             final norm = IdUtils.formatMacId(raw);
-            final double x0 = word.bounds.left - offsetX;
-            final double y0 = word.bounds.top - offsetY;
-            final double x1 = word.bounds.right - offsetX;
-            final double y1 = word.bounds.bottom - offsetY;
+            final double x0 = word.bounds.left;
+            final double y0 = word.bounds.top;
+            final double x1 = word.bounds.right;
+            final double y1 = word.bounds.bottom;
 
             final locKey = '${(x0 / 2).round()}_${(y0 / 2).round()}_${norm.toLowerCase()}';
             if (seenOnPage.contains(locKey)) continue;
@@ -63,8 +60,6 @@ class PdfIndexerService {
     return rawPins;
   }
 
-  /// Wyciąga współrzędne wszystkich numerów opraw w osobnym wątku (Isolate),
-  /// dzięki czemu interfejs użytkownika nigdy się nie zawiesza.
   static Future<int> indexPdfFile(String filePath, String pdfName) async {
     final rawMaps = await Isolate.run(() => _extractPinsInBackground(filePath, pdfName));
     final extractedPins = rawMaps.map((m) => LampPin.fromMap(m)).toList();
