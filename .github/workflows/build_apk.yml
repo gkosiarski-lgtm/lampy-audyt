@@ -8,7 +8,6 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,69 +25,58 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Install dependencies
-        run: flutter pub get
-
-      - name: Create Android platform files
-        run: flutter create --platforms=android --project-name lampy_audyt .
-
-      - name: Patch AndroidManifest, Gradle and ProGuard
+      - name: Generate Flutter Android skeleton if missing
         run: |
-          python3 - << 'EOF'
-          import re
-          manifest_path = "android/app/src/main/AndroidManifest.xml"
-          with open(manifest_path, "r", encoding="utf-8") as f:
-              content = f.read()
-          perms = """    <uses-permission android:name="android.permission.CAMERA" />
-              <uses-permission android:name="android.permission.INTERNET" />
-              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />"""
-          if "android.permission.CAMERA" not in content:
-              content = content.replace("<application", perms + "\n    <application", 1)
-          with open(manifest_path, "w", encoding="utf-8") as f:
-              f.write(content)
+          if [ ! -d "android" ]; then
+            flutter create --platforms=android --org=pl.loginet.lampy .
+          fi
 
-          with open("android/app/proguard-rules.pro", "w", encoding="utf-8") as f:
-              f.write("-dontwarn com.google.mlkit.vision.text.**\n-keep class com.google.mlkit.** { *; }\n")
+      - name: Configure Android permissions & Gradle
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if ! grep -q "android.permission.CAMERA" "$MANIFEST"; then
+            sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <uses-permission android:name="android.permission.CAMERA"\/>\n    <application/' "$MANIFEST"
+          fi
+          BUILD_GRADLE="android/app/build.gradle"
+          if [ -f "$BUILD_GRADLE" ]; then
+            sed -i 's/minSdk = .*/minSdk = 23/' "$BUILD_GRADLE"
+            sed -i 's/minSdkVersion .*/minSdkVersion 23/' "$BUILD_GRADLE"
+          fi
 
-          for gradle_file in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
-              try:
-                  with open(gradle_file, "r", encoding="utf-8") as f:
-                      g = f.read()
-                  g = re.sub(r"minSdk(?:Version)?\s*=?\s*\d+", "minSdk = 23" if gradle_file.endswith(".kts") else "minSdkVersion 23", g)
-                  g = re.sub(r"isMinifyEnabled\s*=\s*true", "isMinifyEnabled = false", g)
-                  g = re.sub(r"minifyEnabled\s+true", "minifyEnabled false", g)
-                  if gradle_file.endswith(".kts"):
-                      g = g.replace(
-                          "signingConfig = signingConfigs.getByName(\"debug\")",
-                          "signingConfig = signingConfigs.getByName(\"debug\")\n            isMinifyEnabled = false\n            isShrinkResources = false"
-                      )
-                  else:
-                      g = g.replace(
-                          "signingConfig signingConfigs.debug",
-                          "signingConfig signingConfigs.debug\n            minifyEnabled false\n            shrinkResources false"
-                      )
-                  with open(gradle_file, "w", encoding="utf-8") as f:
-                      f.write(g)
-              except FileNotFoundError:
-                  pass
-          EOF
-
-      - name: Generate consistent signing key
+      - name: Setup deterministic signing keystore (Fixed SHA-1)
         run: |
           mkdir -p ~/.android
-          rm -f ~/.android/debug.keystore
-          keytool -genkey -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | grep SHA1
+          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > ~/.android/debug.keystore
+          else
+            # Stały, deterministyczny klucz generowany raz i zapisywany w cache GitHub Actions
+            if [ ! -f ~/.android/debug.keystore ]; then
+              keytool -genkey -v -keystore ~/.android/debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=LampyAudytFixed,O=LoginetIT,C=PL"
+            fi
+          fi
 
-      - name: Build Release APK
-        run: flutter build apk --release
+      - name: Persist fixed keystore across all future builds
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: fixed-android-signing-keystore-v1
 
-      - name: Verify APK SHA1
-        run: keytool -printcert -jarfile build/app/outputs/flutter-apk/app-release.apk | grep SHA1
+      - name: Get dependencies & Build APK
+        run: |
+          flutter pub get
+          flutter build apk --release
 
-      - name: Upload APK artifact
+      - name: Verify APK SHA1 (Copy this ONCE to Google Cloud Console)
+        run: |
+          echo "========================================================"
+          echo "STALY ODCISK SHA-1 DO GOOGLE CLOUD CONSOLE:"
+          keytool -printcert -jarfile build/app/outputs/flutter-apk/app-release.apk | grep "SHA1:"
+          echo "========================================================"
+
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: LampyAudyt-Android-APK
