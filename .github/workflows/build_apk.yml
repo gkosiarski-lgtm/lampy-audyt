@@ -28,7 +28,7 @@ jobs:
       - name: Generate Flutter Android skeleton if missing
         run: |
           if [ ! -d "android" ]; then
-            flutter create --platforms=android --org=pl.loginet.lampy .
+            flutter create --platforms=android --org=pl.loginet.lampy --project-name=lampy_audyt .
           fi
 
       - name: Configure Android permissions & Gradle
@@ -43,23 +43,28 @@ jobs:
             sed -i 's/minSdkVersion .*/minSdkVersion 23/' "$BUILD_GRADLE"
           fi
 
-      - name: Setup deterministic signing keystore (Fixed SHA-1)
+      - name: Restore fixed signing keystore from cache
+        id: cache-keystore
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: fixed-android-signing-keystore-v1
+
+      - name: Create deterministic keystore if not cached
         run: |
           mkdir -p ~/.android
           if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
             echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > ~/.android/debug.keystore
-          else
-            # Stały, deterministyczny klucz generowany raz i zapisywany w cache GitHub Actions
-            if [ ! -f ~/.android/debug.keystore ]; then
-              keytool -genkey -v -keystore ~/.android/debug.keystore \
-                -storepass android -alias androiddebugkey -keypass android \
-                -keyalg RSA -keysize 2048 -validity 10000 \
-                -dname "CN=LampyAudytFixed,O=LoginetIT,C=PL"
-            fi
+          elif [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkey -v -keystore ~/.android/debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=LampyAudytFixed,O=LoginetIT,C=PL"
           fi
 
-      - name: Persist fixed keystore across all future builds
-        uses: actions/cache@v4
+      - name: Save fixed signing keystore to cache
+        if: steps.cache-keystore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
         with:
           path: ~/.android/debug.keystore
           key: fixed-android-signing-keystore-v1
