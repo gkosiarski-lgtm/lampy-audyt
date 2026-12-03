@@ -12,6 +12,18 @@ import '../models/lamp_record.dart';
 import 'id_utils.dart';
 import 'local_db.dart';
 
+class DriveItemInfo {
+  final String id;
+  final String name;
+  final bool isShared;
+
+  DriveItemInfo({
+    required this.id,
+    required this.name,
+    this.isShared = false,
+  });
+}
+
 class _GoogleAuthClient extends http.BaseClient {
   final Map<String, String> _headers;
   final http.Client _client = http.Client();
@@ -55,10 +67,7 @@ class _SheetColumns {
   });
 
   static String _normHeader(String h) {
-    return h
-        .toLowerCase()
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
+    return h.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
   }
 
   static int _findOrCreateColumn(Sheet sheet, List<String> matchSubstrings, String defaultHeaderName) {
@@ -143,6 +152,47 @@ class GoogleSyncService {
     return drive.DriveApi(authClient);
   }
 
+  /// Pobiera listę folderów z Dysku Google (własnych i udostępnionych).
+  Future<List<DriveItemInfo>> listDriveFolders() async {
+    final api = await _getDriveApi();
+    final res = await api.files.list(
+      q: "mimeType = 'application/vnd.google-apps.folder' and trashed = false",
+      orderBy: 'modifiedTime desc',
+      pageSize: 100,
+      spaces: 'drive',
+      includeItemsFromAllDrives: true,
+      supportsAllDrives: true,
+      $fields: 'files(id, name, shared)',
+    );
+    final files = res.files ?? [];
+    return files
+        .where((f) => f.id != null && f.name != null)
+        .map((f) => DriveItemInfo(id: f.id!, name: f.name!, isShared: f.shared ?? false))
+        .toList();
+  }
+
+  /// Pobiera listę plików Excel (.xlsx) z podanego folderu (lub całego Dysku, jeśli folderId jest pusty).
+  Future<List<DriveItemInfo>> listExcelFiles({String? insideFolderId}) async {
+    final api = await _getDriveApi();
+    final folderFilter = (insideFolderId != null && insideFolderId.trim().isNotEmpty)
+        ? " and '${insideFolderId.trim()}' in parents"
+        : '';
+    final res = await api.files.list(
+      q: "mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' and trashed = false$folderFilter",
+      orderBy: 'modifiedTime desc',
+      pageSize: 100,
+      spaces: 'drive',
+      includeItemsFromAllDrives: true,
+      supportsAllDrives: true,
+      $fields: 'files(id, name, shared)',
+    );
+    final files = res.files ?? [];
+    return files
+        .where((f) => f.id != null && f.name != null)
+        .map((f) => DriveItemInfo(id: f.id!, name: f.name!, isShared: f.shared ?? false))
+        .toList();
+  }
+
   Future<String> _ensureDailyExcelFileOnDrive(
     drive.DriveApi api,
     String folderId,
@@ -152,7 +202,13 @@ class GoogleSyncService {
     final dailyFileName = 'Wymiana_Baterii_$todayStr.xlsx';
 
     final q = "name = '$dailyFileName' and '$folderId' in parents and trashed = false";
-    final existing = await api.files.list(q: q, spaces: 'drive', $fields: 'files(id, name)');
+    final existing = await api.files.list(
+      q: q,
+      spaces: 'drive',
+      includeItemsFromAllDrives: true,
+      supportsAllDrives: true,
+      $fields: 'files(id, name)',
+    );
     if (existing.files != null && existing.files!.isNotEmpty) {
       return existing.files!.first.id!;
     }
@@ -160,7 +216,12 @@ class GoogleSyncService {
     final copyMeta = drive.File()
       ..name = dailyFileName
       ..parents = [folderId];
-    final copied = await api.files.copy(copyMeta, baseExcelId, $fields: 'id');
+    final copied = await api.files.copy(
+      copyMeta,
+      baseExcelId,
+      supportsAllDrives: true,
+      $fields: 'id',
+    );
     return copied.id!;
   }
 
@@ -182,13 +243,12 @@ class GoogleSyncService {
     return row[idx]!.value.toString().trim();
   }
 
-  /// Aktualizuje w Excelu kolumnę "Nazwa rysunku" na podstawie zaindeksowanych plików PDF.
   Future<String> updateDrawingNamesInExcel() async {
     final prefs = await SharedPreferences.getInstance();
     final folderId = prefs.getString('drive_folder_id') ?? '';
     final baseExcelId = prefs.getString('base_excel_id') ?? '';
     if (folderId.isEmpty || baseExcelId.isEmpty) {
-      return 'Brak konfiguracji folderu/pliku Excel — pominięto aktualizację kolumny Nazwa rysunku.';
+      return 'Brak wybranego folderu/pliku Excel — pominięto aktualizację kolumny Nazwa rysunku.';
     }
 
     final allPins = await LocalDb.instance.getAllPins();
@@ -242,7 +302,7 @@ class GoogleSyncService {
           Stream.value(Uint8List.fromList(updatedBytes)),
           updatedBytes.length,
         );
-        await api.files.update(drive.File(), dailyFileId, uploadMedia: uploadMedia);
+        await api.files.update(drive.File(), dailyFileId, uploadMedia: uploadMedia, supportsAllDrives: true);
       }
     }
 
@@ -254,7 +314,7 @@ class GoogleSyncService {
     final folderId = prefs.getString('drive_folder_id') ?? '';
     final baseExcelId = prefs.getString('base_excel_id') ?? '';
     if (folderId.isEmpty || baseExcelId.isEmpty) {
-      throw Exception('Uzupełnij ID folderu i ID bazowego pliku Excel w Ustawieniach.');
+      throw Exception('Wybierz folder oraz bazowy plik Excel z Dysku Google w Ustawieniach.');
     }
 
     final api = await _getDriveApi();
@@ -377,6 +437,7 @@ class GoogleSyncService {
         final createdPhoto = await api.files.create(
           drivePhotoMeta,
           uploadMedia: media,
+          supportsAllDrives: true,
           $fields: 'id, webViewLink',
         );
         uploadedPhotoUrl =
@@ -386,7 +447,6 @@ class GoogleSyncService {
       int targetRow = -1;
       final normBase = IdUtils.normalizeRaw(baseId);
 
-      // Szukamy wiersza po kolumnie "Stary numer (czerwony)" lub "Aktualny numer"
       for (int r = 1; r < sheet.maxRows; r++) {
         final row = sheet.row(r);
         final oldVal = _cellStr(row, cols.oldNumber);
@@ -403,7 +463,6 @@ class GoogleSyncService {
       }
 
       if (targetRow == -1) {
-        // Nowa oprawa spoza bazy -> wpisujemy "brak-nowa oprawa" w Stary numer i nowe ID w Aktualny numer
         targetRow = sheet.maxRows;
         final idToInsert = (actualId.isNotEmpty && actualId.toLowerCase() != 'brak') ? actualId : baseId;
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.oldNumber, rowIndex: targetRow)).value =
@@ -411,7 +470,6 @@ class GoogleSyncService {
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.actualNumber, rowIndex: targetRow)).value =
             TextCellValue(idToInsert);
       } else {
-        // Aktualizujemy "Aktualny numer", jeśli numer zmienił się względem "Stary numer (czerwony)"
         final existingOld = _cellStr(sheet.row(targetRow), cols.oldNumber);
         if (actualId.isNotEmpty &&
             actualId.toLowerCase() != 'brak' &&
@@ -421,13 +479,11 @@ class GoogleSyncService {
         }
       }
 
-      // Nazwa rysunku
       if (item.pdfName.trim().isNotEmpty) {
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.drawingName, rowIndex: targetRow)).value =
             TextCellValue(item.pdfName.trim());
       }
 
-      // Wymiana modułu -> Ost.Wym. Mod. (data i godzina zdjęcia) + Moc/technologia modułu
       if (item.hasModule) {
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.lastModDate, rowIndex: targetRow)).value =
             TextCellValue(photoTimestamp);
@@ -437,7 +493,6 @@ class GoogleSyncService {
         }
       }
 
-      // Wymiana baterii -> Ost.Wym.Bat. (data i godzina zdjęcia) + Pojemność + Technologia
       if (item.hasBattery) {
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.lastBatDate, rowIndex: targetRow)).value =
             TextCellValue(photoTimestamp);
@@ -451,26 +506,22 @@ class GoogleSyncService {
         }
       }
 
-      // Lampa usunięta z planu -> lampy usunięte (data i godzina zdjęcia miejsca montażu)
       if (item.isDeleted) {
         final delTime = item.deletedAt.trim().isNotEmpty ? item.deletedAt.trim() : photoTimestamp;
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.deletedLamps, rowIndex: targetRow)).value =
             TextCellValue(delTime);
       }
 
-      // Uwagi
       if (item.comment.trim().isNotEmpty) {
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.notes, rowIndex: targetRow)).value =
             TextCellValue(item.comment.trim());
       }
 
-      // Weryfikacja zdjęciowa
       if (uploadedPhotoUrl.isNotEmpty) {
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.photoUrl, rowIndex: targetRow)).value =
             TextCellValue(uploadedPhotoUrl);
       }
 
-      // Autor
       if (item.author.trim().isNotEmpty) {
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.author, rowIndex: targetRow)).value =
             TextCellValue(item.author.trim());
@@ -488,7 +539,7 @@ class GoogleSyncService {
         Stream.value(Uint8List.fromList(updatedBytes)),
         updatedBytes.length,
       );
-      await api.files.update(drive.File(), dailyFileId, uploadMedia: uploadMedia);
+      await api.files.update(drive.File(), dailyFileId, uploadMedia: uploadMedia, supportsAllDrives: true);
     }
 
     final appDir = await getApplicationDocumentsDirectory();
