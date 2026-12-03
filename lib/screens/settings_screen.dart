@@ -1,10 +1,12 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:printing/printing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:syncfusion_flutter_pdf/pdf.dart';
 import '../services/google_sync_service.dart';
 import '../services/pdf_indexer_service.dart';
 
@@ -20,6 +22,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _folderIdCtrl = TextEditingController();
   final _photosFolderIdCtrl = TextEditingController();
   final _baseExcelIdCtrl = TextEditingController();
+
+  String _folderName = '';
+  String _photosFolderName = '';
+  String _baseExcelName = '';
 
   String _googleEmail = '';
   List<String> _loadedPdfs = [];
@@ -48,6 +54,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _folderIdCtrl.text = prefs.getString('drive_folder_id') ?? '';
       _photosFolderIdCtrl.text = prefs.getString('photos_folder_id') ?? '';
       _baseExcelIdCtrl.text = prefs.getString('base_excel_id') ?? '';
+      _folderName = prefs.getString('drive_folder_name') ?? '';
+      _photosFolderName = prefs.getString('photos_folder_name') ?? '';
+      _baseExcelName = prefs.getString('base_excel_name') ?? '';
       _googleEmail = GoogleSyncService.instance.currentUser?.email ??
           (prefs.getString('google_user_email') ?? '');
       _loadedPdfs = prefs.getStringList('loaded_pdfs') ?? [];
@@ -76,6 +85,178 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<DriveItemInfo?> _showDrivePickerDialog({
+    required String title,
+    required List<DriveItemInfo> items,
+    required IconData itemIcon,
+  }) async {
+    String query = '';
+    return showDialog<DriveItemInfo>(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            final filtered = items
+                .where((it) => it.name.toLowerCase().contains(query.toLowerCase()))
+                .toList();
+            return AlertDialog(
+              title: Text(title),
+              content: SizedBox(
+                width: double.maxFinite,
+                height: 380,
+                child: Column(
+                  children: [
+                    TextField(
+                      decoration: const InputDecoration(
+                        hintText: 'Filtruj po nazwie...',
+                        prefixIcon: Icon(Icons.search),
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      onChanged: (v) => setDialogState(() => query = v),
+                    ),
+                    const SizedBox(height: 8),
+                    Expanded(
+                      child: filtered.isEmpty
+                          ? const Center(child: Text('Brak pasujących pozycji na Dysku Google.'))
+                          : ListView.separated(
+                              itemCount: filtered.length,
+                              separatorBuilder: (_, __) => const Divider(height: 1),
+                              itemBuilder: (_, idx) {
+                                final it = filtered[idx];
+                                return ListTile(
+                                  dense: true,
+                                  leading: Icon(
+                                    itemIcon,
+                                    color: it.isShared ? Colors.indigo : Colors.blueGrey,
+                                  ),
+                                  title: Text(it.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                  subtitle: Text(
+                                    it.isShared ? 'Udostępniony dla Ciebie' : 'Mój dysk',
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                                  onTap: () => Navigator.of(ctx).pop(it),
+                                );
+                              },
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(null),
+                  child: const Text('Anuluj'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _pickDriveFolder({required bool forPhotos}) async {
+    setState(() {
+      _busy = true;
+      _statusLog = 'Pobieranie listy folderów z Dysku Google...';
+    });
+    try {
+      final folders = await GoogleSyncService.instance.listDriveFolders();
+      if (!mounted) return;
+      setState(() => _busy = false);
+
+      final picked = await _showDrivePickerDialog(
+        title: forPhotos ? 'Wybierz folder na zdjęcia' : 'Wybierz folder na pliki Excel',
+        items: folders,
+        itemIcon: Icons.folder,
+      );
+      if (picked != null && mounted) {
+        final prefs = await SharedPreferences.getInstance();
+        setState(() {
+          if (forPhotos) {
+            _photosFolderIdCtrl.text = picked.id;
+            _photosFolderName = picked.name;
+          } else {
+            _folderIdCtrl.text = picked.id;
+            _folderName = picked.name;
+            if (_photosFolderIdCtrl.text.trim().isEmpty) {
+              _photosFolderIdCtrl.text = picked.id;
+              _photosFolderName = picked.name;
+            }
+          }
+          _statusLog = 'Wybrano folder: ${picked.name}';
+        });
+        await prefs.setString('drive_folder_id', _folderIdCtrl.text.trim());
+        await prefs.setString('drive_folder_name', _folderName);
+        await prefs.setString('photos_folder_id', _photosFolderIdCtrl.text.trim());
+        await prefs.setString('photos_folder_name', _photosFolderName);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _statusLog = 'Błąd pobierania folderów: $e';
+        });
+      }
+    }
+  }
+
+  Future<void> _pickBaseExcelFromDrive() async {
+    setState(() {
+      _busy = true;
+      _statusLog = 'Pobieranie listy plików Excel (.xlsx) z Dysku Google...';
+    });
+    try {
+      final folderId = _folderIdCtrl.text.trim();
+      var files = await GoogleSyncService.instance.listExcelFiles(insideFolderId: folderId);
+      if (files.isEmpty && folderId.isNotEmpty) {
+        files = await GoogleSyncService.instance.listExcelFiles();
+      }
+      if (!mounted) return;
+      setState(() => _busy = false);
+
+      final picked = await _showDrivePickerDialog(
+        title: 'Wybierz bazowy plik Excel (.xlsx)',
+        items: files,
+        itemIcon: Icons.table_chart,
+      );
+      if (picked != null && mounted) {
+        final prefs = await SharedPreferences.getInstance();
+        setState(() {
+          _baseExcelIdCtrl.text = picked.id;
+          _baseExcelName = picked.name;
+          _statusLog = 'Wybrano bazowy plik Excel: ${picked.name}';
+        });
+        await prefs.setString('base_excel_id', picked.id);
+        await prefs.setString('base_excel_name', picked.name);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _statusLog = 'Błąd pobierania plików Excel: $e';
+        });
+      }
+    }
+  }
+
+  double _computeSafeDpi(Uint8List pdfBytes) {
+    final doc = PdfDocument(inputBytes: pdfBytes);
+    if (doc.pages.count == 0) {
+      doc.dispose();
+      return 110.0;
+    }
+    final page = doc.pages[0];
+    final rect = page.cropBox.width > 0 ? page.cropBox : page.size;
+    final double maxPts = math.max(rect.width, rect.height);
+    doc.dispose();
+
+    // Celujemy w ~3400 px dłuższego boku: ostrość czerwonych numerów przy 0 ryzyku OutOfMemory/ANR
+    final double calculatedDpi = (3400.0 / maxPts) * 72.0;
+    return calculatedDpi.clamp(72.0, 150.0);
+  }
+
   Future<void> _pickPdfPlans() async {
     final res = await FilePicker.platform.pickFiles(
       allowMultiple: true,
@@ -86,7 +267,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     setState(() {
       _busy = true;
-      _statusLog = 'Kopiowanie, indeksowanie i renderowanie rzutów PDF w wysokiej rozdzielczości (150 DPI)...';
+      _statusLog = 'Przygotowywanie plików PDF...';
     });
 
     try {
@@ -97,19 +278,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final List<String> names = List.from(_loadedPdfs);
       int totalPins = 0;
 
-      for (final f in res.files) {
+      for (int i = 0; i < res.files.length; i++) {
+        final f = res.files[i];
         if (f.path == null) continue;
-        setState(() => _statusLog = 'Przetwarzam plik ${f.name} (indeksowanie + ostry obraz mapy 150 DPI)...');
-        await Future.delayed(const Duration(milliseconds: 50));
+
+        setState(() => _statusLog = '(${i + 1}/${res.files.length}) Indeksowanie numerów w ${f.name}...');
+        await Future.delayed(const Duration(milliseconds: 60));
 
         final destPath = p.join(pdfDir.path, f.name);
         await File(f.path!).copy(destPath);
 
+        // Parsowanie w osobnym wątku (Isolate) — nie zawiesza ekranu
         final int count = await PdfIndexerService.indexPdfFile(destPath, f.name);
         totalPins += count;
 
+        setState(() => _statusLog = '(${i + 1}/${res.files.length}) Renderowanie ostrego obrazu ${f.name}...');
+        await Future.delayed(const Duration(milliseconds: 60));
+
         final pdfBytes = await File(destPath).readAsBytes();
-        await for (final raster in Printing.raster(pdfBytes, pages: [0], dpi: 150)) {
+        final safeDpi = _computeSafeDpi(pdfBytes);
+
+        await for (final raster in Printing.raster(pdfBytes, pages: [0], dpi: safeDpi)) {
           final pngBytes = await raster.toPng();
           final pngPath = p.join(pdfDir.path, '${f.name}_p0.png');
           await File(pngPath).writeAsBytes(pngBytes);
@@ -128,19 +317,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
         setState(() => _statusLog = 'Aktualizuję kolumnę "Nazwa rysunku" w Excelu na Dysku Google...');
         try {
           excelDrawingMsg = '\n${await GoogleSyncService.instance.updateDrawingNamesInExcel()}';
-        } catch (e) {
-          excelDrawingMsg = '\n(Uwaga: kolumna "Nazwa rysunku" zaktualizuje się po zalogowaniu i synchronizacji.)';
+        } catch (_) {
+          excelDrawingMsg = '\n(Kolumna "Nazwa rysunku" zaktualizuje się przy kolejnej synchronizacji.)';
         }
       }
 
+      if (!mounted) return;
       setState(() {
         _loadedPdfs = names;
         _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano ostre obrazy map.$excelDrawingMsg';
       });
     } catch (e) {
-      setState(() => _statusLog = 'Błąd przetwarzania PDF: $e');
+      if (mounted) setState(() => _statusLog = 'Błąd przetwarzania PDF: $e');
     } finally {
-      setState(() => _busy = false);
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -197,7 +387,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ElevatedButton.icon(
             onPressed: _busy ? null : _pickPdfPlans,
             icon: const Icon(Icons.picture_as_pdf),
-            label: const Text('Dodaj / Przeindeksuj pliki PDF (150 DPI)'),
+            label: const Text('Dodaj / Przeindeksuj pliki PDF'),
           ),
           if (_loadedPdfs.isNotEmpty)
             Padding(
@@ -217,31 +407,79 @@ class _SettingsScreenState extends State<SettingsScreen> {
             icon: const Icon(Icons.account_circle),
             label: Text(_googleEmail.isNotEmpty ? 'Zalogowano: $_googleEmail' : 'Zaloguj przez Google'),
           ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _folderIdCtrl,
-            decoration: const InputDecoration(
-              labelText: 'ID folderu na Dysku Google (na pliki Excel)',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _photosFolderIdCtrl,
-            decoration: const InputDecoration(
-              labelText: 'ID folderu na zdjęcia (opcjonalnie, domyślnie ten sam)',
-              border: OutlineInputBorder(),
-            ),
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _baseExcelIdCtrl,
-            decoration: const InputDecoration(
-              labelText: 'ID bazowego pliku Excel (.xlsx)',
-              border: OutlineInputBorder(),
-            ),
-          ),
           const SizedBox(height: 12),
+
+          // Wybór folderu głównego z Dysku Google
+          OutlinedButton.icon(
+            onPressed: _busy ? null : () => _pickDriveFolder(forPhotos: false),
+            icon: const Icon(Icons.folder_open),
+            label: Text(
+              _folderName.isNotEmpty
+                  ? 'Folder Excel: $_folderName'
+                  : 'Wybierz folder na pliki Excel z Dysku Google',
+            ),
+          ),
+          const SizedBox(height: 8),
+
+          // Wybór folderu na zdjęcia z Dysku Google
+          OutlinedButton.icon(
+            onPressed: _busy ? null : () => _pickDriveFolder(forPhotos: true),
+            icon: const Icon(Icons.photo_library_outlined),
+            label: Text(
+              _photosFolderName.isNotEmpty
+                  ? 'Folder zdjęć: $_photosFolderName'
+                  : 'Wybierz folder na zdjęcia (opcjonalnie)',
+            ),
+          ),
+          const SizedBox(height: 8),
+
+          // Wybór bazowego pliku Excel z Dysku Google
+          OutlinedButton.icon(
+            onPressed: _busy ? null : _pickBaseExcelFromDrive,
+            icon: const Icon(Icons.table_view),
+            label: Text(
+              _baseExcelName.isNotEmpty
+                  ? 'Plik bazowy: $_baseExcelName'
+                  : 'Wybierz bazowy plik Excel (.xlsx) z Dysku Google',
+            ),
+          ),
+
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: const Text('Zaawansowane: podgląd / ręczne ID zasobów Google Drive', style: TextStyle(fontSize: 13)),
+            children: [
+              const SizedBox(height: 6),
+              TextField(
+                controller: _folderIdCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'ID folderu na pliki Excel',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _photosFolderIdCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'ID folderu na zdjęcia',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _baseExcelIdCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'ID bazowego pliku Excel (.xlsx)',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+
+          const SizedBox(height: 8),
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
@@ -257,7 +495,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               style: TextStyle(fontSize: 12, color: Colors.black87),
             ),
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 18),
 
           ElevatedButton.icon(
             style: ElevatedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14)),
