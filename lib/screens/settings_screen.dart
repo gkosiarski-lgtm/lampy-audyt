@@ -20,14 +20,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _folderIdCtrl = TextEditingController();
   final _photosFolderIdCtrl = TextEditingController();
   final _baseExcelIdCtrl = TextEditingController();
-  final _colBCtrl = TextEditingController(text: 'B');
-  final _colCCtrl = TextEditingController(text: 'C');
-  final _colDCtrl = TextEditingController(text: 'D');
-  final _colBatFromCtrl = TextEditingController(text: 'E');
-  final _colBatToCtrl = TextEditingController(text: 'H');
-  final _colBatActiveCtrl = TextEditingController(text: 'H');
-  final _colPhotoCtrl = TextEditingController(text: 'K');
-  final _colOutBaseCtrl = TextEditingController(text: 'M');
 
   String _googleEmail = '';
   List<String> _loadedPdfs = [];
@@ -40,6 +32,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _loadPrefs();
   }
 
+  @override
+  void dispose() {
+    _authorCtrl.dispose();
+    _folderIdCtrl.dispose();
+    _photosFolderIdCtrl.dispose();
+    _baseExcelIdCtrl.dispose();
+    super.dispose();
+  }
+
   Future<void> _loadPrefs() async {
     final prefs = await SharedPreferences.getInstance();
     setState(() {
@@ -47,14 +48,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _folderIdCtrl.text = prefs.getString('drive_folder_id') ?? '';
       _photosFolderIdCtrl.text = prefs.getString('photos_folder_id') ?? '';
       _baseExcelIdCtrl.text = prefs.getString('base_excel_id') ?? '';
-      _colBCtrl.text = prefs.getString('col_b') ?? 'B';
-      _colCCtrl.text = prefs.getString('col_c') ?? 'C';
-      _colDCtrl.text = prefs.getString('col_d') ?? 'D';
-      _colBatFromCtrl.text = prefs.getString('col_bat_from') ?? 'E';
-      _colBatToCtrl.text = prefs.getString('col_bat_to') ?? 'H';
-      _colBatActiveCtrl.text = prefs.getString('col_bat_active') ?? 'H';
-      _colPhotoCtrl.text = prefs.getString('col_photo') ?? 'K';
-      _colOutBaseCtrl.text = prefs.getString('col_out_base') ?? 'M';
       _googleEmail = GoogleSyncService.instance.currentUser?.email ??
           (prefs.getString('google_user_email') ?? '');
       _loadedPdfs = prefs.getStringList('loaded_pdfs') ?? [];
@@ -93,7 +86,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     setState(() {
       _busy = true;
-      _statusLog = 'Kopiowanie, indeksowanie i wstępne renderowanie rzutów PDF...';
+      _statusLog = 'Kopiowanie, indeksowanie i renderowanie rzutów PDF w wysokiej rozdzielczości (150 DPI)...';
     });
 
     try {
@@ -106,7 +99,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       for (final f in res.files) {
         if (f.path == null) continue;
-        setState(() => _statusLog = 'Przetwarzam plik ${f.name} (indeksowanie + obraz tła)...');
+        setState(() => _statusLog = 'Przetwarzam plik ${f.name} (indeksowanie + ostry obraz mapy 150 DPI)...');
         await Future.delayed(const Duration(milliseconds: 50));
 
         final destPath = p.join(pdfDir.path, f.name);
@@ -116,7 +109,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         totalPins += count;
 
         final pdfBytes = await File(destPath).readAsBytes();
-        await for (final raster in Printing.raster(pdfBytes, pages: [0], dpi: 72)) {
+        await for (final raster in Printing.raster(pdfBytes, pages: [0], dpi: 150)) {
           final pngBytes = await raster.toPng();
           final pngPath = p.join(pdfDir.path, '${f.name}_p0.png');
           await File(pngPath).writeAsBytes(pngBytes);
@@ -129,9 +122,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setStringList('loaded_pdfs', names);
 
+      String excelDrawingMsg = '';
+      if ((prefs.getString('drive_folder_id') ?? '').isNotEmpty &&
+          (prefs.getString('base_excel_id') ?? '').isNotEmpty) {
+        setState(() => _statusLog = 'Aktualizuję kolumnę "Nazwa rysunku" w Excelu na Dysku Google...');
+        try {
+          excelDrawingMsg = '\n${await GoogleSyncService.instance.updateDrawingNamesInExcel()}';
+        } catch (e) {
+          excelDrawingMsg = '\n(Uwaga: kolumna "Nazwa rysunku" zaktualizuje się po zalogowaniu i synchronizacji.)';
+        }
+      }
+
       setState(() {
         _loadedPdfs = names;
-        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano obrazy map.';
+        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano ostre obrazy map.$excelDrawingMsg';
       });
     } catch (e) {
       setState(() => _statusLog = 'Błąd przetwarzania PDF: $e');
@@ -143,7 +147,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _saveAndSync() async {
     setState(() {
       _busy = true;
-      _statusLog = 'Zapisywanie ustawień i pobieranie stanu z Excela na Dysku Google...';
+      _statusLog = 'Zapisywanie ustawień i synchronizacja stanu z Excela na Dysku Google...';
     });
 
     try {
@@ -155,17 +159,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _photosFolderIdCtrl.text.trim().isEmpty ? _folderIdCtrl.text.trim() : _photosFolderIdCtrl.text.trim(),
       );
       await prefs.setString('base_excel_id', _baseExcelIdCtrl.text.trim());
-      await prefs.setString('col_b', _colBCtrl.text.trim().toUpperCase());
-      await prefs.setString('col_c', _colCCtrl.text.trim().toUpperCase());
-      await prefs.setString('col_d', _colDCtrl.text.trim().toUpperCase());
-      await prefs.setString('col_bat_from', _colBatFromCtrl.text.trim().toUpperCase());
-      await prefs.setString('col_bat_to', _colBatToCtrl.text.trim().toUpperCase());
-      await prefs.setString('col_bat_active', _colBatActiveCtrl.text.trim().toUpperCase());
-      await prefs.setString('col_photo', _colPhotoCtrl.text.trim().toUpperCase());
-      await prefs.setString('col_out_base', _colOutBaseCtrl.text.trim().toUpperCase());
+
+      String drawingSyncInfo = '';
+      if (_loadedPdfs.isNotEmpty) {
+        drawingSyncInfo = '${await GoogleSyncService.instance.updateDrawingNamesInExcel()}\n';
+      }
 
       final syncMsg = await GoogleSyncService.instance.pullExcelStateToLocal();
-      setState(() => _statusLog = syncMsg);
+      setState(() => _statusLog = '$drawingSyncInfo$syncMsg');
     } catch (e) {
       setState(() => _statusLog = 'Błąd połączenia z Google Drive: $e');
     } finally {
@@ -196,7 +197,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ElevatedButton.icon(
             onPressed: _busy ? null : _pickPdfPlans,
             icon: const Icon(Icons.picture_as_pdf),
-            label: const Text('Dodaj czyste pliki PDF z rzutami'),
+            label: const Text('Dodaj / Przeindeksuj pliki PDF (150 DPI)'),
           ),
           if (_loadedPdfs.isNotEmpty)
             Padding(
@@ -240,36 +241,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
               border: OutlineInputBorder(),
             ),
           ),
-          const SizedBox(height: 18),
-
-          const Text('4. Mapowanie kolumn arkusza Excel', style: TextStyle(fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(child: TextField(controller: _colBCtrl, decoration: const InputDecoration(labelText: 'Stare ID', border: OutlineInputBorder()))),
-              const SizedBox(width: 8),
-              Expanded(child: TextField(controller: _colCCtrl, decoration: const InputDecoration(labelText: 'Nowe ID', border: OutlineInputBorder()))),
-              const SizedBox(width: 8),
-              Expanded(child: TextField(controller: _colDCtrl, decoration: const InputDecoration(labelText: 'Moduł', border: OutlineInputBorder()))),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(child: TextField(controller: _colBatFromCtrl, decoration: const InputDecoration(labelText: 'Baterie OD', border: OutlineInputBorder()))),
-              const SizedBox(width: 8),
-              Expanded(child: TextField(controller: _colBatToCtrl, decoration: const InputDecoration(labelText: 'Baterie DO', border: OutlineInputBorder()))),
-              const SizedBox(width: 8),
-              Expanded(child: TextField(controller: _colBatActiveCtrl, decoration: const InputDecoration(labelText: 'Bateria DZIŚ', border: OutlineInputBorder()))),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(child: TextField(controller: _colPhotoCtrl, decoration: const InputDecoration(labelText: 'Link zdjęcia', border: OutlineInputBorder()))),
-              const SizedBox(width: 8),
-              Expanded(child: TextField(controller: _colOutBaseCtrl, decoration: const InputDecoration(labelText: 'Spoza bazy', border: OutlineInputBorder()))),
-            ],
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.green.shade50,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: Colors.green.shade200),
+            ),
+            child: const Text(
+              'Kolumny Excela rozpoznawane są automatycznie po nazwach z 1. wiersza:\n'
+              'Nazwa rysunku, Stary numer (czerwony), Aktualny numer, Ost.Wym. Mod., '
+              'Moc/technologia modułu, Ost.Wym.Bat., Pojemność baterii, Technologia baterii, '
+              'Uwagi, Weryfikacja zdjęciowa, lampy usunięte, Autor.',
+              style: TextStyle(fontSize: 12, color: Colors.black87),
+            ),
           ),
           const SizedBox(height: 20),
 
