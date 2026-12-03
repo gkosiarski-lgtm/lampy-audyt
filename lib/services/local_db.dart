@@ -10,7 +10,7 @@ class LocalDb {
 
   Future<Database> get database async {
     if (_database != null) return _database!;
-    _database = await _initDB('lampy_audyt_v1.db');
+    _database = await _initDB('lampy_audyt_v2.db');
     return _database!;
   }
 
@@ -19,8 +19,9 @@ class LocalDb {
     final path = join(dbPath, filePath);
     return await openDatabase(
       path,
-      version: 1,
+      version: 2,
       onCreate: _createDB,
+      onUpgrade: _upgradeDB,
     );
   }
 
@@ -48,7 +49,11 @@ class LocalDb {
         actual_id TEXT,
         has_battery INTEGER NOT NULL DEFAULT 0,
         battery_capacity TEXT,
+        battery_tech TEXT,
         has_module INTEGER NOT NULL DEFAULT 0,
+        module_spec TEXT,
+        is_deleted INTEGER NOT NULL DEFAULT 0,
+        deleted_at TEXT,
         comment TEXT,
         author TEXT,
         photo_local_path TEXT,
@@ -69,11 +74,16 @@ class LocalDb {
         actual_id TEXT,
         has_battery INTEGER NOT NULL DEFAULT 0,
         battery_capacity TEXT,
+        battery_tech TEXT,
         has_module INTEGER NOT NULL DEFAULT 0,
+        module_spec TEXT,
+        is_deleted INTEGER NOT NULL DEFAULT 0,
+        deleted_at TEXT,
         comment TEXT,
         author TEXT,
         photo_local_path TEXT,
         photo_file_name TEXT,
+        photo_taken_at TEXT,
         is_out_of_base INTEGER NOT NULL DEFAULT 0,
         pdf_name TEXT,
         page_index INTEGER NOT NULL DEFAULT 0,
@@ -83,6 +93,21 @@ class LocalDb {
         synced INTEGER NOT NULL DEFAULT 0
       )
     ''');
+  }
+
+  Future _upgradeDB(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      await db.execute("ALTER TABLE lamp_statuses ADD COLUMN battery_tech TEXT");
+      await db.execute("ALTER TABLE lamp_statuses ADD COLUMN module_spec TEXT");
+      await db.execute("ALTER TABLE lamp_statuses ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0");
+      await db.execute("ALTER TABLE lamp_statuses ADD COLUMN deleted_at TEXT");
+
+      await db.execute("ALTER TABLE sync_queue ADD COLUMN battery_tech TEXT");
+      await db.execute("ALTER TABLE sync_queue ADD COLUMN module_spec TEXT");
+      await db.execute("ALTER TABLE sync_queue ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0");
+      await db.execute("ALTER TABLE sync_queue ADD COLUMN deleted_at TEXT");
+      await db.execute("ALTER TABLE sync_queue ADD COLUMN photo_taken_at TEXT");
+    }
   }
 
   // --- PINS ---
@@ -100,8 +125,8 @@ class LocalDb {
     final db = await database;
     final existing = await db.query(
       'lamp_pins',
-      where: 'LOWER(raw_id) = ? OR LOWER(current_id) = ?',
-      whereArgs: [pin.rawId.toLowerCase(), pin.rawId.toLowerCase()],
+      where: 'pdf_name = ? AND page_index = ? AND (LOWER(raw_id) = ? OR LOWER(current_id) = ?)',
+      whereArgs: [pin.pdfName, pin.pageIndex, pin.rawId.toLowerCase(), pin.rawId.toLowerCase()],
     );
     if (existing.isEmpty) {
       await db.insert('lamp_pins', pin.toMap());
@@ -113,6 +138,23 @@ class LocalDb {
     await db.update(
       'lamp_pins',
       {'current_id': newCurrentId},
+      where: 'LOWER(raw_id) = ?',
+      whereArgs: [rawId.toLowerCase()],
+    );
+  }
+
+  Future<void> movePinCoordinates(String rawId, String pdfName, int pageIndex, double cx, double cy) async {
+    final db = await database;
+    await db.update(
+      'lamp_pins',
+      {
+        'pdf_name': pdfName,
+        'page_index': pageIndex,
+        'x0': cx - 28,
+        'y0': cy - 8,
+        'x1': cx + 28,
+        'y1': cy + 8,
+      },
       where: 'LOWER(raw_id) = ?',
       whereArgs: [rawId.toLowerCase()],
     );
@@ -137,13 +179,33 @@ class LocalDb {
   Future<LampPin?> findPinByAnyId(String idQuery) async {
     final db = await database;
     final q = idQuery.trim().toLowerCase();
-    final rows = await db.query(
+    final statuses = await getAllStatusesMap();
+
+    // Najpierw szukamy po aktualnym numerze (kolumna Aktualny numer) w nieusuniętych lampach
+    final rowsActual = await db.query(
       'lamp_pins',
-      where: 'LOWER(raw_id) = ? OR LOWER(current_id) = ?',
-      whereArgs: [q, q],
-      limit: 1,
+      where: 'LOWER(current_id) = ?',
+      whereArgs: [q],
     );
-    if (rows.isNotEmpty) return LampPin.fromMap(rows.first);
+    for (final r in rowsActual) {
+      final p = LampPin.fromMap(r);
+      final st = statuses[p.rawId.toLowerCase()];
+      if (st == null || !st.isDeleted) return p;
+    }
+
+    // Następnie szukamy po oryginalnym numerze (Stary numer (czerwony))
+    final rowsRaw = await db.query(
+      'lamp_pins',
+      where: 'LOWER(raw_id) = ?',
+      whereArgs: [q],
+    );
+    for (final r in rowsRaw) {
+      final p = LampPin.fromMap(r);
+      final st = statuses[p.rawId.toLowerCase()];
+      if (st == null || !st.isDeleted) return p;
+    }
+
+    if (rowsRaw.isNotEmpty) return LampPin.fromMap(rowsRaw.first);
     return null;
   }
 
@@ -157,14 +219,15 @@ class LocalDb {
     );
   }
 
-  Future<Map<String, LampStatus>> getAllStatusesMap() async {
+  Future> getAllStatusesMap() async {
     final db = await database;
     final rows = await db.query('lamp_statuses');
     final map = <String, LampStatus>{};
     for (final r in rows) {
       final s = LampStatus.fromMap(r);
       map[s.baseId.toLowerCase()] = s;
-      if (s.actualId.isNotEmpty) {
+      // Jeśli lampa nie została oznaczona jako usunięta, mapujemy ją też po aktualnym numerze
+      if (!s.isDeleted && s.actualId.isNotEmpty && s.actualId.toLowerCase() != 'brak') {
         map[s.actualId.toLowerCase()] = s;
       }
     }
