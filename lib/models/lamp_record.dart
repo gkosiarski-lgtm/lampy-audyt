@@ -2,8 +2,8 @@ class LampPin {
   final int? id;
   final String pdfName;
   final int pageIndex; // 0-based
-  final String rawId; // oryginalny tekst na PDF (kolumna B)
-  final String currentId; // aktualny numer z natury (kolumna C)
+  final String rawId; // oryginalny tekst na PDF (kolumna Stary numer (czerwony))
+  final String currentId; // aktualny numer z natury (kolumna Aktualny numer)
   final double x0;
   final double y0;
   final double x1;
@@ -27,7 +27,8 @@ class LampPin {
     this.isManualPin = false,
   });
 
-  String get displayId => currentId.isNotEmpty ? currentId : rawId;
+  String get displayId =>
+      (currentId.isNotEmpty && currentId.toLowerCase() != 'brak') ? currentId : rawId;
 
   Map<String, dynamic> toMap() => {
         'id': id,
@@ -61,18 +62,22 @@ class LampPin {
 }
 
 class LampStatus {
-  final String baseId; // klucz z kolumny B (lub nowy ID jeśli spoza bazy)
-  final String actualId; // kolumna C (jeśli podmieniony)
-  final bool hasBattery; // wpis w kolumnach E..H
-  final String batteryCapacity; // np. 1500, 2500, 8000
-  final bool hasModule; // wpis w kolumnie D
-  final String comment; // komentarz
-  final String author; // autor (Marcin / Dominik)
-  final String photoLocalPath; // lokalne zdjęcie w telefonie
-  final String photoDriveUrl; // link Google Drive
+  final String baseId; // klucz z kolumny Stary numer (czerwony) lub ID dla nowej oprawy
+  final String actualId; // kolumna Aktualny numer
+  final bool hasBattery;
+  final String batteryCapacity; // kolumna Pojemność baterii
+  final String batteryTech; // kolumna Technologia baterii
+  final bool hasModule;
+  final String moduleSpec; // kolumna Moc/technologia modułu
+  final bool isDeleted; // czy oznaczono jako usuniętą z planu
+  final String deletedAt; // kolumna lampy usunięte (data i godzina zdjęcia)
+  final String comment; // kolumna Uwagi
+  final String author; // kolumna Autor
+  final String photoLocalPath;
+  final String photoDriveUrl; // kolumna Weryfikacja zdjęciowa
   final String updatedAt;
   final bool isOutOfBase;
-  final String pdfName;
+  final String pdfName; // kolumna Nazwa rysunku
   final int pageIndex;
   final double? pinX;
   final double? pinY;
@@ -82,7 +87,11 @@ class LampStatus {
     this.actualId = '',
     this.hasBattery = false,
     this.batteryCapacity = '',
+    this.batteryTech = '',
     this.hasModule = false,
+    this.moduleSpec = '',
+    this.isDeleted = false,
+    this.deletedAt = '',
     this.comment = '',
     this.author = '',
     this.photoLocalPath = '',
@@ -95,13 +104,14 @@ class LampStatus {
     this.pinY,
   });
 
-  /// Status wizualny zgodnie z C_aplikacja_lampy15.py + akcja sam komentarz:
+  /// DELETED -> przekreślona ramka (oprawa zdemontowana)
   /// BOTH -> fioletowa ramka + czerwony tekst
   /// BAT -> fioletowa ramka + biały tekst
   /// MOD -> czerwona ramka + biały tekst
   /// COMMENT_ONLY -> żółta/pomarańczowa ramka + czarny tekst
   /// NONE -> brak ramki
   String get visualType {
+    if (isDeleted) return 'DELETED';
     if (hasBattery && hasModule) return 'BOTH';
     if (hasBattery) return 'BAT';
     if (hasModule) return 'MOD';
@@ -114,7 +124,11 @@ class LampStatus {
         'actual_id': actualId,
         'has_battery': hasBattery ? 1 : 0,
         'battery_capacity': batteryCapacity,
+        'battery_tech': batteryTech,
         'has_module': hasModule ? 1 : 0,
+        'module_spec': moduleSpec,
+        'is_deleted': isDeleted ? 1 : 0,
+        'deleted_at': deletedAt,
         'comment': comment,
         'author': author,
         'photo_local_path': photoLocalPath,
@@ -132,7 +146,11 @@ class LampStatus {
         actualId: (m['actual_id'] as String?) ?? '',
         hasBattery: (m['has_battery'] as int? ?? 0) == 1,
         batteryCapacity: (m['battery_capacity'] as String?) ?? '',
+        batteryTech: (m['battery_tech'] as String?) ?? '',
         hasModule: (m['has_module'] as int? ?? 0) == 1,
+        moduleSpec: (m['module_spec'] as String?) ?? '',
+        isDeleted: (m['is_deleted'] as int? ?? 0) == 1,
+        deletedAt: (m['deleted_at'] as String?) ?? '',
         comment: (m['comment'] as String?) ?? '',
         author: (m['author'] as String?) ?? '',
         photoLocalPath: (m['photo_local_path'] as String?) ?? '',
@@ -152,11 +170,16 @@ class SyncQueueItem {
   final String actualId;
   final bool hasBattery;
   final String batteryCapacity;
+  final String batteryTech;
   final bool hasModule;
+  final String moduleSpec;
+  final bool isDeleted;
+  final String deletedAt;
   final String comment;
   final String author;
   final String photoLocalPath;
   final String photoFileName;
+  final String photoTakenAt; // data i godzina wykonania zdjęcia (YYYY-MM-DD HH:mm)
   final bool isOutOfBase;
   final String pdfName;
   final int pageIndex;
@@ -171,11 +194,16 @@ class SyncQueueItem {
     required this.actualId,
     required this.hasBattery,
     required this.batteryCapacity,
+    this.batteryTech = '',
     required this.hasModule,
+    this.moduleSpec = '',
+    this.isDeleted = false,
+    this.deletedAt = '',
     required this.comment,
     required this.author,
     required this.photoLocalPath,
     required this.photoFileName,
+    this.photoTakenAt = '',
     required this.isOutOfBase,
     required this.pdfName,
     required this.pageIndex,
@@ -191,11 +219,16 @@ class SyncQueueItem {
         'actual_id': actualId,
         'has_battery': hasBattery ? 1 : 0,
         'battery_capacity': batteryCapacity,
+        'battery_tech': batteryTech,
         'has_module': hasModule ? 1 : 0,
+        'module_spec': moduleSpec,
+        'is_deleted': isDeleted ? 1 : 0,
+        'deleted_at': deletedAt,
         'comment': comment,
         'author': author,
         'photo_local_path': photoLocalPath,
         'photo_file_name': photoFileName,
+        'photo_taken_at': photoTakenAt,
         'is_out_of_base': isOutOfBase ? 1 : 0,
         'pdf_name': pdfName,
         'page_index': pageIndex,
@@ -211,11 +244,16 @@ class SyncQueueItem {
         actualId: (m['actual_id'] as String?) ?? '',
         hasBattery: (m['has_battery'] as int? ?? 0) == 1,
         batteryCapacity: (m['battery_capacity'] as String?) ?? '',
+        batteryTech: (m['battery_tech'] as String?) ?? '',
         hasModule: (m['has_module'] as int? ?? 0) == 1,
+        moduleSpec: (m['module_spec'] as String?) ?? '',
+        isDeleted: (m['is_deleted'] as int? ?? 0) == 1,
+        deletedAt: (m['deleted_at'] as String?) ?? '',
         comment: (m['comment'] as String?) ?? '',
         author: (m['author'] as String?) ?? '',
         photoLocalPath: (m['photo_local_path'] as String?) ?? '',
         photoFileName: (m['photo_file_name'] as String?) ?? '',
+        photoTakenAt: (m['photo_taken_at'] as String?) ?? '',
         isOutOfBase: (m['is_out_of_base'] as int? ?? 0) == 1,
         pdfName: (m['pdf_name'] as String?) ?? '',
         pageIndex: (m['page_index'] as int?) ?? 0,
