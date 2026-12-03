@@ -135,6 +135,15 @@ class LocalDb {
     }
   }
 
+  Future<void> deleteManualPin(String rawId, String pdfName, int pageIndex) async {
+    final db = await database;
+    await db.delete(
+      'lamp_pins',
+      where: 'LOWER(raw_id) = ? AND pdf_name = ? AND page_index = ? AND is_manual_pin = 1',
+      whereArgs: [rawId.toLowerCase(), pdfName, pageIndex],
+    );
+  }
+
   Future<void> updatePinCurrentId(String rawId, String newCurrentId) async {
     final db = await database;
     await db.update(
@@ -152,10 +161,10 @@ class LocalDb {
       {
         'pdf_name': pdfName,
         'page_index': pageIndex,
-        'x0': cx - 28,
-        'y0': cy - 8,
-        'x1': cx + 28,
-        'y1': cy + 8,
+        'x0': cx - 10,
+        'y0': cy - 3,
+        'x1': cx + 10,
+        'y1': cy + 3,
       },
       where: 'LOWER(raw_id) = ?',
       whereArgs: [rawId.toLowerCase()],
