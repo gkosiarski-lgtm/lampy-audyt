@@ -227,7 +227,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         setState(() {
           _baseExcelIdCtrl.text = picked.id;
           _baseExcelName = picked.name;
-          _statusLog = 'Wybrano bazowy plik Excel: ${picked.name}';
+          _statusLog = 'Wybrano plik Excel: ${picked.name}';
         });
         await prefs.setString('base_excel_id', picked.id);
         await prefs.setString('base_excel_name', picked.name);
@@ -242,19 +242,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  double _computeSafeDpi(Uint8List pdfBytes) {
+  double _computeSafeHighResDpi(Uint8List pdfBytes) {
     final doc = PdfDocument(inputBytes: pdfBytes);
     if (doc.pages.count == 0) {
       doc.dispose();
-      return 110.0;
+      return 140.0;
     }
     final page = doc.pages[0];
     final double maxPts = math.max(page.size.width, page.size.height);
     doc.dispose();
 
-    // Celujemy w ~3400 px dłuższego boku: ostrość czerwonych numerów przy 0 ryzyku OutOfMemory/ANR
-    final double calculatedDpi = (3400.0 / maxPts) * 72.0;
-    return calculatedDpi.clamp(72.0, 150.0);
+    // Celujemy w ~5600 px dłuższego boku: wyraźny odczyt napisów po przybliżeniu bez zawieszenia pamięci RAM
+    final double calculatedDpi = (5600.0 / maxPts) * 72.0;
+    return calculatedDpi.clamp(110.0, 200.0);
   }
 
   Future<void> _pickPdfPlans() async {
@@ -288,19 +288,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final destPath = p.join(pdfDir.path, f.name);
         await File(f.path!).copy(destPath);
 
-        // Parsowanie w osobnym wątku (Isolate) — nie zawiesza ekranu
         final int count = await PdfIndexerService.indexPdfFile(destPath, f.name);
         totalPins += count;
 
-        setState(() => _statusLog = '(${i + 1}/${res.files.length}) Renderowanie ostrego obrazu ${f.name}...');
-        await Future.delayed(const Duration(milliseconds: 60));
+        setState(() => _statusLog = '(${i + 1}/${res.files.length}) Renderowanie obrazu HD ${f.name}...');
+        await Future.delayed(const Duration(milliseconds: 80));
+
+        final pngPath = p.join(pdfDir.path, '${f.name}_p0.png');
+        final oldPng = File(pngPath);
+        if (oldPng.existsSync()) {
+          await oldPng.delete();
+        }
 
         final pdfBytes = await File(destPath).readAsBytes();
-        final safeDpi = _computeSafeDpi(pdfBytes);
+        final safeDpi = _computeSafeHighResDpi(pdfBytes);
 
         await for (final raster in Printing.raster(pdfBytes, pages: [0], dpi: safeDpi)) {
           final pngBytes = await raster.toPng();
-          final pngPath = p.join(pdfDir.path, '${f.name}_p0.png');
           await File(pngPath).writeAsBytes(pngBytes);
           break;
         }
@@ -325,7 +329,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       setState(() {
         _loadedPdfs = names;
-        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano ostre obrazy map.$excelDrawingMsg';
+        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano ostre obrazy HD map.$excelDrawingMsg';
       });
     } catch (e) {
       if (mounted) setState(() => _statusLog = 'Błąd przetwarzania PDF: $e');
@@ -436,8 +440,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             icon: const Icon(Icons.table_view),
             label: Text(
               _baseExcelName.isNotEmpty
-                  ? 'Plik bazowy: $_baseExcelName'
-                  : 'Wybierz bazowy plik Excel (.xlsx) z Dysku Google',
+                  ? 'Plik Excel: $_baseExcelName'
+                  : 'Wybierz plik Excel (.xlsx) z Dysku Google',
             ),
           ),
 
@@ -467,7 +471,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               TextField(
                 controller: _baseExcelIdCtrl,
                 decoration: const InputDecoration(
-                  labelText: 'ID bazowego pliku Excel (.xlsx)',
+                  labelText: 'ID pliku Excel (.xlsx)',
                   border: OutlineInputBorder(),
                   isDense: true,
                 ),
@@ -487,8 +491,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: const Text(
               'Kolumny Excela rozpoznawane są automatycznie po nazwach z 1. wiersza:\n'
               'Nazwa rysunku, Stary numer (czerwony), Aktualny numer, Ost.Wym. Mod., '
-              'Moc/technologia modułu, Ost.Wym.Bat., Pojemność baterii, Technologia baterii, '
-              'Uwagi, Weryfikacja zdjęciowa, lampy usunięte, Autor.',
+              'kolumna bieżącego miesiąca (np. XII 26), Uwagi, Weryfikacja zdjęciowa, '
+              'Komentarz, lampy usunięte, Autor.',
               style: TextStyle(fontSize: 12, color: Colors.black87),
             ),
           ),
