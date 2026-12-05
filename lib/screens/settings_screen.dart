@@ -248,21 +248,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final doc = PdfDocument(inputBytes: pdfBytes);
       if (doc.pages.count == 0) {
         doc.dispose();
-        return 130.0;
+        return 135.0;
       }
       final page = doc.pages[0];
       final double maxPts = math.max(page.size.width, page.size.height);
       doc.dispose();
 
-      // ~4200 px dłuższego boku cięte na 4 kafelki 2x2
-      final double calculatedDpi = (4200.0 / maxPts) * 72.0;
-      return calculatedDpi.clamp(105.0, 160.0);
+      // ~4400 px dłuższego boku dzielone na 6 kafelków 3x2 w formacie JPG
+      final double calculatedDpi = (4400.0 / maxPts) * 72.0;
+      return calculatedDpi.clamp(110.0, 165.0);
     } catch (_) {
-      return 125.0;
+      return 130.0;
     }
   }
 
-  Future<void> _saveQuarterTiles(
+  Future<void> _saveSixJpgTiles(
     Uint8List? rgbaBytes,
     int fullW,
     int fullH,
@@ -279,22 +279,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
     rgbaBytes = null;
 
-    const int grid = 2;
-    for (int row = 0; row < grid; row++) {
-      for (int col = 0; col < grid; col++) {
-        final int x = (col * fullW) ~/ grid;
-        final int y = (row * fullH) ~/ grid;
-        final int w = ((col + 1) * fullW) ~/ grid - x;
-        final int h = ((row + 1) * fullH) ~/ grid - y;
+    const int rows = 2;
+    const int cols = 3;
+    for (int row = 0; row < rows; row++) {
+      for (int col = 0; col < cols; col++) {
+        final int x = (col * fullW) ~/ cols;
+        final int y = (row * fullH) ~/ rows;
+        final int w = ((col + 1) * fullW) ~/ cols - x;
+        final int h = ((row + 1) * fullH) ~/ rows - y;
 
         img.Image? tile = img.copyCrop(fullImage, x: x, y: y, width: w, height: h);
-        Uint8List? pngBytes = img.encodePng(tile, level: 0);
+        Uint8List? jpgBytes = img.encodeJpg(tile, quality: 92);
         tile = null;
 
-        final tilePath = p.join(pdfDirPath, '${pdfName}_p0_q_${row}_$col.png');
-        await File(tilePath).writeAsBytes(pngBytes!, flush: true);
-        pngBytes = null;
-        await Future.delayed(const Duration(milliseconds: 25));
+        final tilePath = p.join(pdfDirPath, '${pdfName}_p0_s3x2_${row}_$col.jpg');
+        await File(tilePath).writeAsBytes(jpgBytes, flush: true);
+        jpgBytes = null;
+        await Future.delayed(const Duration(milliseconds: 20));
       }
     }
     fullImage = null;
@@ -336,7 +337,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         totalPins += count;
 
         if (!mounted) return;
-        setState(() => _statusLog = 'Krok 3/3 (${i + 1}/${res.files.length}): Renderowanie i podział planu ${f.name} na 4 kafelki...');
+        setState(() => _statusLog = 'Krok 3/3 (${i + 1}/${res.files.length}): Renderowanie i podział planu ${f.name} na 6 kafelków JPG (3x2)...');
         await Future.delayed(const Duration(milliseconds: 40));
 
         final oldSingle = File(p.join(pdfDir.path, '${f.name}_p0.png'));
@@ -353,6 +354,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
             if (stale2x2.existsSync()) await stale2x2.delete();
           }
         }
+        for (int r = 0; r < 2; r++) {
+          for (int c = 0; c < 3; c++) {
+            final stale3x2 = File(p.join(pdfDir.path, '${f.name}_p0_s3x2_${r}_$c.jpg'));
+            if (stale3x2.existsSync()) await stale3x2.delete();
+          }
+        }
 
         Uint8List? pdfBytes = await File(destPath).readAsBytes();
         final sharpDpi = _computeSharpDpi(pdfBytes);
@@ -362,7 +369,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           Uint8List? rgba = raster.pixels;
           final w = raster.width;
           final h = raster.height;
-          await _saveQuarterTiles(rgba, w, h, pdfDir.path, f.name);
+          await _saveSixJpgTiles(rgba, w, h, pdfDir.path, f.name);
           rgba = null;
           break;
         }
@@ -387,7 +394,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       setState(() {
         _loadedPdfs = names;
-        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano 4 kafelki HD dla każdego planu.$excelDrawingMsg';
+        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano 6 kafelków JPG (3x2) dla każdego planu.$excelDrawingMsg';
       });
     } catch (e) {
       if (mounted) setState(() => _statusLog = 'Błąd przetwarzania PDF: $e');
