@@ -101,7 +101,7 @@ class _SheetColumns {
     final roman = romans[now.month - 1];
     final yyyy = now.year.toString();
     final yy = yyyy.substring(2);
-    return ['$roman $yyyy', '$roman $yy'];
+    return ['$roman$yyyy', '$roman$yy'];
   }
 
   static List<int> _findRecentMonthColumns(Sheet sheet) {
@@ -126,7 +126,7 @@ class _SheetColumns {
     final monthSubs = _currentMonthSubstrings();
     final now = DateTime.now();
     const romans = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
-    final defaultMonthHeader = '${romans[now.month - 1]} ${now.year.toString().substring(2)}';
+    final defaultMonthHeader = '${romans[now.month - 1]}${now.year.toString().substring(2)}';
 
     return _SheetColumns(
       drawingName: _findOrCreateColumn(sheet, ['nazwa rysunku'], 'Nazwa rysunku'),
@@ -416,7 +416,7 @@ class GoogleSyncService {
         final v = _cellStr(row, cIdx);
         if (v.isNotEmpty) {
           final hName = sheet.row(0)[cIdx]?.value?.toString().trim() ?? '';
-          recentMonthInfo = hName.isNotEmpty ? '$hName: $v' : v;
+          recentMonthInfo = hName.isNotEmpty ? '$hName:$v' : v;
           break;
         }
       }
