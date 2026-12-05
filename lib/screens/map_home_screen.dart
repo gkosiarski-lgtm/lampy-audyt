@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -24,7 +25,10 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   String _selectedPdf = '';
   int _selectedPage = 0;
 
-  Uint8List? _pagePngBytes;
+  // Siatka 2x2 kafelków HD [row][col] + fallback pojedynczego PNG
+  final List<List<Uint8List?>> _quarterGrid = List.generate(2, (_) => List.filled(2, null));
+  Uint8List? _fallbackPngBytes;
+
   double _pdfPageWidth = 2384.0;
   double _pdfPageHeight = 1684.0;
 
@@ -33,8 +37,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   int _pendingSyncCount = 0;
   bool _isSyncing = false;
 
-  // Tryb inwentaryzacji (aktywny klik w ramki na mapie + pasek wyszukiwania ręcznego)
-  bool _inventoryMode = false;
+  bool _deleteMode = false;
   final TextEditingController _searchCtrl = TextEditingController();
 
   String? _lastHighlightedId;
@@ -93,11 +96,27 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   Future<void> _loadPdfPageVisuals(String pdfName, int pageIndex) async {
     final pins = await LocalDb.instance.getPinsForPage(pdfName, pageIndex);
     final appDir = await getApplicationDocumentsDirectory();
-    final pngFile = File(p.join(appDir.path, 'rzuty_pdf', '${pdfName}_p$pageIndex.png'));
+    final pdfDirPath = p.join(appDir.path, 'rzuty_pdf');
 
-    Uint8List? bytes;
-    if (pngFile.existsSync()) {
-      bytes = await pngFile.readAsBytes();
+    bool foundAnyQuarter = false;
+    final List<List<Uint8List?>> loadedQuarters = List.generate(2, (_) => List.filled(2, null));
+
+    for (int r = 0; r < 2; r++) {
+      for (int c = 0; c < 2; c++) {
+        final qFile = File(p.join(pdfDirPath, '${pdfName}_p${pageIndex}_q_${r}_$c.png'));
+        if (qFile.existsSync()) {
+          loadedQuarters[r][c] = await qFile.readAsBytes();
+          foundAnyQuarter = true;
+        }
+      }
+    }
+
+    Uint8List? fallbackBytes;
+    if (!foundAnyQuarter) {
+      final singleFile = File(p.join(pdfDirPath, '${pdfName}_p$pageIndex.png'));
+      if (singleFile.existsSync()) {
+        fallbackBytes = await singleFile.readAsBytes();
+      }
     }
 
     double w = 2384.0;
@@ -110,7 +129,12 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     if (!mounted) return;
     setState(() {
       _pagePins = pins;
-      _pagePngBytes = bytes;
+      for (int r = 0; r < 2; r++) {
+        for (int c = 0; c < 2; c++) {
+          _quarterGrid[r][c] = loadedQuarters[r][c];
+        }
+      }
+      _fallbackPngBytes = fallbackBytes;
       _pdfPageWidth = w;
       _pdfPageHeight = h;
     });
@@ -150,7 +174,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     final formattedId = IdUtils.formatMacId(clean);
     LampPin? foundPin = await LocalDb.instance.findPinByAnyId(formattedId);
 
-    // Wyszukiwanie częściowe (np. końcówka numeru w trybie inwentaryzacji)
     if (foundPin == null) {
       final qLower = clean.toLowerCase().replaceAll('-', '');
       for (final p in _pagePins) {
@@ -191,21 +214,18 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
           title: Text('Nie znaleziono na planie: $formattedId'),
           content: const Text(
             'Ten numer nie występuje na żadnym załadowanym rysunku PDF.\n\n'
-            '• Wybierz "Wskaż lokalizację nowej oprawy", jeśli to dodatkowa lampa spoza planu.\n'
-            '• Wybierz "Podmień starą oprawę", jeśli wymieniono uszkodzoną lampę i zmienił się jej numer.',
+            '• Wybierz "Dodaj nową oprawę", jeśli to dodatkowa lampa spoza planu.\n'
+            '• Wybierz "Przenieś / podmień oprawę", jeśli oprawa zmieniła miejsce lub numer.',
           ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop('cancel'),
-              child: const Text('Anuluj'),
-            ),
+            TextButton(onPressed: () => Navigator.of(ctx).pop('cancel'), child: const Text('Anuluj')),
             OutlinedButton(
               onPressed: () => Navigator.of(ctx).pop('replace_old'),
-              child: const Text('Podmień starą oprawę (kliknę na mapie)'),
+              child: const Text('Przenieś / podmień (wskażę na planie)'),
             ),
             ElevatedButton(
               onPressed: () => Navigator.of(ctx).pop('new_lamp'),
-              child: const Text('Wskaż lokalizację nowej oprawy'),
+              child: const Text('Dodaj nową oprawę'),
             ),
           ],
         ),
@@ -216,12 +236,14 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
           _pendingNewLampIdToPlace = formattedId;
           _pendingRelocateBaseId = null;
           _pendingVerifyPin = null;
+          _deleteMode = false;
         });
       } else if (choice == 'replace_old') {
         setState(() {
           _pendingRelocateBaseId = formattedId;
           _pendingNewLampIdToPlace = null;
           _pendingVerifyPin = null;
+          _deleteMode = false;
         });
       }
     } else if (mounted) {
@@ -242,7 +264,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   LampPin? _hitTestPin(double tapX, double tapY, {bool manualOnly = false}) {
     LampPin? closestPin;
-    double minDist = 28.0;
+    double minDist = 30.0;
     for (final pin in _pagePins) {
       if (manualOnly && !pin.isManualPin) continue;
       final cx = (pin.x0 + pin.x1) / 2;
@@ -282,35 +304,122 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     return Offset(tapX, tapY);
   }
 
-  Future<void> _handleLongPressOnMap(LongPressStartDetails details) async {
-    final pdfPt = _globalToPdfCoords(details.globalPosition);
-    if (pdfPt == null) return;
-
-    final manualPin = _hitTestPin(pdfPt.dx, pdfPt.dy, manualOnly: true);
-    if (manualPin == null) return;
-
+  Future<void> _markPinDeletedWithTrace(LampPin pin) async {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Usunąć ręczny znacznik z mapy?'),
-        content: Text('Czy usunąć z rysunku ręcznie dodaną oprawę ${manualPin.rawId}?'),
+        title: const Text('Skreślić lampę z planu?'),
+        content: Text(
+          'Oprawa ${pin.rawId} zostanie przekreślona na czerwono na planie, '
+          'a jej współrzędne PDF i data usunięcia trafią do arkusza.',
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Anuluj')),
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Usuń znacznik'),
+            child: const Text('Skreśl oprawę'),
           ),
         ],
       ),
     );
+    if (confirm != true) return;
 
-    if (confirm == true) {
-      await LocalDb.instance.deleteManualPin(manualPin.rawId, manualPin.pdfName, manualPin.pageIndex);
-      if (_lastHighlightedId?.toLowerCase() == manualPin.rawId.toLowerCase()) {
-        _lastHighlightedId = null;
+    final prefs = await SharedPreferences.getInstance();
+    final author = prefs.getString('author_name') ?? '';
+    final now = DateTime.now();
+    final stamp = DateFormat('yyyy-MM-dd HH:mm').format(now);
+    final existing = _statuses[pin.rawId.toLowerCase()];
+
+    final status = LampStatus(
+      baseId: IdUtils.formatMacId(pin.rawId),
+      actualId: existing?.actualId ?? '',
+      hasBattery: existing?.hasBattery ?? false,
+      batteryCapacity: existing?.batteryCapacity ?? '',
+      batteryTech: existing?.batteryTech ?? '',
+      hasModule: existing?.hasModule ?? false,
+      moduleSpec: existing?.moduleSpec ?? '',
+      isDeleted: true,
+      deletedAt: stamp,
+      comment: existing?.comment ?? 'Usunięto z planu',
+      author: author,
+      photoLocalPath: existing?.photoLocalPath ?? '',
+      photoDriveUrl: existing?.photoDriveUrl ?? '',
+      isOutOfBase: pin.isManualPin || (existing?.isOutOfBase ?? false),
+      pdfName: pin.pdfName,
+      pageIndex: pin.pageIndex,
+      pinX: (pin.x0 + pin.x1) / 2,
+      pinY: (pin.y0 + pin.y1) / 2,
+      updatedAt: stamp,
+    );
+
+    await LocalDb.instance.upsertStatus(status);
+    await LocalDb.instance.enqueueAction(
+      SyncQueueItem(
+        baseId: status.baseId,
+        actualId: status.actualId,
+        hasBattery: status.hasBattery,
+        batteryCapacity: status.batteryCapacity,
+        batteryTech: status.batteryTech,
+        hasModule: status.hasModule,
+        moduleSpec: status.moduleSpec,
+        isDeleted: true,
+        deletedAt: stamp,
+        comment: status.comment,
+        author: author,
+        photoLocalPath: '',
+        photoFileName: '',
+        photoTakenAt: stamp,
+        isOutOfBase: status.isOutOfBase,
+        pdfName: pin.pdfName,
+        pageIndex: pin.pageIndex,
+        pinX: (pin.x0 + pin.x1) / 2,
+        pinY: (pin.y0 + pin.y1) / 2,
+        createdAt: now.toIso8601String(),
+        synced: 0,
+      ),
+    );
+
+    setState(() {
+      _deleteMode = false;
+      _lastHighlightedId = pin.rawId;
+    });
+    await _reloadAll();
+    GoogleSyncService.instance.flushOfflineQueue().then((_) => _reloadAll()).catchError((_) {});
+  }
+
+  Future<void> _handleLongPressOnMap(LongPressStartDetails details) async {
+    final pdfPt = _globalToPdfCoords(details.globalPosition);
+    if (pdfPt == null) return;
+
+    final hitPin = _hitTestPin(pdfPt.dx, pdfPt.dy);
+    if (hitPin == null) return;
+
+    if (hitPin.isManualPin) {
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Usunąć ręczny znacznik z mapy?'),
+          content: Text('Czy usunąć z rysunku ręcznie dodaną oprawę ${hitPin.rawId}?'),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Anuluj')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Usuń znacznik'),
+            ),
+          ],
+        ),
+      );
+      if (confirm == true) {
+        await LocalDb.instance.deleteManualPin(hitPin.rawId, hitPin.pdfName, hitPin.pageIndex);
+        if (_lastHighlightedId?.toLowerCase() == hitPin.rawId.toLowerCase()) {
+          _lastHighlightedId = null;
+        }
+        await _reloadAll();
       }
-      await _reloadAll();
+    } else {
+      await _markPinDeletedWithTrace(hitPin);
     }
   }
 
@@ -320,17 +429,25 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     final tapX = pdfPt.dx;
     final tapY = pdfPt.dy;
 
+    if (_deleteMode) {
+      final targetPin = _hitTestPin(tapX, tapY);
+      if (targetPin != null) {
+        await _markPinDeletedWithTrace(targetPin);
+      }
+      return;
+    }
+
     if (_pendingNewLampIdToPlace != null) {
       final newId = IdUtils.formatMacId(_pendingNewLampIdToPlace!);
 
       double halfW = 10.0;
-      double halfH = 3.0;
+      double halfH = 3.5;
       final autoPins = _pagePins.where((p) => !p.isManualPin).toList();
       if (autoPins.isNotEmpty) {
         final avgW = autoPins.map((p) => (p.x1 - p.x0).abs()).reduce((a, b) => a + b) / autoPins.length;
         final avgH = autoPins.map((p) => (p.y1 - p.y0).abs()).reduce((a, b) => a + b) / autoPins.length;
-        halfW = (avgW / 2).clamp(6.0, 22.0);
-        halfH = (avgH / 2).clamp(2.0, 8.0);
+        halfW = (avgW / 2).clamp(6.0, 24.0);
+        halfH = (avgH / 2).clamp(2.5, 9.0);
       }
 
       final newPin = LampPin(
@@ -354,6 +471,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       setState(() {
         _pendingNewLampIdToPlace = null;
         _pagePins = updatedPins;
+        _lastHighlightedId = newId;
       });
 
       await _openLampActionSheet(newPin, prefilledScannedId: newId);
@@ -362,47 +480,95 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
     if (_pendingRelocateBaseId != null) {
       final targetId = IdUtils.formatMacId(_pendingRelocateBaseId!);
-      final tappedPin = _hitTestPin(tapX, tapY);
+      final oldPin = await LocalDb.instance.findPinByAnyId(targetId);
+      final now = DateTime.now();
+      final stamp = DateFormat('yyyy-MM-dd HH:mm').format(now);
+      final prefs = await SharedPreferences.getInstance();
+      final author = prefs.getString('author_name') ?? '';
 
-      if (tappedPin != null) {
-        setState(() {
-          _pendingRelocateBaseId = null;
-          _lastHighlightedId = tappedPin.rawId;
-        });
-        await _openLampActionSheet(tappedPin, prefilledScannedId: targetId);
-        return;
-      } else {
-        await LocalDb.instance.movePinCoordinates(targetId, _selectedPdf, _selectedPage, tapX, tapY);
-        final updatedPins = await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage);
-        final movedPin = updatedPins.firstWhere(
-          (p) => p.rawId.toLowerCase() == targetId.toLowerCase(),
-          orElse: () => LampPin(
-            pdfName: _selectedPdf,
-            pageIndex: _selectedPage,
-            rawId: targetId,
-            currentId: '',
-            x0: tapX - 10,
-            y0: tapY - 3,
-            x1: tapX + 10,
-            y1: tapY + 3,
-            pageWidth: _pdfPageWidth,
-            pageHeight: _pdfPageHeight,
-            isManualPin: true,
+      if (oldPin != null) {
+        final oldStatus = LampStatus(
+          baseId: IdUtils.formatMacId(oldPin.rawId),
+          actualId: _statuses[oldPin.rawId.toLowerCase()]?.actualId ?? '',
+          hasBattery: false,
+          batteryCapacity: '',
+          batteryTech: '',
+          hasModule: false,
+          moduleSpec: '',
+          isDeleted: true,
+          deletedAt: stamp,
+          comment: 'Przeniesiono do (${tapX.toStringAsFixed(1)}, ${tapY.toStringAsFixed(1)})',
+          author: author,
+          photoLocalPath: '',
+          photoDriveUrl: '',
+          isOutOfBase: oldPin.isManualPin,
+          pdfName: oldPin.pdfName,
+          pageIndex: oldPin.pageIndex,
+          pinX: (oldPin.x0 + oldPin.x1) / 2,
+          pinY: (oldPin.y0 + oldPin.y1) / 2,
+          updatedAt: stamp,
+        );
+        await LocalDb.instance.upsertStatus(oldStatus);
+        await LocalDb.instance.enqueueAction(
+          SyncQueueItem(
+            baseId: oldStatus.baseId,
+            actualId: oldStatus.actualId,
+            hasBattery: false,
+            batteryCapacity: '',
+            batteryTech: '',
+            hasModule: false,
+            moduleSpec: '',
+            isDeleted: true,
+            deletedAt: stamp,
+            comment: 'Przeniesiono do (${tapX.toStringAsFixed(1)}, ${tapY.toStringAsFixed(1)})',
+            author: author,
+            photoLocalPath: '',
+            photoFileName: '',
+            photoTakenAt: stamp,
+            isOutOfBase: oldPin.isManualPin,
+            pdfName: oldPin.pdfName,
+            pageIndex: oldPin.pageIndex,
+            pinX: (oldPin.x0 + oldPin.x1) / 2,
+            pinY: (oldPin.y0 + oldPin.y1) / 2,
+            createdAt: now.toIso8601String(),
+            synced: 0,
           ),
         );
-
-        if (!mounted) return;
-        setState(() {
-          _pendingRelocateBaseId = null;
-          _pagePins = updatedPins;
-          _lastHighlightedId = movedPin.rawId;
-        });
-        await _openLampActionSheet(movedPin, prefilledScannedId: targetId);
-        return;
       }
+
+      final newId = oldPin != null ? IdUtils.formatMacId(oldPin.rawId) : targetId;
+      final newPin = LampPin(
+        pdfName: _selectedPdf,
+        pageIndex: _selectedPage,
+        rawId: newId,
+        currentId: targetId != newId ? targetId : '',
+        x0: tapX - 10,
+        y0: tapY - 3.5,
+        x1: tapX + 10,
+        y1: tapY + 3.5,
+        pageWidth: _pdfPageWidth,
+        pageHeight: _pdfPageHeight,
+        isManualPin: true,
+      );
+
+      await LocalDb.instance.insertOrUpdateManualPin(newPin);
+      final updatedPins = await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage);
+
+      if (!mounted) return;
+      setState(() {
+        _pendingRelocateBaseId = null;
+        _pagePins = updatedPins;
+        _lastHighlightedId = newPin.rawId;
+      });
+
+      await _openLampActionSheet(
+        newPin,
+        prefilledScannedId: targetId,
+        initialComment: 'Nowe miejsce po przeniesieniu (poprzednie skreślone)',
+      );
+      return;
     }
 
-    // Kliknięcie w dowolną oprawę na mapie (aktywne zarówno w trybie inwentaryzacji, jak i po wskazaniu punktu)
     final closestPin = _hitTestPin(tapX, tapY);
     if (closestPin != null) {
       setState(() {
@@ -413,7 +579,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     }
   }
 
-  Future<void> _openLampActionSheet(LampPin pin, {String? prefilledScannedId}) async {
+  Future<void> _openLampActionSheet(
+    LampPin pin, {
+    String? prefilledScannedId,
+    String? initialComment,
+  }) async {
     final existing = _statuses[pin.rawId.toLowerCase()] ??
         (pin.currentId.isNotEmpty ? _statuses[pin.currentId.toLowerCase()] : null);
 
@@ -424,12 +594,14 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         pin: pin,
         existingStatus: existing,
         prefilledScannedId: prefilledScannedId,
+        initialComment: initialComment,
       ),
     );
 
     if (saved == true) {
       setState(() => _lastHighlightedId = pin.rawId);
       await _reloadAll();
+      GoogleSyncService.instance.flushOfflineQueue().then((_) => _reloadAll()).catchError((_) {});
     }
   }
 
@@ -451,6 +623,58 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     }
   }
 
+  Widget _buildMapBackground(double offsetX, double offsetY, double renderedW, double renderedH) {
+    bool hasQuarters = false;
+    for (int r = 0; r < 2; r++) {
+      for (int c = 0; c < 2; c++) {
+        if (_quarterGrid[r][c] != null) hasQuarters = true;
+      }
+    }
+
+    if (hasQuarters) {
+      final double qW = renderedW / 2.0;
+      final double qH = renderedH / 2.0;
+      final List<Widget> widgets = [];
+
+      for (int r = 0; r < 2; r++) {
+        for (int c = 0; c < 2; c++) {
+          final bytes = _quarterGrid[r][c];
+          if (bytes == null) continue;
+          widgets.add(
+            Positioned(
+              left: offsetX + c * qW,
+              top: offsetY + r * qH,
+              width: qW + 0.5,
+              height: qH + 0.5,
+              child: Image.memory(
+                bytes,
+                fit: BoxFit.fill,
+                filterQuality: FilterQuality.medium,
+              ),
+            ),
+          );
+        }
+      }
+      return Stack(children: widgets);
+    }
+
+    if (_fallbackPngBytes != null) {
+      return Positioned(
+        left: offsetX,
+        top: offsetY,
+        width: renderedW,
+        height: renderedH,
+        child: Image.memory(
+          _fallbackPngBytes!,
+          fit: BoxFit.fill,
+          filterQuality: FilterQuality.medium,
+        ),
+      );
+    }
+
+    return const SizedBox.shrink();
+  }
+
   @override
   Widget build(BuildContext context) {
     final highlightedStatus = _lastHighlightedId != null
@@ -459,19 +683,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(_inventoryMode ? 'Inwentaryzacja (${_pagePins.length})' : 'Audyt (${_pagePins.length})'),
-        leading: _inventoryMode
-            ? IconButton(
-                tooltip: 'Powrót do menu głównego',
-                icon: const Icon(Icons.arrow_back),
-                onPressed: () {
-                  setState(() {
-                    _inventoryMode = false;
-                    _pendingVerifyPin = null;
-                  });
-                },
-              )
-            : null,
+        title: Text('Audyt (${_pagePins.length})'),
         actions: [
           if (_lastHighlightedId != null)
             IconButton(
@@ -482,6 +694,21 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                 if (pin != null) _zoomToPin(pin);
               },
             ),
+          IconButton(
+            tooltip: _deleteMode ? 'Wyłącz tryb skreślania' : 'Skreśl lampę z planu',
+            icon: Icon(
+              Icons.cancel_presentation,
+              color: _deleteMode ? Colors.red : null,
+            ),
+            onPressed: () {
+              setState(() {
+                _deleteMode = !_deleteMode;
+                _pendingVerifyPin = null;
+                _pendingNewLampIdToPlace = null;
+                _pendingRelocateBaseId = null;
+              });
+            },
+          ),
           Stack(
             alignment: Alignment.center,
             children: [
@@ -537,8 +764,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
               ),
             ),
 
-          // Pasek wyszukiwania ręcznego z ikonką skanera w trybie inwentaryzacji
-          if (_inventoryMode)
+          if (_pdfNames.isNotEmpty)
             Container(
               color: Colors.indigo.shade50,
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -548,7 +774,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                     child: TextField(
                       controller: _searchCtrl,
                       decoration: const InputDecoration(
-                        hintText: 'Wyszukaj kod oprawy (np. 60A5 lub pełny)...',
+                        hintText: 'Wyszukaj kod oprawy (wpisz ręcznie)...',
                         isDense: true,
                         filled: true,
                         fillColor: Colors.white,
@@ -574,7 +800,29 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
               ),
             ),
 
-          // Czysty, niezasłaniający mapy pasek potwierdzenia zeskanowanej oprawy
+          if (_deleteMode)
+            Container(
+              width: double.infinity,
+              color: Colors.red.shade800,
+              padding: const EdgeInsets.all(8),
+              child: Row(
+                children: [
+                  const Icon(Icons.block, color: Colors.white),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Dotknij na planie lampę, którą chcesz skreślić na czerwono',
+                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    onPressed: () => setState(() => _deleteMode = false),
+                  ),
+                ],
+              ),
+            ),
+
           if (_pendingVerifyPin != null)
             Container(
               width: double.infinity,
@@ -584,9 +832,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Zaznaczono: ${_pendingVerifyPin!.rawId}'
+                    'Oprawa: ${_pendingVerifyPin!.rawId}'
                     '${highlightedStatus != null && highlightedStatus.hasBattery ? " • Bateria: ${highlightedStatus.batteryCapacity}" : ""}'
-                    '${highlightedStatus != null && highlightedStatus.hasModule ? " • Moduł: OK" : ""}',
+                    '${highlightedStatus != null && highlightedStatus.hasModule ? " • Moduł: ${highlightedStatus.moduleSpec.isNotEmpty ? highlightedStatus.moduleSpec : "OK"}" : ""}',
                     style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
                   ),
                   const SizedBox(height: 6),
@@ -616,7 +864,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                         ),
                         icon: const Icon(Icons.wrong_location, size: 16),
-                        label: const Text('Złe miejsce', style: TextStyle(fontSize: 12)),
+                        label: const Text('Złe miejsce / skreśl stare', style: TextStyle(fontSize: 12)),
                         onPressed: () {
                           final pin = _pendingVerifyPin!;
                           setState(() {
@@ -669,7 +917,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Dotknij na mapie właściwe miejsce oprawy $_pendingRelocateBaseId',
+                      'Dotknij nowe miejsce dla oprawy $_pendingRelocateBaseId (stare zostanie skreślone)',
                       style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
                     ),
                   ),
@@ -728,18 +976,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
                           return Stack(
                             children: [
-                              if (_pagePngBytes != null)
-                                Positioned(
-                                  left: offsetX,
-                                  top: offsetY,
-                                  width: renderedW,
-                                  height: renderedH,
-                                  child: Image.memory(
-                                    _pagePngBytes!,
-                                    fit: BoxFit.fill,
-                                    filterQuality: FilterQuality.high,
-                                  ),
-                                ),
+                              _buildMapBackground(offsetX, offsetY, renderedW, renderedH),
                               Positioned(
                                 left: offsetX,
                                 top: offsetY,
@@ -762,51 +999,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                     ),
                   ),
           ),
-
-          // Dolny pasek z głównymi akcjami na widocznej mapie
-          if (_pdfNames.isNotEmpty)
-            SafeArea(
-              top: false,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.12), blurRadius: 6, offset: const Offset(0, -2))],
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                        ),
-                        onPressed: () => _startScanFlow(openSheetDirect: false),
-                        icon: const Icon(Icons.qr_code_scanner),
-                        label: const Text('SKANUJ LAMPĘ'),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          backgroundColor: _inventoryMode ? Colors.indigo.shade700 : Colors.white,
-                          foregroundColor: _inventoryMode ? Colors.white : Colors.indigo.shade800,
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                        ),
-                        onPressed: () {
-                          setState(() {
-                            _inventoryMode = !_inventoryMode;
-                            _pendingVerifyPin = null;
-                          });
-                        },
-                        icon: Icon(_inventoryMode ? Icons.map : Icons.fact_check_outlined),
-                        label: Text(_inventoryMode ? 'WIDOK MAPY' : 'INWENTARYZUJ'),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
         ],
       ),
     );
@@ -837,63 +1029,113 @@ class _PinsOverlayPainter extends CustomPainter {
           (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null);
 
       final rect = Rect.fromLTRB(
-        pin.x0 * scale - 0.8,
-        pin.y0 * scale - 0.8,
-        pin.x1 * scale + 0.8,
-        pin.y1 * scale + 0.8,
+        pin.x0 * scale - 1.0,
+        pin.y0 * scale - 1.0,
+        pin.x1 * scale + 1.0,
+        pin.y1 * scale + 1.0,
       );
 
       final isLast = lastHighlightedId != null &&
           (pin.rawId.toLowerCase() == lastHighlightedId!.toLowerCase() ||
               pin.currentId.toLowerCase() == lastHighlightedId!.toLowerCase());
 
+      // 1. Czerwone skreślenie (oprawa usunięta lub stare miejsce po przeniesieniu)
       if (st != null && st.isDeleted) {
-        final delBorder = Paint()
-          ..color = Colors.redAccent
+        final delStroke = Paint()
+          ..color = Colors.red
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.2 / safeZoom;
-        canvas.drawRect(rect, delBorder);
-        canvas.drawLine(rect.topLeft, rect.bottomRight, delBorder);
-        canvas.drawLine(rect.bottomLeft, rect.topRight, delBorder);
+          ..strokeWidth = 1.6 / safeZoom;
+        canvas.drawRect(rect, delStroke);
+        canvas.drawLine(rect.topLeft, rect.bottomRight, delStroke);
+        canvas.drawLine(rect.bottomLeft, rect.topRight, delStroke);
         continue;
       }
 
-      Color borderColor = Colors.blue.withOpacity(0.55);
-      double strokeW = 0.9 / safeZoom;
+      // 2. Zielona ramka wyłącznie wtedy, gdy jest tylko komentarz (bez baterii i bez modułu)
+      final bool onlyComment = st != null &&
+          !st.hasBattery &&
+          !st.hasModule &&
+          st.comment.trim().isNotEmpty;
 
-      if (st != null && (st.hasBattery || st.hasModule || st.comment.isNotEmpty)) {
-        if (st.hasBattery && st.hasModule) {
-          borderColor = const Color(0xFFD500F9);
-          strokeW = 1.5 / safeZoom;
-        } else if (st.hasBattery) {
-          borderColor = const Color(0xFF9C27B0);
-          strokeW = 1.3 / safeZoom;
-        } else if (st.hasModule) {
-          borderColor = const Color(0xFFD32F2F);
-          strokeW = 1.3 / safeZoom;
-        } else {
-          borderColor = const Color(0xFF2E7D32);
-          strokeW = 1.3 / safeZoom;
+      if (onlyComment) {
+        final greenBorder = Paint()
+          ..color = const Color(0xFF2E7D32)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.4 / safeZoom;
+        canvas.drawRect(rect, greenBorder);
+        if (isLast) {
+          canvas.drawRect(
+            rect.inflate(1.5 / safeZoom),
+            Paint()
+              ..color = Colors.cyanAccent
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 1.8 / safeZoom,
+          );
         }
-      } else if (pin.isManualPin) {
-        borderColor = Colors.amber.shade800;
-        strokeW = 1.3 / safeZoom;
+        continue;
       }
 
-      // Wyraźne, ale niezasłaniające obramowanie wybranej/zeskanowanej oprawy
+      // 3. Brak baterii/modułu i nie jest to pin ręczny -> cienka ramka
+      final bool hasBatOrMod = st != null && (st.hasBattery || st.hasModule);
+      if (!hasBatOrMod && !pin.isManualPin) {
+        final neutralPaint = Paint()
+          ..color = isLast ? Colors.cyanAccent : Colors.blue.withOpacity(0.55)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = (isLast ? 2.0 : 0.9) / safeZoom;
+        canvas.drawRect(rect, neutralPaint);
+        continue;
+      }
+
+      // 4. Wypełnione ramki w kolorach umownych (bateria / moduł / oba naraz)
+      Color fillColor;
+      Color numberColor = Colors.white;
+      if (st != null && st.hasBattery && st.hasModule) {
+        fillColor = const Color(0xFF9C27B0);
+        numberColor = const Color(0xFFFF1744);
+      } else if (st != null && st.hasBattery) {
+        fillColor = const Color(0xFF9C27B0);
+      } else if (st != null && st.hasModule) {
+        fillColor = const Color(0xFFD32F2F);
+      } else {
+        fillColor = const Color(0xFF1565C0);
+      }
+
+      canvas.drawRect(rect, Paint()..color = fillColor);
+
       if (isLast) {
-        borderColor = Colors.cyanAccent;
-        strokeW = 2.2 / safeZoom;
-        canvas.drawRect(rect.inflate(2.0 / safeZoom), Paint()
-          ..color = Colors.blue.withOpacity(0.28)
-          ..style = PaintingStyle.fill);
+        canvas.drawRect(
+          rect.inflate(1.4 / safeZoom),
+          Paint()
+            ..color = Colors.cyanAccent
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.8 / safeZoom,
+        );
       }
 
-      final boxPaint = Paint()
-        ..color = borderColor
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = strokeW;
-      canvas.drawRect(rect, boxPaint);
+      final displayId = (st != null && st.actualId.isNotEmpty && st.actualId.toLowerCase() != 'brak')
+          ? st.actualId
+          : pin.rawId;
+
+      final double textPx = (rect.height * 0.62).clamp(2.5, 9.0);
+      final tp = TextPainter(
+        text: TextSpan(
+          text: displayId,
+          style: TextStyle(
+            color: numberColor,
+            fontSize: textPx,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout(maxWidth: (rect.width * 1.4).clamp(12.0, 120.0));
+
+      tp.paint(
+        canvas,
+        Offset(
+          rect.left + (rect.width - tp.width) / 2,
+          rect.top + (rect.height - tp.height) / 2,
+        ),
+      );
     }
   }
 
