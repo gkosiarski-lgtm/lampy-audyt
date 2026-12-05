@@ -242,22 +242,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  double _computeSafeDpi(Uint8List pdfBytes) {
+  double _computeHighResDpi(Uint8List pdfBytes) {
     try {
       final doc = PdfDocument(inputBytes: pdfBytes);
       if (doc.pages.count == 0) {
         doc.dispose();
-        return 100.0;
+        return 140.0;
       }
       final page = doc.pages[0];
       final double maxPts = math.max(page.size.width, page.size.height);
       doc.dispose();
 
-      // Bezpieczny limit ~2800 px dłuższego boku (max 120 DPI) — bez cięcia 9 PNG w pamięci
-      final double calculatedDpi = (4500.0 / maxPts) * 72.0;
-      return calculatedDpi.clamp(72.0, 160.0);
+      // ~5400 px dłuższego boku dla ostrzejszych czerwonych numerów CAD przy zbliżeniu
+      final double calculatedDpi = (5400.0 / maxPts) * 72.0;
+      return calculatedDpi.clamp(100.0, 180.0);
     } catch (_) {
-      return 96.0;
+      return 130.0;
     }
   }
 
@@ -297,7 +297,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         totalPins += count;
 
         if (!mounted) return;
-        setState(() => _statusLog = 'Krok 3/3 (${i + 1}/${res.files.length}): Renderowanie mapy ${f.name}...');
+        setState(() => _statusLog = 'Krok 3/3 (${i + 1}/${res.files.length}): Renderowanie mapy HD ${f.name}...');
         await Future.delayed(const Duration(milliseconds: 50));
 
         final pngPath = p.join(pdfDir.path, '${f.name}_p0.png');
@@ -305,11 +305,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
         if (oldPng.existsSync()) {
           await oldPng.delete();
         }
+        for (int r = 0; r < 3; r++) {
+          for (int c = 0; c < 3; c++) {
+            final staleTile = File(p.join(pdfDir.path, '${f.name}_p0_t_${r}_$c.png'));
+            if (staleTile.existsSync()) await staleTile.delete();
+          }
+        }
 
         final pdfBytes = await File(destPath).readAsBytes();
-        final safeDpi = _computeSafeDpi(pdfBytes);
+        final hdDpi = _computeHighResDpi(pdfBytes);
 
-        await for (final raster in Printing.raster(pdfBytes, pages: [0], dpi: safeDpi)) {
+        await for (final raster in Printing.raster(pdfBytes, pages: [0], dpi: hdDpi)) {
           final pngBytes = await raster.toPng();
           await File(pngPath).writeAsBytes(pngBytes);
           break;
@@ -335,7 +341,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       setState(() {
         _loadedPdfs = names;
-        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano obrazy map.$excelDrawingMsg';
+        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano obrazy map HD.$excelDrawingMsg';
       });
     } catch (e) {
       if (mounted) setState(() => _statusLog = 'Błąd przetwarzania PDF: $e');
