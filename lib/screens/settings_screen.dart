@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:printing/printing.dart';
@@ -242,7 +243,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  double _computeHighResDpi(Uint8List pdfBytes) {
+  double _computeSharpDpi(Uint8List pdfBytes) {
     try {
       final doc = PdfDocument(inputBytes: pdfBytes);
       if (doc.pages.count == 0) {
@@ -253,11 +254,45 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final double maxPts = math.max(page.size.width, page.size.height);
       doc.dispose();
 
-      // ~5400 px dłuższego boku dla ostrzejszych czerwonych numerów CAD przy zbliżeniu
-      final double calculatedDpi = (5400.0 / maxPts) * 72.0;
-      return calculatedDpi.clamp(100.0, 180.0);
+      // ~4600 px dłuższego boku cięte na 4 kafelki 2x2
+      final double calculatedDpi = (4600.0 / maxPts) * 72.0;
+      return calculatedDpi.clamp(110.0, 175.0);
     } catch (_) {
       return 130.0;
+    }
+  }
+
+  Future<void> _saveQuarterTiles(
+    Uint8List rgbaBytes,
+    int fullW,
+    int fullH,
+    String pdfDirPath,
+    String pdfName,
+  ) async {
+    final fullImage = img.Image.fromBytes(
+      width: fullW,
+      height: fullH,
+      bytes: rgbaBytes.buffer,
+      numChannels: 4,
+      order: img.ChannelOrder.rgba,
+    );
+
+    const int grid = 2;
+    for (int row = 0; row < grid; row++) {
+      for (int col = 0; col < grid; col++) {
+        final int x = (col * fullW) ~/ grid;
+        final int y = (row * fullH) ~/ grid;
+        final int w = ((col + 1) * fullW) ~/ grid - x;
+        final int h = ((row + 1) * fullH) ~/ grid - y;
+
+        img.Image? tile = img.copyCrop(fullImage, x: x, y: y, width: w, height: h);
+        final pngBytes = img.encodePng(tile, level: 1);
+        tile = null;
+
+        final tilePath = p.join(pdfDirPath, '${pdfName}_p0_q_${row}_$col.png');
+        await File(tilePath).writeAsBytes(pngBytes, flush: false);
+        await Future.delayed(const Duration(milliseconds: 15));
+      }
     }
   }
 
@@ -291,33 +326,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
         if (!mounted) return;
         setState(() => _statusLog = 'Krok 2/3 (${i + 1}/${res.files.length}): Indeksowanie numerów w ${f.name}...');
-        await Future.delayed(const Duration(milliseconds: 50));
+        await Future.delayed(const Duration(milliseconds: 40));
 
         final int count = await PdfIndexerService.indexPdfFile(destPath, f.name);
         totalPins += count;
 
         if (!mounted) return;
-        setState(() => _statusLog = 'Krok 3/3 (${i + 1}/${res.files.length}): Renderowanie mapy HD ${f.name}...');
-        await Future.delayed(const Duration(milliseconds: 50));
+        setState(() => _statusLog = 'Krok 3/3 (${i + 1}/${res.files.length}): Renderowanie i podział planu ${f.name} na 4 kafelki...');
+        await Future.delayed(const Duration(milliseconds: 40));
 
-        final pngPath = p.join(pdfDir.path, '${f.name}_p0.png');
-        final oldPng = File(pngPath);
-        if (oldPng.existsSync()) {
-          await oldPng.delete();
-        }
+        final oldSingle = File(p.join(pdfDir.path, '${f.name}_p0.png'));
+        if (oldSingle.existsSync()) await oldSingle.delete();
         for (int r = 0; r < 3; r++) {
           for (int c = 0; c < 3; c++) {
-            final staleTile = File(p.join(pdfDir.path, '${f.name}_p0_t_${r}_$c.png'));
-            if (staleTile.existsSync()) await staleTile.delete();
+            final stale3x3 = File(p.join(pdfDir.path, '${f.name}_p0_t_${r}_$c.png'));
+            if (stale3x3.existsSync()) await stale3x3.delete();
+          }
+        }
+        for (int r = 0; r < 2; r++) {
+          for (int c = 0; c < 2; c++) {
+            final stale2x2 = File(p.join(pdfDir.path, '${f.name}_p0_q_${r}_$c.png'));
+            if (stale2x2.existsSync()) await stale2x2.delete();
           }
         }
 
         final pdfBytes = await File(destPath).readAsBytes();
-        final hdDpi = _computeHighResDpi(pdfBytes);
+        final sharpDpi = _computeSharpDpi(pdfBytes);
 
-        await for (final raster in Printing.raster(pdfBytes, pages: [0], dpi: hdDpi)) {
-          final pngBytes = await raster.toPng();
-          await File(pngPath).writeAsBytes(pngBytes);
+        await for (final raster in Printing.raster(pdfBytes, pages: [0], dpi: sharpDpi)) {
+          final rgba = raster.pixels;
+          final w = raster.width;
+          final h = raster.height;
+          await _saveQuarterTiles(rgba, w, h, pdfDir.path, f.name);
           break;
         }
 
@@ -341,7 +381,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       setState(() {
         _loadedPdfs = names;
-        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano obrazy map HD.$excelDrawingMsg';
+        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano 4 kafelki HD dla każdego planu.$excelDrawingMsg';
       });
     } catch (e) {
       if (mounted) setState(() => _statusLog = 'Błąd przetwarzania PDF: $e');
