@@ -1044,6 +1044,10 @@ class _PinsOverlayPainter extends CustomPainter {
           (pin.rawId.toLowerCase() == lastHighlightedId!.toLowerCase() ||
               pin.currentId.toLowerCase() == lastHighlightedId!.toLowerCase());
 
+      final displayId = (st != null && st.actualId.isNotEmpty && st.actualId.toLowerCase() != 'brak')
+          ? st.actualId
+          : pin.rawId;
+
       if (st != null && st.isDeleted) {
         final delStroke = Paint()
           ..color = Colors.red
@@ -1060,52 +1064,45 @@ class _PinsOverlayPainter extends CustomPainter {
           !st.hasModule &&
           st.comment.trim().isNotEmpty;
 
-      if (onlyComment) {
-        final greenBorder = Paint()
-          ..color = const Color(0xFF2E7D32)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.4 / safeZoom;
-        canvas.drawRect(rect, greenBorder);
-        if (isLast) {
-          canvas.drawRect(
-            rect.inflate(1.5 / safeZoom),
-            Paint()
-              ..color = Colors.cyanAccent
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = 1.8 / safeZoom,
-          );
-        }
-        continue;
-      }
-
-      final bool hasBatOrMod = st != null && (st.hasBattery || st.hasModule);
-      if (!hasBatOrMod && !pin.isManualPin) {
-        final neutralPaint = Paint()
-          ..color = isLast ? Colors.cyanAccent : Colors.blue.withOpacity(0.55)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = (isLast ? 2.0 : 0.9) / safeZoom;
-        canvas.drawRect(rect, neutralPaint);
-        continue;
-      }
-
       Color fillColor;
-      Color numberColor = Colors.white;
+      Color borderColor;
+      Color textColor;
+
       if (st != null && st.hasBattery && st.hasModule) {
         fillColor = const Color(0xFF9C27B0);
-        numberColor = const Color(0xFFFF1744);
+        borderColor = const Color(0xFF9C27B0);
+        textColor = const Color(0xFFFF1744);
       } else if (st != null && st.hasBattery) {
         fillColor = const Color(0xFF9C27B0);
+        borderColor = const Color(0xFF9C27B0);
+        textColor = Colors.white;
       } else if (st != null && st.hasModule) {
         fillColor = const Color(0xFFD32F2F);
+        borderColor = const Color(0xFFD32F2F);
+        textColor = Colors.white;
+      } else if (onlyComment) {
+        fillColor = Colors.white;
+        borderColor = const Color(0xFF2E7D32);
+        textColor = const Color(0xFF2E7D32);
       } else {
-        fillColor = const Color(0xFF1565C0);
+        // Pozostałe / nieruszone: białe tło, biała ramka, czerwony napis
+        fillColor = Colors.white;
+        borderColor = Colors.white;
+        textColor = const Color(0xFFD32F2F);
       }
 
       canvas.drawRect(rect, Paint()..color = fillColor);
+      canvas.drawRect(
+        rect,
+        Paint()
+          ..color = borderColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2 / safeZoom,
+      );
 
       if (isLast) {
         canvas.drawRect(
-          rect.inflate(1.4 / safeZoom),
+          rect.inflate(1.5 / safeZoom),
           Paint()
             ..color = Colors.cyanAccent
             ..style = PaintingStyle.stroke
@@ -1113,22 +1110,24 @@ class _PinsOverlayPainter extends CustomPainter {
         );
       }
 
-      final displayId = (st != null && st.actualId.isNotEmpty && st.actualId.toLowerCase() != 'brak')
-          ? st.actualId
-          : pin.rawId;
+      // Wektorowy napis dopasowany do ramki, czytelny po przybliżeniu
+      final double boxH = rect.height.abs();
+      final double boxW = rect.width.abs();
+      final double textPx = (boxH * 0.72).clamp(3.0, 14.0);
 
-      final double textPx = (rect.height * 0.62).clamp(2.5, 9.0);
       final tp = TextPainter(
         text: TextSpan(
           text: displayId,
           style: TextStyle(
-            color: numberColor,
+            color: textColor,
             fontSize: textPx,
-            fontWeight: FontWeight.bold,
+            fontWeight: FontWeight.w800,
+            height: 1.0,
           ),
         ),
         textDirection: ui.TextDirection.ltr,
-      )..layout(maxWidth: (rect.width * 1.4).clamp(12.0, 120.0));
+        maxLines: 1,
+      )..layout(maxWidth: (boxW * 1.8).clamp(16.0, 180.0));
 
       tp.paint(
         canvas,
