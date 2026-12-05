@@ -33,6 +33,10 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   int _pendingSyncCount = 0;
   bool _isSyncing = false;
 
+  // Tryb inwentaryzacji (aktywny klik w ramki na mapie + pasek wyszukiwania ręcznego)
+  bool _inventoryMode = false;
+  final TextEditingController _searchCtrl = TextEditingController();
+
   String? _lastHighlightedId;
   LampPin? _pendingVerifyPin;
   String? _pendingVerifyScannedId;
@@ -62,6 +66,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   void dispose() {
     _transformCtrl.removeListener(_onTransformChanged);
     _transformCtrl.dispose();
+    _searchCtrl.dispose();
     super.dispose();
   }
 
@@ -129,7 +134,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     final pinCx = offsetX + ((pin.x0 + pin.x1) / 2) * fitScale;
     final pinCy = offsetY + ((pin.y0 + pin.y1) / 2) * fitScale;
 
-    const double targetZoom = 6.0;
+    const double targetZoom = 5.5;
     final dx = (viewW / 2) - (pinCx * targetZoom);
     final dy = (viewH / 2) - (pinCy * targetZoom);
 
@@ -138,31 +143,47 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       ..scale(targetZoom);
   }
 
-  Future<void> _startScanFlow() async {
-    final scannedId = await Navigator.of(context).push<String>(
-      MaterialPageRoute(builder: (_) => const ScannerScreen()),
-    );
-    if (scannedId == null || scannedId.trim().isEmpty) return;
-    final formattedId = IdUtils.formatMacId(scannedId.trim());
+  Future<void> _locateIdOnMap(String rawQuery, {bool openSheetAfter = false}) async {
+    final clean = rawQuery.trim();
+    if (clean.isEmpty) return;
 
-    final foundPin = await LocalDb.instance.findPinByAnyId(formattedId);
+    final formattedId = IdUtils.formatMacId(clean);
+    LampPin? foundPin = await LocalDb.instance.findPinByAnyId(formattedId);
+
+    // Wyszukiwanie częściowe (np. końcówka numeru w trybie inwentaryzacji)
+    if (foundPin == null) {
+      final qLower = clean.toLowerCase().replaceAll('-', '');
+      for (final p in _pagePins) {
+        final rNorm = p.rawId.toLowerCase().replaceAll('-', '');
+        final cNorm = p.currentId.toLowerCase().replaceAll('-', '');
+        if (rNorm.contains(qLower) || cNorm.contains(qLower)) {
+          foundPin = p;
+          break;
+        }
+      }
+    }
+
     if (foundPin != null) {
       if (_selectedPdf != foundPin.pdfName || _selectedPage != foundPin.pageIndex) {
         setState(() {
-          _selectedPdf = foundPin.pdfName;
+          _selectedPdf = foundPin!.pdfName;
           _selectedPage = foundPin.pageIndex;
         });
         await _loadPdfPageVisuals(foundPin.pdfName, foundPin.pageIndex);
       }
 
       setState(() {
-        _lastHighlightedId = foundPin.rawId;
-        _pendingVerifyPin = foundPin;
+        _lastHighlightedId = foundPin!.rawId;
+        _pendingVerifyPin = openSheetAfter ? null : foundPin;
         _pendingVerifyScannedId = formattedId;
       });
 
-      WidgetsBinding.instance.addPostFrameCallback((_) => _zoomToPin(foundPin));
-    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _zoomToPin(foundPin!));
+
+      if (openSheetAfter) {
+        await _openLampActionSheet(foundPin, prefilledScannedId: formattedId);
+      }
+    } else if (!openSheetAfter) {
       if (!mounted) return;
       final choice = await showDialog<String>(
         context: context,
@@ -203,12 +224,25 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
           _pendingVerifyPin = null;
         });
       }
+    } else if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Nie znaleziono oprawy pasującej do: $clean')),
+      );
     }
+  }
+
+  Future<void> _startScanFlow({bool openSheetDirect = false}) async {
+    final scannedId = await Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => const ScannerScreen()),
+    );
+    if (scannedId == null || scannedId.trim().isEmpty) return;
+    _searchCtrl.text = scannedId.trim();
+    await _locateIdOnMap(scannedId.trim(), openSheetAfter: openSheetDirect);
   }
 
   LampPin? _hitTestPin(double tapX, double tapY, {bool manualOnly = false}) {
     LampPin? closestPin;
-    double minDist = 32.0;
+    double minDist = 28.0;
     for (final pin in _pagePins) {
       if (manualOnly && !pin.isManualPin) continue;
       final cx = (pin.x0 + pin.x1) / 2;
@@ -259,14 +293,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Usunąć ręczny znacznik z mapy?'),
-        content: Text(
-          'Czy usunąć z rysunku ręcznie dodaną oprawę ${manualPin.rawId}?',
-        ),
+        content: Text('Czy usunąć z rysunku ręcznie dodaną oprawę ${manualPin.rawId}?'),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Anuluj'),
-          ),
+          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Anuluj')),
           ElevatedButton(
             style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
             onPressed: () => Navigator.of(ctx).pop(true),
@@ -373,6 +402,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       }
     }
 
+    // Kliknięcie w dowolną oprawę na mapie (aktywne zarówno w trybie inwentaryzacji, jak i po wskazaniu punktu)
     final closestPin = _hitTestPin(tapX, tapY);
     if (closestPin != null) {
       setState(() {
@@ -423,13 +453,29 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final highlightedStatus = _lastHighlightedId != null
+        ? _statuses[_lastHighlightedId!.toLowerCase()]
+        : null;
+
     return Scaffold(
       appBar: AppBar(
-        title: Text('Audyt (${_pagePins.length} pkt)'),
+        title: Text(_inventoryMode ? 'Inwentaryzacja (${_pagePins.length})' : 'Audyt (${_pagePins.length})'),
+        leading: _inventoryMode
+            ? IconButton(
+                tooltip: 'Powrót do menu głównego',
+                icon: const Icon(Icons.arrow_back),
+                onPressed: () {
+                  setState(() {
+                    _inventoryMode = false;
+                    _pendingVerifyPin = null;
+                  });
+                },
+              )
+            : null,
         actions: [
           if (_lastHighlightedId != null)
             IconButton(
-              tooltip: 'Wróć do ostatniej oprawy: $_lastHighlightedId',
+              tooltip: 'Wycentruj na: $_lastHighlightedId',
               icon: const Icon(Icons.my_location, color: Colors.blue),
               onPressed: () {
                 final pin = _pagePins.where((p) => p.rawId == _lastHighlightedId).firstOrNull;
@@ -491,28 +537,71 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
               ),
             ),
 
+          // Pasek wyszukiwania ręcznego z ikonką skanera w trybie inwentaryzacji
+          if (_inventoryMode)
+            Container(
+              color: Colors.indigo.shade50,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _searchCtrl,
+                      decoration: const InputDecoration(
+                        hintText: 'Wyszukaj kod oprawy (np. 60A5 lub pełny)...',
+                        isDense: true,
+                        filled: true,
+                        fillColor: Colors.white,
+                        border: OutlineInputBorder(),
+                        contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      ),
+                      onSubmitted: (val) => _locateIdOnMap(val, openSheetAfter: false),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  IconButton.filled(
+                    tooltip: 'Szukaj na planie',
+                    onPressed: () => _locateIdOnMap(_searchCtrl.text, openSheetAfter: false),
+                    icon: const Icon(Icons.search),
+                  ),
+                  const SizedBox(width: 4),
+                  IconButton.filledTonal(
+                    tooltip: 'Skanuj kod z oprawy',
+                    onPressed: () => _startScanFlow(openSheetDirect: false),
+                    icon: const Icon(Icons.qr_code_scanner),
+                  ),
+                ],
+              ),
+            ),
+
+          // Czysty, niezasłaniający mapy pasek potwierdzenia zeskanowanej oprawy
           if (_pendingVerifyPin != null)
             Container(
               width: double.infinity,
               color: Colors.blue.shade900,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Zlokalizowano na planie: ${_pendingVerifyPin!.rawId}\n'
-                    'Sprawdź, czy fizycznie stoisz pod tą oprawą na rysunku:',
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                    'Zaznaczono: ${_pendingVerifyPin!.rawId}'
+                    '${highlightedStatus != null && highlightedStatus.hasBattery ? " • Bateria: ${highlightedStatus.batteryCapacity}" : ""}'
+                    '${highlightedStatus != null && highlightedStatus.hasModule ? " • Moduł: OK" : ""}',
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 6),
                   Wrap(
                     spacing: 8,
-                    runSpacing: 6,
+                    runSpacing: 4,
                     children: [
                       ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(backgroundColor: Colors.green, foregroundColor: Colors.white),
-                        icon: const Icon(Icons.check, size: 18),
-                        label: const Text('Potwierdź i edytuj'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.green,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        ),
+                        icon: const Icon(Icons.check, size: 16),
+                        label: const Text('Szczegóły / Edytuj', style: TextStyle(fontSize: 12)),
                         onPressed: () async {
                           final pin = _pendingVerifyPin!;
                           final scanned = _pendingVerifyScannedId;
@@ -521,9 +610,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                         },
                       ),
                       OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(foregroundColor: Colors.amberAccent, side: const BorderSide(color: Colors.amberAccent)),
-                        icon: const Icon(Icons.wrong_location, size: 18),
-                        label: const Text('Złe miejsce — wskaż na mapie'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.amberAccent,
+                          side: const BorderSide(color: Colors.amberAccent),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        ),
+                        icon: const Icon(Icons.wrong_location, size: 16),
+                        label: const Text('Złe miejsce', style: TextStyle(fontSize: 12)),
                         onPressed: () {
                           final pin = _pendingVerifyPin!;
                           setState(() {
@@ -534,7 +627,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                       ),
                       TextButton(
                         onPressed: () => setState(() => _pendingVerifyPin = null),
-                        child: const Text('Anuluj', style: TextStyle(color: Colors.white70)),
+                        child: const Text('Ukryj', style: TextStyle(color: Colors.white70, fontSize: 12)),
                       ),
                     ],
                   ),
@@ -546,15 +639,15 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
             Container(
               width: double.infinity,
               color: Colors.amber.shade800,
-              padding: const EdgeInsets.all(10),
+              padding: const EdgeInsets.all(8),
               child: Row(
                 children: [
                   const Icon(Icons.touch_app, color: Colors.white),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Dotknij na rzucie miejsce, w którym wisi nowa oprawa $_pendingNewLampIdToPlace',
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                      'Dotknij na rzucie miejsce nowej oprawy $_pendingNewLampIdToPlace',
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
                     ),
                   ),
                   IconButton(
@@ -569,15 +662,15 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
             Container(
               width: double.infinity,
               color: Colors.deepOrange.shade800,
-              padding: const EdgeInsets.all(10),
+              padding: const EdgeInsets.all(8),
               child: Row(
                 children: [
                   const Icon(Icons.edit_location_alt, color: Colors.white),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Dotknij na mapie właściwe położenie oprawy $_pendingRelocateBaseId',
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                      'Dotknij na mapie właściwe miejsce oprawy $_pendingRelocateBaseId',
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
                     ),
                   ),
                   IconButton(
@@ -669,12 +762,52 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                     ),
                   ),
           ),
+
+          // Dolny pasek z głównymi akcjami na widocznej mapie
+          if (_pdfNames.isNotEmpty)
+            SafeArea(
+              top: false,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.12), blurRadius: 6, offset: const Offset(0, -2))],
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                        onPressed: () => _startScanFlow(openSheetDirect: false),
+                        icon: const Icon(Icons.qr_code_scanner),
+                        label: const Text('SKANUJ LAMPĘ'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          backgroundColor: _inventoryMode ? Colors.indigo.shade700 : Colors.white,
+                          foregroundColor: _inventoryMode ? Colors.white : Colors.indigo.shade800,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                        onPressed: () {
+                          setState(() {
+                            _inventoryMode = !_inventoryMode;
+                            _pendingVerifyPin = null;
+                          });
+                        },
+                        icon: Icon(_inventoryMode ? Icons.map : Icons.fact_check_outlined),
+                        label: Text(_inventoryMode ? 'WIDOK MAPY' : 'INWENTARYZUJ'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
         ],
-      ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _pdfNames.isEmpty ? null : _startScanFlow,
-        icon: const Icon(Icons.qr_code_scanner),
-        label: const Text('SKANUJ LAMPĘ'),
       ),
     );
   }
@@ -718,38 +851,42 @@ class _PinsOverlayPainter extends CustomPainter {
         final delBorder = Paint()
           ..color = Colors.redAccent
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.0 / safeZoom;
+          ..strokeWidth = 1.2 / safeZoom;
         canvas.drawRect(rect, delBorder);
         canvas.drawLine(rect.topLeft, rect.bottomRight, delBorder);
         canvas.drawLine(rect.bottomLeft, rect.topRight, delBorder);
         continue;
       }
 
-      Color borderColor = Colors.blue.withOpacity(0.5);
-      double strokeW = 0.8 / safeZoom;
+      Color borderColor = Colors.blue.withOpacity(0.55);
+      double strokeW = 0.9 / safeZoom;
 
       if (st != null && (st.hasBattery || st.hasModule || st.comment.isNotEmpty)) {
         if (st.hasBattery && st.hasModule) {
           borderColor = const Color(0xFFD500F9);
-          strokeW = 1.4 / safeZoom;
+          strokeW = 1.5 / safeZoom;
         } else if (st.hasBattery) {
           borderColor = const Color(0xFF9C27B0);
-          strokeW = 1.2 / safeZoom;
+          strokeW = 1.3 / safeZoom;
         } else if (st.hasModule) {
           borderColor = const Color(0xFFD32F2F);
-          strokeW = 1.2 / safeZoom;
+          strokeW = 1.3 / safeZoom;
         } else {
           borderColor = const Color(0xFF2E7D32);
-          strokeW = 1.2 / safeZoom;
+          strokeW = 1.3 / safeZoom;
         }
       } else if (pin.isManualPin) {
         borderColor = Colors.amber.shade800;
-        strokeW = 1.2 / safeZoom;
+        strokeW = 1.3 / safeZoom;
       }
 
+      // Wyraźne, ale niezasłaniające obramowanie wybranej/zeskanowanej oprawy
       if (isLast) {
         borderColor = Colors.cyanAccent;
-        strokeW = 1.8 / safeZoom;
+        strokeW = 2.2 / safeZoom;
+        canvas.drawRect(rect.inflate(2.0 / safeZoom), Paint()
+          ..color = Colors.blue.withOpacity(0.28)
+          ..style = PaintingStyle.fill);
       }
 
       final boxPaint = Paint()
@@ -757,30 +894,6 @@ class _PinsOverlayPainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = strokeW;
       canvas.drawRect(rect, boxPaint);
-
-      // Kompaktowy znacznik nad oprawą — skalowany odwrotnie do zoomu, aby na ekranie miał zawsze ~9 px
-      if (isLast) {
-        final displayId = (st != null && st.actualId.isNotEmpty && st.actualId.toLowerCase() != 'brak')
-            ? st.actualId
-            : pin.rawId;
-        final fontSizeInCanvas = (9.0 / (scale * safeZoom)).clamp(0.6, 5.0);
-
-        final tp = TextPainter(
-          text: TextSpan(
-            text: displayId,
-            style: TextStyle(
-              color: Colors.white,
-              backgroundColor: const Color(0xDD0D47A1),
-              fontSize: fontSizeInCanvas,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          textDirection: TextDirection.ltr,
-        )..layout();
-
-        final labelY = (rect.top - tp.height - (1.0 / safeZoom)).clamp(0.0, size.height);
-        tp.paint(canvas, Offset(rect.left, labelY));
-      }
     }
   }
 
