@@ -14,7 +14,8 @@ class PdfIndexerService {
     final PdfTextExtractor extractor = PdfTextExtractor(document);
 
     final List<PinRawMap> rawPins = [];
-    final idRegex = RegExp(r'^00-15-[0-9A-F]{4}-[0-9A-F]{4}$', caseSensitive: false);
+    final exactIdRegex = RegExp(r'^00-?15-?[0-9A-F]{4}-?[0-9A-F]{4}$', caseSensitive: false);
+    final embeddedIdRegex = RegExp(r'00-?15-?[0-9A-F]{4}-?[0-9A-F]{4}', caseSensitive: false);
 
     for (int pageIdx = 0; pageIdx < document.pages.count; pageIdx++) {
       final page = document.pages[pageIdx];
@@ -25,32 +26,31 @@ class PdfIndexerService {
       final Set<String> seenOnPage = {};
 
       for (final line in lines) {
+        final String lineText = line.text.trim();
+        if (lineText.isEmpty) continue;
+
+        bool matchedAnyWord = false;
+
         for (final word in line.wordCollection) {
           final raw = word.text.trim();
-          if (idRegex.hasMatch(raw)) {
+          if (exactIdRegex.hasMatch(raw)) {
+            matchedAnyWord = true;
             final norm = IdUtils.formatMacId(raw);
             final double rawW = word.bounds.width;
             final double rawH = word.bounds.height;
 
-            // Odrzucamy uszkodzone, wielkie prostokąty graniczne z PDF CAD
-            if (rawW > 180 || rawH > 180) continue;
+            if (rawW > 450 || rawH > 450) continue;
 
             final double cx = (word.bounds.left + word.bounds.right) / 2.0;
             final double cy = (word.bounds.top + word.bounds.bottom) / 2.0;
-            final bool isVertical = rawH > rawW * 1.2;
+            final bool isVertical = rawH > rawW * 1.15;
 
-            // Zachowujemy rzeczywisty rozmiar etykiety z ograniczeniem do bezpiecznego przedziału
             final double finalW = isVertical
-                ? rawW.clamp(4.0, 12.0)
-                : rawW.clamp(14.0, 48.0);
+                ? rawW.clamp(4.0, 24.0)
+                : rawW.clamp(14.0, 80.0);
             final double finalH = isVertical
-                ? rawH.clamp(14.0, 48.0)
-                : rawH.clamp(4.0, 12.0);
-
-            final double x0 = cx - (finalW / 2.0);
-            final double y0 = cy - (finalH / 2.0);
-            final double x1 = cx + (finalW / 2.0);
-            final double y1 = cy + (finalH / 2.0);
+                ? rawH.clamp(14.0, 80.0)
+                : rawH.clamp(4.0, 24.0);
 
             final locKey = '${(cx / 3).round()}_${(cy / 3).round()}_${norm.toLowerCase()}';
             if (seenOnPage.contains(locKey)) continue;
@@ -61,14 +61,55 @@ class PdfIndexerService {
               'page_index': pageIdx,
               'raw_id': norm,
               'current_id': '',
-              'x0': x0,
-              'y0': y0,
-              'x1': x1,
-              'y1': y1,
+              'x0': cx - (finalW / 2.0),
+              'y0': cy - (finalH / 2.0),
+              'x1': cx + (finalW / 2.0),
+              'y1': cy + (finalH / 2.0),
               'page_width': pageW,
               'page_height': pageH,
               'is_manual_pin': 0,
             });
+          }
+        }
+
+        // Awaryjnie sprawdzamy całą linię (np. gdy numer jest sklejony z innym napisem)
+        if (!matchedAnyWord && embeddedIdRegex.hasMatch(lineText)) {
+          final double rawW = line.bounds.width;
+          final double rawH = line.bounds.height;
+          if (rawW <= 450 && rawH <= 450) {
+            for (final m in embeddedIdRegex.allMatches(lineText)) {
+              final token = m.group(0);
+              if (token == null) continue;
+              final norm = IdUtils.formatMacId(token);
+              final double cx = (line.bounds.left + line.bounds.right) / 2.0;
+              final double cy = (line.bounds.top + line.bounds.bottom) / 2.0;
+              final bool isVertical = rawH > rawW * 1.15;
+
+              final double finalW = isVertical
+                  ? rawW.clamp(4.0, 24.0)
+                  : rawW.clamp(14.0, 80.0);
+              final double finalH = isVertical
+                  ? rawH.clamp(14.0, 80.0)
+                  : rawH.clamp(4.0, 24.0);
+
+              final locKey = '${(cx / 3).round()}_${(cy / 3).round()}_${norm.toLowerCase()}';
+              if (seenOnPage.contains(locKey)) continue;
+              seenOnPage.add(locKey);
+
+              rawPins.add({
+                'pdf_name': pdfName,
+                'page_index': pageIdx,
+                'raw_id': norm,
+                'current_id': '',
+                'x0': cx - (finalW / 2.0),
+                'y0': cy - (finalH / 2.0),
+                'x1': cx + (finalW / 2.0),
+                'y1': cy + (finalH / 2.0),
+                'page_width': pageW,
+                'page_height': pageH,
+                'is_manual_pin': 0,
+              });
+            }
           }
         }
       }
