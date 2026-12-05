@@ -187,6 +187,27 @@ class GoogleSyncService {
     return drive.DriveApi(authClient);
   }
 
+  String? _extractDriveFileId(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return null;
+    final dMatch = RegExp(r'/file/d/([a-zA-Z0-9_-]+)').firstMatch(trimmed);
+    if (dMatch != null) return dMatch.group(1);
+    final idMatch = RegExp(r'[?&]id=([a-zA-Z0-9_-]+)').firstMatch(trimmed);
+    if (idMatch != null) return idMatch.group(1);
+    return null;
+  }
+
+  Future<Uint8List?> downloadPhotoBytesByUrl(String rawUrl) async {
+    final fileId = _extractDriveFileId(rawUrl);
+    if (fileId == null) return null;
+    try {
+      final api = await _getDriveApi();
+      return await _downloadDriveFileBytes(api, fileId);
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<List<DriveItemInfo>> listDriveFolders() async {
     final api = await _getDriveApi();
     final res = await api.files.list(
@@ -389,7 +410,6 @@ class GoogleSyncService {
       final batMonthVal = _cellStr(row, cols.currentMonthBat);
       final batCommVal = cols.batComment != -1 ? _cellStr(row, cols.batComment) : '';
 
-      // Sprawdzamy kolumny miesięczne IX 2026..XII 26 (od najnowszej)
       String recentMonthInfo = '';
       for (int i = cols.recentMonthCols.length - 1; i >= 0; i--) {
         final cIdx = cols.recentMonthCols[i];
@@ -433,7 +453,7 @@ class GoogleSyncService {
         pageIndex: parsedCoords?['strona']?.toInt() ?? 0,
         pinX: parsedCoords?['x'],
         pinY: parsedCoords?['y'],
-        updatedAt: DateTime.now().toIso8601String(),
+        updatedAt: ostBatVal.isNotEmpty ? ostBatVal : DateTime.now().toIso8601String(),
       );
 
       await LocalDb.instance.upsertStatus(status);
