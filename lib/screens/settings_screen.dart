@@ -254,8 +254,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       doc.dispose();
 
       // Bezpieczny limit ~2800 px dłuższego boku (max 120 DPI) — bez cięcia 9 PNG w pamięci
-      final double calculatedDpi = (2800.0 / maxPts) * 72.0;
-      return calculatedDpi.clamp(72.0, 120.0);
+      final double calculatedDpi = (4500.0 / maxPts) * 72.0;
+      return calculatedDpi.clamp(72.0, 160.0);
     } catch (_) {
       return 96.0;
     }
