@@ -243,22 +243,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  double _computeSharpDpi(Uint8List pdfBytes) {
+  double _computeBalancedDpi(Uint8List pdfBytes) {
     try {
       final doc = PdfDocument(inputBytes: pdfBytes);
       if (doc.pages.count == 0) {
         doc.dispose();
-        return 135.0;
+        return 110.0;
       }
       final page = doc.pages[0];
       final double maxPts = math.max(page.size.width, page.size.height);
       doc.dispose();
 
-      // ~4400 px dłuższego boku dzielone na 6 kafelków 3x2 w formacie JPG
-      final double calculatedDpi = (4400.0 / maxPts) * 72.0;
-      return calculatedDpi.clamp(110.0, 165.0);
+      // ~3500 px dłuższego boku: tło planu jest wyraźne, a numery renderujemy wektorowo w CustomPainter
+      final double calculatedDpi = (3500.0 / maxPts) * 72.0;
+      return calculatedDpi.clamp(90.0, 140.0);
     } catch (_) {
-      return 130.0;
+      return 110.0;
     }
   }
 
@@ -289,13 +289,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final int h = ((row + 1) * fullH) ~/ rows - y;
 
         img.Image? tile = img.copyCrop(fullImage, x: x, y: y, width: w, height: h);
-        Uint8List? jpgBytes = img.encodeJpg(tile, quality: 92);
+        Uint8List? jpgBytes = img.encodeJpg(tile, quality: 90);
         tile = null;
 
         final tilePath = p.join(pdfDirPath, '${pdfName}_p0_s3x2_${row}_$col.jpg');
         await File(tilePath).writeAsBytes(jpgBytes, flush: true);
         jpgBytes = null;
-        await Future.delayed(const Duration(milliseconds: 20));
+        await Future.delayed(const Duration(milliseconds: 25));
       }
     }
     fullImage = null;
@@ -362,9 +362,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         }
 
         Uint8List? pdfBytes = await File(destPath).readAsBytes();
-        final sharpDpi = _computeSharpDpi(pdfBytes);
+        final dpi = _computeBalancedDpi(pdfBytes);
 
-        await for (final raster in Printing.raster(pdfBytes, pages: [0], dpi: sharpDpi)) {
+        await for (final raster in Printing.raster(pdfBytes, pages: [0], dpi: dpi)) {
           pdfBytes = null;
           Uint8List? rgba = raster.pixels;
           final w = raster.width;
