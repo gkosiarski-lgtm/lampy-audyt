@@ -42,15 +42,25 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   final TransformationController _transformCtrl = TransformationController();
   final GlobalKey _mapStackKey = GlobalKey();
+  double _currentZoom = 1.0;
 
   @override
   void initState() {
     super.initState();
+    _transformCtrl.addListener(_onTransformChanged);
     _reloadAll();
+  }
+
+  void _onTransformChanged() {
+    final z = _transformCtrl.value.getMaxScaleOnAxis();
+    if ((z - _currentZoom).abs() > 0.15 && mounted) {
+      setState(() => _currentZoom = z);
+    }
   }
 
   @override
   void dispose() {
+    _transformCtrl.removeListener(_onTransformChanged);
     _transformCtrl.dispose();
     super.dispose();
   }
@@ -119,7 +129,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     final pinCx = offsetX + ((pin.x0 + pin.x1) / 2) * fitScale;
     final pinCy = offsetY + ((pin.y0 + pin.y1) / 2) * fitScale;
 
-    const double targetZoom = 7.0;
+    const double targetZoom = 6.0;
     final dx = (viewW / 2) - (pinCx * targetZoom);
     final dy = (viewH / 2) - (pinCy * targetZoom);
 
@@ -647,6 +657,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                                     pins: _pagePins,
                                     statuses: _statuses,
                                     scale: fitScale,
+                                    zoom: _currentZoom,
                                     lastHighlightedId: _lastHighlightedId,
                                   ),
                                 ),
@@ -673,26 +684,30 @@ class _PinsOverlayPainter extends CustomPainter {
   final List<LampPin> pins;
   final LampStatusMap statuses;
   final double scale;
+  final double zoom;
   final String? lastHighlightedId;
 
   _PinsOverlayPainter({
     required this.pins,
     required this.statuses,
     required this.scale,
+    required this.zoom,
     this.lastHighlightedId,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
+    final safeZoom = zoom.clamp(1.0, 24.0);
+
     for (final pin in pins) {
       final st = statuses[pin.rawId.toLowerCase()] ??
           (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null);
 
       final rect = Rect.fromLTRB(
-        pin.x0 * scale - 1.5,
-        pin.y0 * scale - 1.5,
-        pin.x1 * scale + 1.5,
-        pin.y1 * scale + 1.5,
+        pin.x0 * scale - 0.8,
+        pin.y0 * scale - 0.8,
+        pin.x1 * scale + 0.8,
+        pin.y1 * scale + 0.8,
       );
 
       final isLast = lastHighlightedId != null &&
@@ -703,38 +718,38 @@ class _PinsOverlayPainter extends CustomPainter {
         final delBorder = Paint()
           ..color = Colors.redAccent
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.4;
+          ..strokeWidth = 1.0 / safeZoom;
         canvas.drawRect(rect, delBorder);
         canvas.drawLine(rect.topLeft, rect.bottomRight, delBorder);
         canvas.drawLine(rect.bottomLeft, rect.topRight, delBorder);
         continue;
       }
 
-      Color borderColor = Colors.blue.withOpacity(0.55);
-      double strokeW = 1.0;
+      Color borderColor = Colors.blue.withOpacity(0.5);
+      double strokeW = 0.8 / safeZoom;
 
       if (st != null && (st.hasBattery || st.hasModule || st.comment.isNotEmpty)) {
         if (st.hasBattery && st.hasModule) {
           borderColor = const Color(0xFFD500F9);
-          strokeW = 1.8;
+          strokeW = 1.4 / safeZoom;
         } else if (st.hasBattery) {
           borderColor = const Color(0xFF9C27B0);
-          strokeW = 1.6;
+          strokeW = 1.2 / safeZoom;
         } else if (st.hasModule) {
           borderColor = const Color(0xFFD32F2F);
-          strokeW = 1.6;
+          strokeW = 1.2 / safeZoom;
         } else {
           borderColor = const Color(0xFF2E7D32);
-          strokeW = 1.5;
+          strokeW = 1.2 / safeZoom;
         }
       } else if (pin.isManualPin) {
         borderColor = Colors.amber.shade800;
-        strokeW = 1.6;
+        strokeW = 1.2 / safeZoom;
       }
 
       if (isLast) {
         borderColor = Colors.cyanAccent;
-        strokeW = 2.4;
+        strokeW = 1.8 / safeZoom;
       }
 
       final boxPaint = Paint()
@@ -743,26 +758,28 @@ class _PinsOverlayPainter extends CustomPainter {
         ..strokeWidth = strokeW;
       canvas.drawRect(rect, boxPaint);
 
-      // Etykietę tekstową rysujemy tylko dla aktywnie zaznaczonej/zeskanowanej lampy, żeby nie zasłaniać planu
+      // Kompaktowy znacznik nad oprawą — skalowany odwrotnie do zoomu, aby na ekranie miał zawsze ~9 px
       if (isLast) {
         final displayId = (st != null && st.actualId.isNotEmpty && st.actualId.toLowerCase() != 'brak')
             ? st.actualId
             : pin.rawId;
+        final fontSizeInCanvas = (9.0 / (scale * safeZoom)).clamp(0.6, 5.0);
 
         final tp = TextPainter(
           text: TextSpan(
             text: displayId,
-            style: const TextStyle(
+            style: TextStyle(
               color: Colors.white,
-              backgroundColor: Color(0xCC0D47A1),
-              fontSize: 7.0,
+              backgroundColor: const Color(0xDD0D47A1),
+              fontSize: fontSizeInCanvas,
               fontWeight: FontWeight.bold,
             ),
           ),
           textDirection: TextDirection.ltr,
         )..layout();
 
-        tp.paint(canvas, Offset(rect.left, (rect.top - 9.0).clamp(0.0, size.height)));
+        final labelY = (rect.top - tp.height - (1.0 / safeZoom)).clamp(0.0, size.height);
+        tp.paint(canvas, Offset(rect.left, labelY));
       }
     }
   }
