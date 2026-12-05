@@ -24,10 +24,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   String _selectedPdf = '';
   int _selectedPage = 0;
 
-  // Siatka 3x3 kafelków HD (indeks [row][col])
-  final List<List<Uint8List?>> _tileGrid = List.generate(3, (_) => List.filled(3, null));
-  Uint8List? _legacyFullPngBytes;
-
+  Uint8List? _pagePngBytes;
   double _pdfPageWidth = 2384.0;
   double _pdfPageHeight = 1684.0;
 
@@ -81,27 +78,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   Future<void> _loadPdfPageVisuals(String pdfName, int pageIndex) async {
     final pins = await LocalDb.instance.getPinsForPage(pdfName, pageIndex);
     final appDir = await getApplicationDocumentsDirectory();
-    final pdfDirPath = p.join(appDir.path, 'rzuty_pdf');
+    final pngFile = File(p.join(appDir.path, 'rzuty_pdf', '${pdfName}_p$pageIndex.png'));
 
-    bool anyTileFound = false;
-    final List<List<Uint8List?>> loadedTiles = List.generate(3, (_) => List.filled(3, null));
-
-    for (int r = 0; r < 3; r++) {
-      for (int c = 0; c < 3; c++) {
-        final tileFile = File(p.join(pdfDirPath, '${pdfName}_p${pageIndex}_t_${r}_$c.png'));
-        if (tileFile.existsSync()) {
-          loadedTiles[r][c] = await tileFile.readAsBytes();
-          anyTileFound = true;
-        }
-      }
-    }
-
-    Uint8List? legacyBytes;
-    if (!anyTileFound) {
-      final legacyFile = File(p.join(pdfDirPath, '${pdfName}_p$pageIndex.png'));
-      if (legacyFile.existsSync()) {
-        legacyBytes = await legacyFile.readAsBytes();
-      }
+    Uint8List? bytes;
+    if (pngFile.existsSync()) {
+      bytes = await pngFile.readAsBytes();
     }
 
     double w = 2384.0;
@@ -114,12 +95,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     if (!mounted) return;
     setState(() {
       _pagePins = pins;
-      for (int r = 0; r < 3; r++) {
-        for (int c = 0; c < 3; c++) {
-          _tileGrid[r][c] = loadedTiles[r][c];
-        }
-      }
-      _legacyFullPngBytes = legacyBytes;
+      _pagePngBytes = bytes;
       _pdfPageWidth = w;
       _pdfPageHeight = h;
     });
@@ -222,7 +198,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   LampPin? _hitTestPin(double tapX, double tapY, {bool manualOnly = false}) {
     LampPin? closestPin;
-    double minDist = 36.0;
+    double minDist = 32.0;
     for (final pin in _pagePins) {
       if (manualOnly && !pin.isManualPin) continue;
       final cx = (pin.x0 + pin.x1) / 2;
@@ -305,7 +281,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     final tapX = pdfPt.dx;
     final tapY = pdfPt.dy;
 
-    // 1. Dodawanie nowej oprawy spoza bazy we wskazanym miejscu
     if (_pendingNewLampIdToPlace != null) {
       final newId = IdUtils.formatMacId(_pendingNewLampIdToPlace!);
 
@@ -346,7 +321,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       return;
     }
 
-    // 2. Relokacja oprawy lub podmiana starej etykiety wskazanym kliknięciem
     if (_pendingRelocateBaseId != null) {
       final targetId = IdUtils.formatMacId(_pendingRelocateBaseId!);
       final tappedPin = _hitTestPin(tapX, tapY);
@@ -389,7 +363,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       }
     }
 
-    // 3. Zwykłe kliknięcie na oprawę na mapie
     final closestPin = _hitTestPin(tapX, tapY);
     if (closestPin != null) {
       setState(() {
@@ -436,58 +409,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     } finally {
       if (mounted) setState(() => _isSyncing = false);
     }
-  }
-
-  Widget _buildMapBackground(double offsetX, double offsetY, double renderedW, double renderedH) {
-    bool hasTiles = false;
-    for (int r = 0; r < 3; r++) {
-      for (int c = 0; c < 3; c++) {
-        if (_tileGrid[r][c] != null) hasTiles = true;
-      }
-    }
-
-    if (hasTiles) {
-      final double tileW = renderedW / 3.0;
-      final double tileH = renderedH / 3.0;
-      final List<Widget> tileWidgets = [];
-
-      for (int r = 0; r < 3; r++) {
-        for (int c = 0; c < 3; c++) {
-          final bytes = _tileGrid[r][c];
-          if (bytes == null) continue;
-          tileWidgets.add(
-            Positioned(
-              left: offsetX + c * tileW,
-              top: offsetY + r * tileH,
-              width: tileW + 0.5,
-              height: tileH + 0.5,
-              child: Image.memory(
-                bytes,
-                fit: BoxFit.fill,
-                filterQuality: FilterQuality.high,
-              ),
-            ),
-          );
-        }
-      }
-      return Stack(children: tileWidgets);
-    }
-
-    if (_legacyFullPngBytes != null) {
-      return Positioned(
-        left: offsetX,
-        top: offsetY,
-        width: renderedW,
-        height: renderedH,
-        child: Image.memory(
-          _legacyFullPngBytes!,
-          fit: BoxFit.fill,
-          filterQuality: FilterQuality.high,
-        ),
-      );
-    }
-
-    return const SizedBox.shrink();
   }
 
   @override
@@ -704,7 +625,18 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
                           return Stack(
                             children: [
-                              _buildMapBackground(offsetX, offsetY, renderedW, renderedH),
+                              if (_pagePngBytes != null)
+                                Positioned(
+                                  left: offsetX,
+                                  top: offsetY,
+                                  width: renderedW,
+                                  height: renderedH,
+                                  child: Image.memory(
+                                    _pagePngBytes!,
+                                    fit: BoxFit.fill,
+                                    filterQuality: FilterQuality.high,
+                                  ),
+                                ),
                               Positioned(
                                 left: offsetX,
                                 top: offsetY,
@@ -757,111 +689,80 @@ class _PinsOverlayPainter extends CustomPainter {
           (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null);
 
       final rect = Rect.fromLTRB(
-        pin.x0 * scale - 2,
-        pin.y0 * scale - 2,
-        pin.x1 * scale + 2,
-        pin.y1 * scale + 2,
+        pin.x0 * scale - 1.5,
+        pin.y0 * scale - 1.5,
+        pin.x1 * scale + 1.5,
+        pin.y1 * scale + 1.5,
       );
 
       final isLast = lastHighlightedId != null &&
           (pin.rawId.toLowerCase() == lastHighlightedId!.toLowerCase() ||
               pin.currentId.toLowerCase() == lastHighlightedId!.toLowerCase());
 
-      if (isLast) {
-        final glowPaint = Paint()
-          ..color = Colors.lightBlueAccent
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 3.2;
-        canvas.drawRect(rect.inflate(3.0), glowPaint);
-      }
-
       if (st != null && st.isDeleted) {
-        final delFill = Paint()..color = Colors.grey.shade800.withOpacity(0.85);
         final delBorder = Paint()
           ..color = Colors.redAccent
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.6;
-        canvas.drawRect(rect, delFill);
+          ..strokeWidth = 1.4;
         canvas.drawRect(rect, delBorder);
-
         canvas.drawLine(rect.topLeft, rect.bottomRight, delBorder);
         canvas.drawLine(rect.bottomLeft, rect.topRight, delBorder);
+        continue;
+      }
+
+      Color borderColor = Colors.blue.withOpacity(0.55);
+      double strokeW = 1.0;
+
+      if (st != null && (st.hasBattery || st.hasModule || st.comment.isNotEmpty)) {
+        if (st.hasBattery && st.hasModule) {
+          borderColor = const Color(0xFFD500F9);
+          strokeW = 1.8;
+        } else if (st.hasBattery) {
+          borderColor = const Color(0xFF9C27B0);
+          strokeW = 1.6;
+        } else if (st.hasModule) {
+          borderColor = const Color(0xFFD32F2F);
+          strokeW = 1.6;
+        } else {
+          borderColor = const Color(0xFF2E7D32);
+          strokeW = 1.5;
+        }
+      } else if (pin.isManualPin) {
+        borderColor = Colors.amber.shade800;
+        strokeW = 1.6;
+      }
+
+      if (isLast) {
+        borderColor = Colors.cyanAccent;
+        strokeW = 2.4;
+      }
+
+      final boxPaint = Paint()
+        ..color = borderColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = strokeW;
+      canvas.drawRect(rect, boxPaint);
+
+      // Etykietę tekstową rysujemy tylko dla aktywnie zaznaczonej/zeskanowanej lampy, żeby nie zasłaniać planu
+      if (isLast) {
+        final displayId = (st != null && st.actualId.isNotEmpty && st.actualId.toLowerCase() != 'brak')
+            ? st.actualId
+            : pin.rawId;
 
         final tp = TextPainter(
           text: TextSpan(
-            text: pin.rawId,
-            style: TextStyle(
-              color: Colors.white70,
-              fontSize: (rect.height * 0.58).clamp(4.0, 9.0),
-              decoration: TextDecoration.lineThrough,
-            ),
-          ),
-          textDirection: TextDirection.ltr,
-        )..layout(maxWidth: rect.width + 20);
-        tp.paint(canvas, Offset(rect.left + (rect.width - tp.width) / 2, rect.top + (rect.height - tp.height) / 2));
-        continue;
-      }
-
-      if (st == null || (!st.hasBattery && !st.hasModule && st.comment.isEmpty && !pin.isManualPin)) {
-        final neutralPaint = Paint()
-          ..color = Colors.blue.withOpacity(0.32)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 0.8;
-        canvas.drawRect(rect, neutralPaint);
-        continue;
-      }
-
-      Color frameColor;
-      Color textColor = Colors.white;
-      if (st.hasBattery && st.hasModule) {
-        frameColor = const Color(0xFF9C27B0);
-        textColor = const Color(0xFFFF1744);
-      } else if (st.hasBattery) {
-        frameColor = const Color(0xFF9C27B0);
-      } else if (st.hasModule) {
-        frameColor = const Color(0xFFD32F2F);
-      } else {
-        frameColor = const Color(0xFF2E7D32);
-      }
-
-      final fillPaint = Paint()..color = frameColor;
-      canvas.drawRect(rect, fillPaint);
-
-      final displayId = (st.actualId.isNotEmpty && st.actualId.toLowerCase() != 'brak')
-          ? st.actualId
-          : pin.rawId;
-
-      final tp = TextPainter(
-        text: TextSpan(
-          text: displayId,
-          style: TextStyle(
-            color: textColor,
-            fontSize: (rect.height * 0.65).clamp(4.5, 10.0),
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout(maxWidth: rect.width + 24);
-
-      tp.paint(
-        canvas,
-        Offset(rect.left + (rect.width - tp.width) / 2, rect.top + (rect.height - tp.height) / 2),
-      );
-
-      if (st.comment.trim().isNotEmpty) {
-        final noteTp = TextPainter(
-          text: TextSpan(
-            text: st.comment.trim(),
+            text: displayId,
             style: const TextStyle(
-              color: Colors.red,
-              fontSize: 6.5,
+              color: Colors.white,
+              backgroundColor: Color(0xCC0D47A1),
+              fontSize: 7.0,
               fontWeight: FontWeight.bold,
-              backgroundColor: Colors.white70,
             ),
           ),
           textDirection: TextDirection.ltr,
-        )..layout(maxWidth: 160);
-        noteTp.paint(canvas, Offset(rect.left, rect.bottom + 1));
+        )..layout();
+
+        tp.paint(canvas, Offset(rect.left, (rect.top - 9.0).clamp(0.0, size.height)));
       }
     }
   }
