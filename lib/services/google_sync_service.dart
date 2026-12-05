@@ -48,6 +48,7 @@ class _SheetColumns {
   final int batComment; // Komentarz (pojemność/opis baterii)
   final int deletedLamps; // lampy usunięte
   final int author; // Autor
+  final int pdfCoords; // Współrzędne PDF (dla nowych/przesuniętych opraw pod C_aplikacja_lampy15.py)
 
   _SheetColumns({
     required this.drawingName,
@@ -60,6 +61,7 @@ class _SheetColumns {
     required this.batComment,
     required this.deletedLamps,
     required this.author,
+    required this.pdfCoords,
   });
 
   static String _normHeader(String h) {
@@ -115,6 +117,7 @@ class _SheetColumns {
       batComment: _findColumn(sheet, ['komentarz']),
       deletedLamps: _findOrCreateColumn(sheet, ['lampy usunięte', 'lampy usuniete'], 'lampy usunięte'),
       author: _findOrCreateColumn(sheet, ['autor'], 'Autor'),
+      pdfCoords: _findOrCreateColumn(sheet, ['współrzędne pdf', 'wspolrzedne pdf'], 'Współrzędne PDF'),
     );
   }
 }
@@ -199,10 +202,6 @@ class GoogleSyncService {
         .toList();
   }
 
-  /// Zwraca ID docelowego pliku Excel:
-  /// - jeśli wybrany plik (baseExcelId) już zawiera dzisiejszą datę (np. Wymiana_Baterii_2026-12-03_uproszczona.xlsx),
-  ///   zapisuje bezpośrednio w nim!
-  /// - w przeciwnym razie tworzy lub otwiera dzienną kopię w wybranym folderze.
   Future<String> _resolveTargetExcelFileId(
     drive.DriveApi api,
     String folderId,
@@ -265,8 +264,6 @@ class GoogleSyncService {
     return val;
   }
 
-  /// Znajduje indeks wiersza do dopisania nowej oprawy (tuż pod ostatnim niepustym wierszem,
-  /// pomijając puste sformatowane wiersze na końcu arkusza).
   int _findNextInsertRow(Sheet sheet, _SheetColumns cols) {
     int lastDataRow = 0;
     for (int r = 1; r < sheet.maxRows; r++) {
@@ -279,6 +276,20 @@ class GoogleSyncService {
       }
     }
     return lastDataRow + 1;
+  }
+
+  Map<String, double>? _parsePdfCoords(String raw) {
+    if (raw.trim().isEmpty) return null;
+    final Map<String, double> out = {};
+    for (final part in raw.split(';')) {
+      final kv = part.split('=');
+      if (kv.length == 2) {
+        final v = double.tryParse(kv[1].trim());
+        if (v != null) out[kv[0].trim().toLowerCase()] = v;
+      }
+    }
+    if (out.containsKey('x') && out.containsKey('y')) return out;
+    return null;
   }
 
   Future<String> updateDrawingNamesInExcel() async {
@@ -390,9 +401,11 @@ class GoogleSyncService {
       final photoUrl = _cellStr(row, cols.photoUrl);
       final delDate = _cellStr(row, cols.deletedLamps);
       final author = _cellStr(row, cols.author);
+      final coordsRaw = _cellStr(row, cols.pdfCoords);
 
       final isDeleted = delDate.isNotEmpty;
       final effectiveBatCap = batMonthVal.isNotEmpty ? batMonthVal : batCommVal;
+      final parsedCoords = _parsePdfCoords(coordsRaw);
 
       final status = LampStatus(
         baseId: extractedBase,
@@ -409,10 +422,38 @@ class GoogleSyncService {
         photoDriveUrl: photoUrl,
         isOutOfBase: isNewOutOfBase,
         pdfName: drawingName,
+        pageIndex: parsedCoords?['strona']?.toInt() ?? 0,
+        pinX: parsedCoords?['x'],
+        pinY: parsedCoords?['y'],
         updatedAt: DateTime.now().toIso8601String(),
       );
 
       await LocalDb.instance.upsertStatus(status);
+
+      if (parsedCoords != null && drawingName.isNotEmpty) {
+        final cx = parsedCoords['x']!;
+        final cy = parsedCoords['y']!;
+        final halfW = (parsedCoords['w'] ?? 18.0) / 2.0;
+        final halfH = (parsedCoords['h'] ?? 5.0) / 2.0;
+        final pageIdx = parsedCoords['strona']?.toInt() ?? 0;
+
+        await LocalDb.instance.insertOrUpdateManualPin(
+          LampPin(
+            pdfName: drawingName,
+            pageIndex: pageIdx,
+            rawId: extractedBase,
+            currentId: extractedActual,
+            x0: cx - halfW,
+            y0: cy - halfH,
+            x1: cx + halfW,
+            y1: cy + halfH,
+            pageWidth: 2384.0,
+            pageHeight: 1684.0,
+            isManualPin: true,
+          ),
+        );
+      }
+
       if (!isDeleted && extractedActual.isNotEmpty && extractedActual != extractedBase) {
         await LocalDb.instance.updatePinCurrentId(extractedBase, extractedActual);
       }
@@ -564,6 +605,17 @@ class GoogleSyncService {
       if (item.author.trim().isNotEmpty) {
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.author, rowIndex: targetRow)).value =
             TextCellValue(item.author.trim());
+      }
+
+      final pinOnMap = await LocalDb.instance.findPinByAnyId(actualId.isNotEmpty ? actualId : baseId);
+      if (pinOnMap != null && (pinOnMap.isManualPin || item.pinX != null)) {
+        final cx = ((pinOnMap.x0 + pinOnMap.x1) / 2.0).toStringAsFixed(1);
+        final cy = ((pinOnMap.y0 + pinOnMap.y1) / 2.0).toStringAsFixed(1);
+        final w = (pinOnMap.x1 - pinOnMap.x0).abs().toStringAsFixed(1);
+        final h = (pinOnMap.y1 - pinOnMap.y0).abs().toStringAsFixed(1);
+        final coordsStr = 'strona=${pinOnMap.pageIndex}; x=$cx; y=$cy; w=$w; h=$h';
+        sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.pdfCoords, rowIndex: targetRow)).value =
+            TextCellValue(coordsStr);
       }
 
       if (qId != null) {
