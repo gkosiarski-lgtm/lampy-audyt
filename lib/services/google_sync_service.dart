@@ -42,20 +42,24 @@ class _SheetColumns {
   final int oldNumber; // Stary numer (czerwony)
   final int actualNumber; // Aktualny numer
   final int lastModDate; // Ost.Wym. Mod.
-  final int currentMonthBat; // np. XII 26 / XII 2026 / Ost.Wym.Bat.
+  final int ostWymBat; // Ost.Wym.Bat.
+  final int currentMonthBat; // np. XII 26 / XII 2026
+  final List<int> recentMonthCols; // IX 2026, X 2026, XI 2026, XII 26...
   final int notes; // Uwagi
   final int photoUrl; // Weryfikacja zdjęciowa
-  final int batComment; // Komentarz (pojemność/opis baterii)
+  final int batComment; // Komentarz
   final int deletedLamps; // lampy usunięte
   final int author; // Autor
-  final int pdfCoords; // Współrzędne PDF (dla nowych/przesuniętych opraw pod C_aplikacja_lampy15.py)
+  final int pdfCoords; // Współrzędne PDF
 
   _SheetColumns({
     required this.drawingName,
     required this.oldNumber,
     required this.actualNumber,
     required this.lastModDate,
+    required this.ostWymBat,
     required this.currentMonthBat,
+    required this.recentMonthCols,
     required this.notes,
     required this.photoUrl,
     required this.batComment,
@@ -97,7 +101,25 @@ class _SheetColumns {
     final roman = romans[now.month - 1];
     final yyyy = now.year.toString();
     final yy = yyyy.substring(2);
-    return ['$roman $yyyy', '$roman $yy', 'ost.wym.bat', 'ost. wym. bat'];
+    return ['$roman $yyyy', '$roman $yy'];
+  }
+
+  static List<int> _findRecentMonthColumns(Sheet sheet) {
+    final List<int> cols = [];
+    if (sheet.maxRows == 0) return cols;
+    final headerRow = sheet.row(0);
+    const markers = [
+      'ix 2026', 'x 2026', 'xi 2026', 'xii 2026',
+      'ix 26', 'x 26', 'xi 26', 'xii 26',
+    ];
+    for (int c = 0; c < headerRow.length; c++) {
+      final norm = _normHeader(headerRow[c]?.value?.toString() ?? '');
+      if (norm.isEmpty) continue;
+      if (markers.any((m) => norm == m || norm.contains(m))) {
+        cols.add(c);
+      }
+    }
+    return cols;
   }
 
   factory _SheetColumns.resolve(Sheet sheet) {
@@ -111,7 +133,9 @@ class _SheetColumns {
       oldNumber: _findOrCreateColumn(sheet, ['stary numer'], 'Stary numer (czerwony)'),
       actualNumber: _findOrCreateColumn(sheet, ['aktualny numer'], 'Aktualny numer'),
       lastModDate: _findOrCreateColumn(sheet, ['ost.wym. mod', 'ost. wym. mod', 'ost.wym.mod'], 'Ost.Wym. Mod.'),
+      ostWymBat: _findOrCreateColumn(sheet, ['ost.wym.bat', 'ost. wym. bat', 'ost.wym.bat.'], 'Ost.Wym.Bat.'),
       currentMonthBat: _findOrCreateColumn(sheet, monthSubs, defaultMonthHeader),
+      recentMonthCols: _findRecentMonthColumns(sheet),
       notes: _findOrCreateColumn(sheet, ['uwagi'], 'Uwagi'),
       photoUrl: _findOrCreateColumn(sheet, ['weryfikacja zdjęciowa', 'weryfikacja zdjeciowa'], 'Weryfikacja zdjęciowa'),
       batComment: _findColumn(sheet, ['komentarz']),
@@ -207,41 +231,7 @@ class GoogleSyncService {
     String folderId,
     String baseExcelId,
   ) async {
-    final todayStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
-    final baseMeta = await api.files.get(
-      baseExcelId,
-      supportsAllDrives: true,
-      $fields: 'id, name',
-    ) as drive.File;
-
-    final baseName = baseMeta.name ?? '';
-    if (baseName.contains(todayStr)) {
-      return baseExcelId;
-    }
-
-    final dailyFileName = 'Wymiana_Baterii_$todayStr.xlsx';
-    final q = "name = '$dailyFileName' and '$folderId' in parents and trashed = false";
-    final existing = await api.files.list(
-      q: q,
-      spaces: 'drive',
-      includeItemsFromAllDrives: true,
-      supportsAllDrives: true,
-      $fields: 'files(id, name)',
-    );
-    if (existing.files != null && existing.files!.isNotEmpty) {
-      return existing.files!.first.id!;
-    }
-
-    final copyMeta = drive.File()
-      ..name = dailyFileName
-      ..parents = [folderId];
-    final copied = await api.files.copy(
-      copyMeta,
-      baseExcelId,
-      supportsAllDrives: true,
-      $fields: 'id',
-    );
-    return copied.id!;
+    return baseExcelId;
   }
 
   Future<Uint8List> _downloadDriveFileBytes(drive.DriveApi api, String fileId) async {
@@ -395,8 +385,22 @@ class GoogleSyncService {
           : '';
 
       final modVal = _cellStr(row, cols.lastModDate);
+      final ostBatVal = _cellStr(row, cols.ostWymBat);
       final batMonthVal = _cellStr(row, cols.currentMonthBat);
       final batCommVal = cols.batComment != -1 ? _cellStr(row, cols.batComment) : '';
+
+      // Sprawdzamy kolumny miesięczne IX 2026..XII 26 (od najnowszej)
+      String recentMonthInfo = '';
+      for (int i = cols.recentMonthCols.length - 1; i >= 0; i--) {
+        final cIdx = cols.recentMonthCols[i];
+        final v = _cellStr(row, cIdx);
+        if (v.isNotEmpty) {
+          final hName = sheet.row(0)[cIdx]?.value?.toString().trim() ?? '';
+          recentMonthInfo = hName.isNotEmpty ? '$hName: $v' : v;
+          break;
+        }
+      }
+
       final notes = _cellStr(row, cols.notes);
       final photoUrl = _cellStr(row, cols.photoUrl);
       final delDate = _cellStr(row, cols.deletedLamps);
@@ -404,7 +408,11 @@ class GoogleSyncService {
       final coordsRaw = _cellStr(row, cols.pdfCoords);
 
       final isDeleted = delDate.isNotEmpty;
-      final effectiveBatCap = batMonthVal.isNotEmpty ? batMonthVal : batCommVal;
+      final effectiveBatCap = batMonthVal.isNotEmpty
+          ? batMonthVal
+          : (recentMonthInfo.isNotEmpty
+              ? recentMonthInfo
+              : (ostBatVal.isNotEmpty ? ostBatVal : batCommVal));
       final parsedCoords = _parsePdfCoords(coordsRaw);
 
       final status = LampStatus(
@@ -580,6 +588,8 @@ class GoogleSyncService {
 
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.currentMonthBat, rowIndex: targetRow)).value =
             TextCellValue(batEntry);
+        sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.ostWymBat, rowIndex: targetRow)).value =
+            TextCellValue(photoTimestamp);
         if (cols.batComment != -1) {
           sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.batComment, rowIndex: targetRow)).value =
               TextCellValue(batEntry);
