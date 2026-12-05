@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
@@ -25,7 +26,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   String _selectedPdf = '';
   int _selectedPage = 0;
 
-  // Siatka 2x2 kafelków HD [row][col] + fallback pojedynczego PNG
   final List<List<Uint8List?>> _quarterGrid = List.generate(2, (_) => List.filled(2, null));
   Uint8List? _fallbackPngBytes;
 
@@ -497,7 +497,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
           moduleSpec: '',
           isDeleted: true,
           deletedAt: stamp,
-          comment: 'Przeniesiono do (${tapX.toStringAsFixed(1)}, ${tapY.toStringAsFixed(1)})',
+          comment: 'Przeniesiono do ($tapX, $tapY)',
           author: author,
           photoLocalPath: '',
           photoDriveUrl: '',
@@ -1039,7 +1039,6 @@ class _PinsOverlayPainter extends CustomPainter {
           (pin.rawId.toLowerCase() == lastHighlightedId!.toLowerCase() ||
               pin.currentId.toLowerCase() == lastHighlightedId!.toLowerCase());
 
-      // 1. Czerwone skreślenie (oprawa usunięta lub stare miejsce po przeniesieniu)
       if (st != null && st.isDeleted) {
         final delStroke = Paint()
           ..color = Colors.red
@@ -1051,7 +1050,6 @@ class _PinsOverlayPainter extends CustomPainter {
         continue;
       }
 
-      // 2. Zielona ramka wyłącznie wtedy, gdy jest tylko komentarz (bez baterii i bez modułu)
       final bool onlyComment = st != null &&
           !st.hasBattery &&
           !st.hasModule &&
@@ -1075,7 +1073,6 @@ class _PinsOverlayPainter extends CustomPainter {
         continue;
       }
 
-      // 3. Brak baterii/modułu i nie jest to pin ręczny -> cienka ramka
       final bool hasBatOrMod = st != null && (st.hasBattery || st.hasModule);
       if (!hasBatOrMod && !pin.isManualPin) {
         final neutralPaint = Paint()
@@ -1086,7 +1083,6 @@ class _PinsOverlayPainter extends CustomPainter {
         continue;
       }
 
-      // 4. Wypełnione ramki w kolorach umownych (bateria / moduł / oba naraz)
       Color fillColor;
       Color numberColor = Colors.white;
       if (st != null && st.hasBattery && st.hasModule) {
@@ -1126,7 +1122,7 @@ class _PinsOverlayPainter extends CustomPainter {
             fontWeight: FontWeight.bold,
           ),
         ),
-        textDirection: TextDirection.ltr,
+        textDirection: ui.TextDirection.ltr,
       )..layout(maxWidth: (rect.width * 1.4).clamp(12.0, 120.0));
 
       tp.paint(
