@@ -1,10 +1,8 @@
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:printing/printing.dart';
@@ -244,49 +242,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  double _computeHdTileDpi(Uint8List pdfBytes) {
-    final doc = PdfDocument(inputBytes: pdfBytes);
-    if (doc.pages.count == 0) {
-      doc.dispose();
-      return 150.0;
-    }
-    final page = doc.pages[0];
-    final double maxPts = math.max(page.size.width, page.size.height);
-    doc.dispose();
-
-    // ~5400 px cięte na 9 kafelków (3x3 po ~1800 px) — ostre małe napisy bez przekraczania limitu tekstury GPU
-    final double calculatedDpi = (5400.0 / maxPts) * 72.0;
-    return calculatedDpi.clamp(120.0, 210.0);
-  }
-
-  static void _sliceAndSaveTilesInIsolate(
-    Uint8List rgbaBytes,
-    int fullW,
-    int fullH,
-    String pdfDirPath,
-    String pdfName,
-  ) {
-    final fullImage = img.Image.fromBytes(
-      width: fullW,
-      height: fullH,
-      bytes: rgbaBytes.buffer,
-      numChannels: 4,
-      order: img.ChannelOrder.rgba,
-    );
-
-    const int grid = 3;
-    for (int row = 0; row < grid; row++) {
-      for (int col = 0; col < grid; col++) {
-        final int x = (col * fullW) ~/ grid;
-        final int y = (row * fullH) ~/ grid;
-        final int w = ((col + 1) * fullW) ~/ grid - x;
-        final int h = ((row + 1) * fullH) ~/ grid - y;
-
-        final tile = img.copyCrop(fullImage, x: x, y: y, width: w, height: h);
-        final pngBytes = img.encodePng(tile, level: 3);
-        final tilePath = p.join(pdfDirPath, '${pdfName}_p0_t_${row}_$col.png');
-        File(tilePath).writeAsBytesSync(pngBytes);
+  double _computeSafeDpi(Uint8List pdfBytes) {
+    try {
+      final doc = PdfDocument(inputBytes: pdfBytes);
+      if (doc.pages.count == 0) {
+        doc.dispose();
+        return 100.0;
       }
+      final page = doc.pages[0];
+      final double maxPts = math.max(page.size.width, page.size.height);
+      doc.dispose();
+
+      // Bezpieczny limit ~2800 px dłuższego boku (max 120 DPI) — bez cięcia 9 PNG w pamięci
+      final double calculatedDpi = (2800.0 / maxPts) * 72.0;
+      return calculatedDpi.clamp(72.0, 120.0);
+    } catch (_) {
+      return 96.0;
     }
   }
 
@@ -300,7 +271,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     setState(() {
       _busy = true;
-      _statusLog = 'Przygotowywanie plików PDF...';
+      _statusLog = 'Krok 1/3: Kopiowanie plików PDF...';
     });
 
     try {
@@ -315,41 +286,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final f = res.files[i];
         if (f.path == null) continue;
 
-        setState(() => _statusLog = '(${i + 1}/${res.files.length}) Indeksowanie numerów w ${f.name}...');
-        await Future.delayed(const Duration(milliseconds: 60));
-
         final destPath = p.join(pdfDir.path, f.name);
         await File(f.path!).copy(destPath);
+
+        if (!mounted) return;
+        setState(() => _statusLog = 'Krok 2/3 (${i + 1}/${res.files.length}): Indeksowanie numerów w ${f.name}...');
+        await Future.delayed(const Duration(milliseconds: 50));
 
         final int count = await PdfIndexerService.indexPdfFile(destPath, f.name);
         totalPins += count;
 
-        setState(() => _statusLog = '(${i + 1}/${res.files.length}) Generowanie kafelków HD 3x3 dla ${f.name}...');
-        await Future.delayed(const Duration(milliseconds: 80));
+        if (!mounted) return;
+        setState(() => _statusLog = 'Krok 3/3 (${i + 1}/${res.files.length}): Renderowanie mapy ${f.name}...');
+        await Future.delayed(const Duration(milliseconds: 50));
 
-        // Usuwamy ewentualne stare pliki rastra
-        final oldSingle = File(p.join(pdfDir.path, '${f.name}_p0.png'));
-        if (oldSingle.existsSync()) await oldSingle.delete();
-        for (int r = 0; r < 3; r++) {
-          for (int c = 0; c < 3; c++) {
-            final oldTile = File(p.join(pdfDir.path, '${f.name}_p0_t_${r}_$c.png'));
-            if (oldTile.existsSync()) await oldTile.delete();
-          }
+        final pngPath = p.join(pdfDir.path, '${f.name}_p0.png');
+        final oldPng = File(pngPath);
+        if (oldPng.existsSync()) {
+          await oldPng.delete();
         }
 
         final pdfBytes = await File(destPath).readAsBytes();
-        final hdDpi = _computeHdTileDpi(pdfBytes);
+        final safeDpi = _computeSafeDpi(pdfBytes);
 
-        await for (final raster in Printing.raster(pdfBytes, pages: [0], dpi: hdDpi)) {
-          final rgbaBytes = raster.pixels;
-          final fullW = raster.width;
-          final fullH = raster.height;
-          final dirPath = pdfDir.path;
-          final pdfFileName = f.name;
-
-          await Isolate.run(
-            () => _sliceAndSaveTilesInIsolate(rgbaBytes, fullW, fullH, dirPath, pdfFileName),
-          );
+        await for (final raster in Printing.raster(pdfBytes, pages: [0], dpi: safeDpi)) {
+          final pngBytes = await raster.toPng();
+          await File(pngPath).writeAsBytes(pngBytes);
           break;
         }
 
@@ -373,7 +335,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       setState(() {
         _loadedPdfs = names;
-        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano ostre kafelki HD (3x3).$excelDrawingMsg';
+        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano obrazy map.$excelDrawingMsg';
       });
     } catch (e) {
       if (mounted) setState(() => _statusLog = 'Błąd przetwarzania PDF: $e');
