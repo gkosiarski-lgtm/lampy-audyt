@@ -26,7 +26,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   String _selectedPdf = '';
   int _selectedPage = 0;
 
-  final List<List<Uint8List?>> _quarterGrid = List.generate(2, (_) => List.filled(2, null));
+  final List<List<Uint8List?>> _quarterGrid = List.generate(2, (_) => List.filled(3, null));
   Uint8List? _fallbackPngBytes;
 
   double _pdfPageWidth = 2384.0;
@@ -98,24 +98,29 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     final appDir = await getApplicationDocumentsDirectory();
     final pdfDirPath = p.join(appDir.path, 'rzuty_pdf');
 
-    bool foundAnyQuarter = false;
-    final List<List<Uint8List?>> loadedQuarters = List.generate(2, (_) => List.filled(2, null));
+    bool foundAnyTile = false;
+    final List<List<Uint8List?>> loadedTiles = List.generate(2, (_) => List.filled(3, null));
 
     for (int r = 0; r < 2; r++) {
-      for (int c = 0; c < 2; c++) {
-        final qFile = File(p.join(pdfDirPath, '${pdfName}_p${pageIndex}_q_${r}_$c.png'));
-        if (qFile.existsSync()) {
-          loadedQuarters[r][c] = await qFile.readAsBytes();
-          foundAnyQuarter = true;
+      for (int c = 0; c < 3; c++) {
+        final jpgFile = File(p.join(pdfDirPath, '${pdfName}_p${pageIndex}_s3x2_${r}_$c.jpg'));
+        if (jpgFile.existsSync()) {
+          loadedTiles[r][c] = await jpgFile.readAsBytes();
+          foundAnyTile = true;
         }
       }
     }
 
     Uint8List? fallbackBytes;
-    if (!foundAnyQuarter) {
-      final singleFile = File(p.join(pdfDirPath, '${pdfName}_p$pageIndex.png'));
-      if (singleFile.existsSync()) {
-        fallbackBytes = await singleFile.readAsBytes();
+    if (!foundAnyTile) {
+      final legacy2x2 = File(p.join(pdfDirPath, '${pdfName}_p${pageIndex}_q_0_0.png'));
+      if (legacy2x2.existsSync()) {
+        fallbackBytes = await legacy2x2.readAsBytes();
+      } else {
+        final singleFile = File(p.join(pdfDirPath, '${pdfName}_p$pageIndex.png'));
+        if (singleFile.existsSync()) {
+          fallbackBytes = await singleFile.readAsBytes();
+        }
       }
     }
 
@@ -130,8 +135,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     setState(() {
       _pagePins = pins;
       for (int r = 0; r < 2; r++) {
-        for (int c = 0; c < 2; c++) {
-          _quarterGrid[r][c] = loadedQuarters[r][c];
+        for (int c = 0; c < 3; c++) {
+          _quarterGrid[r][c] = loadedTiles[r][c];
         }
       }
       _fallbackPngBytes = fallbackBytes;
@@ -624,20 +629,20 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   }
 
   Widget _buildMapBackground(double offsetX, double offsetY, double renderedW, double renderedH) {
-    bool hasQuarters = false;
+    bool hasTiles = false;
     for (int r = 0; r < 2; r++) {
-      for (int c = 0; c < 2; c++) {
-        if (_quarterGrid[r][c] != null) hasQuarters = true;
+      for (int c = 0; c < 3; c++) {
+        if (_quarterGrid[r][c] != null) hasTiles = true;
       }
     }
 
-    if (hasQuarters) {
-      final double qW = renderedW / 2.0;
+    if (hasTiles) {
+      final double qW = renderedW / 3.0;
       final double qH = renderedH / 2.0;
       final List<Widget> widgets = [];
 
       for (int r = 0; r < 2; r++) {
-        for (int c = 0; c < 2; c++) {
+        for (int c = 0; c < 3; c++) {
           final bytes = _quarterGrid[r][c];
           if (bytes == null) continue;
           widgets.add(
