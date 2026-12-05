@@ -327,7 +327,6 @@ class _LampActionSheetState extends State<LampActionSheet> {
     final hasDriveLink = (st?.photoDriveUrl ?? '').isNotEmpty;
     final hasAnyPhoto = hasLocalPhoto || hasRemotePhoto || hasDriveLink;
 
-    // Kolor wypełnionej odznaki numeru w nagłówku i kolor napisu (czerwony przy baterii + module)
     Color badgeBg = const Color(0xFF1565C0);
     Color badgeText = Colors.white;
     if (_isDeleted) {
@@ -394,7 +393,6 @@ class _LampActionSheetState extends State<LampActionSheet> {
               ),
               const Divider(),
 
-              // Historia wykonanych prac + data i godzina + klikalna miniatura zdjęcia
               if (st != null && (st.hasBattery || st.hasModule || st.isDeleted || st.comment.isNotEmpty || hasAnyPhoto))
                 Container(
                   margin: const EdgeInsets.only(bottom: 12),
