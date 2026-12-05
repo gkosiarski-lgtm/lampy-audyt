@@ -24,7 +24,10 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   String _selectedPdf = '';
   int _selectedPage = 0;
 
-  Uint8List? _pagePngBytes;
+  // Siatka 3x3 kafelków HD (indeks [row][col])
+  final List<List<Uint8List?>> _tileGrid = List.generate(3, (_) => List.filled(3, null));
+  Uint8List? _legacyFullPngBytes;
+
   double _pdfPageWidth = 2384.0;
   double _pdfPageHeight = 1684.0;
 
@@ -78,11 +81,27 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   Future<void> _loadPdfPageVisuals(String pdfName, int pageIndex) async {
     final pins = await LocalDb.instance.getPinsForPage(pdfName, pageIndex);
     final appDir = await getApplicationDocumentsDirectory();
-    final pngFile = File(p.join(appDir.path, 'rzuty_pdf', '${pdfName}_p$pageIndex.png'));
+    final pdfDirPath = p.join(appDir.path, 'rzuty_pdf');
 
-    Uint8List? bytes;
-    if (pngFile.existsSync()) {
-      bytes = await pngFile.readAsBytes();
+    bool anyTileFound = false;
+    final List<List<Uint8List?>> loadedTiles = List.generate(3, (_) => List.filled(3, null));
+
+    for (int r = 0; r < 3; r++) {
+      for (int c = 0; c < 3; c++) {
+        final tileFile = File(p.join(pdfDirPath, '${pdfName}_p${pageIndex}_t_${r}_$c.png'));
+        if (tileFile.existsSync()) {
+          loadedTiles[r][c] = await tileFile.readAsBytes();
+          anyTileFound = true;
+        }
+      }
+    }
+
+    Uint8List? legacyBytes;
+    if (!anyTileFound) {
+      final legacyFile = File(p.join(pdfDirPath, '${pdfName}_p$pageIndex.png'));
+      if (legacyFile.existsSync()) {
+        legacyBytes = await legacyFile.readAsBytes();
+      }
     }
 
     double w = 2384.0;
@@ -95,7 +114,12 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     if (!mounted) return;
     setState(() {
       _pagePins = pins;
-      _pagePngBytes = bytes;
+      for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) {
+          _tileGrid[r][c] = loadedTiles[r][c];
+        }
+      }
+      _legacyFullPngBytes = legacyBytes;
       _pdfPageWidth = w;
       _pdfPageHeight = h;
     });
@@ -285,7 +309,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     if (_pendingNewLampIdToPlace != null) {
       final newId = IdUtils.formatMacId(_pendingNewLampIdToPlace!);
 
-      // Dopasowujemy rozmiar nowej ramki do średniego rozmiaru oryginalnych etykiet na tym arkuszu
       double halfW = 10.0;
       double halfH = 3.0;
       final autoPins = _pagePins.where((p) => !p.isManualPin).toList();
@@ -413,6 +436,58 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     } finally {
       if (mounted) setState(() => _isSyncing = false);
     }
+  }
+
+  Widget _buildMapBackground(double offsetX, double offsetY, double renderedW, double renderedH) {
+    bool hasTiles = false;
+    for (int r = 0; r < 3; r++) {
+      for (int c = 0; c < 3; c++) {
+        if (_tileGrid[r][c] != null) hasTiles = true;
+      }
+    }
+
+    if (hasTiles) {
+      final double tileW = renderedW / 3.0;
+      final double tileH = renderedH / 3.0;
+      final List<Widget> tileWidgets = [];
+
+      for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 3; c++) {
+          final bytes = _tileGrid[r][c];
+          if (bytes == null) continue;
+          tileWidgets.add(
+            Positioned(
+              left: offsetX + c * tileW,
+              top: offsetY + r * tileH,
+              width: tileW + 0.5,
+              height: tileH + 0.5,
+              child: Image.memory(
+                bytes,
+                fit: BoxFit.fill,
+                filterQuality: FilterQuality.high,
+              ),
+            ),
+          );
+        }
+      }
+      return Stack(children: tileWidgets);
+    }
+
+    if (_legacyFullPngBytes != null) {
+      return Positioned(
+        left: offsetX,
+        top: offsetY,
+        width: renderedW,
+        height: renderedH,
+        child: Image.memory(
+          _legacyFullPngBytes!,
+          fit: BoxFit.fill,
+          filterQuality: FilterQuality.high,
+        ),
+      );
+    }
+
+    return const SizedBox.shrink();
   }
 
   @override
@@ -629,18 +704,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
                           return Stack(
                             children: [
-                              if (_pagePngBytes != null)
-                                Positioned(
-                                  left: offsetX,
-                                  top: offsetY,
-                                  width: renderedW,
-                                  height: renderedH,
-                                  child: Image.memory(
-                                    _pagePngBytes!,
-                                    fit: BoxFit.fill,
-                                    cacheWidth: 6144,
-                                  ),
-                                ),
+                              _buildMapBackground(offsetX, offsetY, renderedW, renderedH),
                               Positioned(
                                 left: offsetX,
                                 top: offsetY,
