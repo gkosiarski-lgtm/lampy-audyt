@@ -289,8 +289,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final int h = ((row + 1) * fullH) ~/ rows - y;
 
         img.Image? tile = img.copyCrop(fullImage, x: x, y: y, width: w, height: h);
-        Uint8List? jpgBytes = img.encodeJpg(tile, quality: 90);
+
+        // Tworzymy białe płótno RGB i nakładamy na nie kafelek, aby przezroczystość PDF nie zamieniła się w czerń przy kodowaniu JPG
+        img.Image? whiteBg = img.Image(width: w, height: h, numChannels: 3);
+        img.fill(whiteBg, color: img.ColorRgb8(255, 255, 255));
+        img.compositeImage(whiteBg, tile);
         tile = null;
+
+        Uint8List? jpgBytes = img.encodeJpg(whiteBg, quality: 90);
+        whiteBg = null;
 
         final tilePath = p.join(pdfDirPath, '${pdfName}_p0_s3x2_${row}_$col.jpg');
         await File(tilePath).writeAsBytes(jpgBytes, flush: true);
@@ -394,7 +401,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       setState(() {
         _loadedPdfs = names;
-        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano 6 kafelków JPG (3x2) dla każdego planu.$excelDrawingMsg';
+        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano 6 kafelków JPG (3x2) na białym tle.$excelDrawingMsg';
       });
     } catch (e) {
       if (mounted) setState(() => _statusLog = 'Błąd przetwarzania PDF: $e');
