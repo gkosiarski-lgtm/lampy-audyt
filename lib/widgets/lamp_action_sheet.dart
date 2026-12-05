@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
@@ -6,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/lamp_record.dart';
+import '../services/google_sync_service.dart';
 import '../services/id_utils.dart';
 import '../services/local_db.dart';
 
@@ -13,12 +15,14 @@ class LampActionSheet extends StatefulWidget {
   final LampPin pin;
   final LampStatus? existingStatus;
   final String? prefilledScannedId;
+  final String? initialComment;
 
   const LampActionSheet({
     super.key,
     required this.pin,
     this.existingStatus,
     this.prefilledScannedId,
+    this.initialComment,
   });
 
   @override
@@ -36,10 +40,20 @@ class _LampActionSheetState extends State<LampActionSheet> {
   bool _hasModule = false;
   bool _isDeleted = false;
 
+  bool _showManualCapField = false;
+  bool _showManualTechField = false;
+  bool _showManualModField = false;
+
   String _photoLocalPath = '';
   String _photoFileName = '';
   String _photoTakenAt = '';
+  Uint8List? _remotePhotoBytes;
+  bool _loadingRemotePhoto = false;
   bool _saving = false;
+
+  static const List<String> _batteryCapacities = ['1.5Ah', '3Ah', '4Ah', '4.5Ah'];
+  static const List<String> _batteryTechs = ['LiFePO4', 'NiMH', 'NiCd'];
+  static const List<String> _modulePowers = ['1W', '2W', '3W', '5W'];
 
   @override
   void initState() {
@@ -50,17 +64,47 @@ class _LampActionSheetState extends State<LampActionSheet> {
         ? IdUtils.formatMacId(widget.prefilledScannedId!)
         : (st?.actualId.isNotEmpty == true ? st!.actualId : '');
 
+    final initCap = st?.batteryCapacity ?? '';
+    final initTech = st?.batteryTech ?? '';
+    final initMod = st?.moduleSpec ?? '';
+    final initComment = (widget.initialComment != null && widget.initialComment!.isNotEmpty)
+        ? widget.initialComment!
+        : (st?.comment ?? '');
+
     _actualIdCtrl = TextEditingController(text: initialActual);
-    _batteryCapCtrl = TextEditingController(text: st?.batteryCapacity ?? '');
-    _batteryTechCtrl = TextEditingController(text: st?.batteryTech ?? '');
-    _moduleSpecCtrl = TextEditingController(text: st?.moduleSpec ?? '');
-    _commentCtrl = TextEditingController(text: st?.comment ?? '');
+    _batteryCapCtrl = TextEditingController(text: initCap);
+    _batteryTechCtrl = TextEditingController(text: initTech);
+    _moduleSpecCtrl = TextEditingController(text: initMod);
+    _commentCtrl = TextEditingController(text: initComment);
 
     _hasBattery = st?.hasBattery ?? false;
     _hasModule = st?.hasModule ?? false;
     _isDeleted = st?.isDeleted ?? false;
     _photoLocalPath = st?.photoLocalPath ?? '';
     _photoTakenAt = st?.updatedAt ?? '';
+
+    _showManualCapField = initCap.isNotEmpty && !_batteryCapacities.contains(initCap);
+    _showManualTechField = initTech.isNotEmpty && !_batteryTechs.contains(initTech);
+    _showManualModField = initMod.isNotEmpty && !_modulePowers.contains(initMod);
+
+    if ((_photoLocalPath.isEmpty || !File(_photoLocalPath).existsSync()) &&
+        (st?.photoDriveUrl ?? '').isNotEmpty) {
+      _tryLoadDrivePhoto(st!.photoDriveUrl);
+    }
+  }
+
+  Future<void> _tryLoadDrivePhoto(String driveUrl) async {
+    if (_loadingRemotePhoto) return;
+    setState(() => _loadingRemotePhoto = true);
+    try {
+      final bytes = await GoogleSyncService.instance.downloadPhotoBytesByUrl(driveUrl);
+      if (mounted && bytes != null && bytes.isNotEmpty) {
+        setState(() => _remotePhotoBytes = bytes);
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _loadingRemotePhoto = false);
+    }
   }
 
   @override
@@ -102,14 +146,20 @@ class _LampActionSheetState extends State<LampActionSheet> {
       _photoLocalPath = savedPath;
       _photoFileName = fileName;
       _photoTakenAt = humanDateTime;
+      _remotePhotoBytes = null;
     });
   }
 
-  void _openFullPhotoPreview() {
+  Future<void> _openFullPhotoPreview() async {
     final hasLocal = _photoLocalPath.isNotEmpty && File(_photoLocalPath).existsSync();
     final driveUrl = widget.existingStatus?.photoDriveUrl ?? '';
 
-    if (!hasLocal && driveUrl.isEmpty) return;
+    if (!hasLocal && _remotePhotoBytes == null && driveUrl.isNotEmpty) {
+      await _tryLoadDrivePhoto(driveUrl);
+    }
+
+    if (!mounted) return;
+    if (!hasLocal && _remotePhotoBytes == null && driveUrl.isEmpty) return;
 
     showDialog(
       context: context,
@@ -140,25 +190,27 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 maxScale: 5.0,
                 child: hasLocal
                     ? Image.file(File(_photoLocalPath), fit: BoxFit.contain)
-                    : Padding(
-                        padding: const EdgeInsets.all(20),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(Icons.cloud_done, color: Colors.lightBlueAccent, size: 48),
-                            const SizedBox(height: 12),
-                            const Text(
-                              'Zdjęcie zapisane na Dysku Google:',
-                              style: TextStyle(color: Colors.white70),
+                    : (_remotePhotoBytes != null
+                        ? Image.memory(_remotePhotoBytes!, fit: BoxFit.contain)
+                        : Padding(
+                            padding: const EdgeInsets.all(20),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.cloud_done, color: Colors.lightBlueAccent, size: 48),
+                                const SizedBox(height: 12),
+                                const Text(
+                                  'Link do zdjęcia w arkuszu:',
+                                  style: TextStyle(color: Colors.white70),
+                                ),
+                                const SizedBox(height: 6),
+                                SelectableText(
+                                  driveUrl,
+                                  style: const TextStyle(color: Colors.lightBlueAccent, fontSize: 12),
+                                ),
+                              ],
                             ),
-                            const SizedBox(height: 6),
-                            SelectableText(
-                              driveUrl,
-                              style: const TextStyle(color: Colors.lightBlueAccent, fontSize: 12),
-                            ),
-                          ],
-                        ),
-                      ),
+                          )),
               ),
             ),
             if (_photoTakenAt.isNotEmpty)
@@ -216,7 +268,9 @@ class _LampActionSheetState extends State<LampActionSheet> {
         deletedAt: deletedAtStr,
         comment: comment,
         author: author,
-        photoLocalPath: _photoLocalPath.isNotEmpty ? _photoLocalPath : (widget.existingStatus?.photoLocalPath ?? ''),
+        photoLocalPath: _photoLocalPath.isNotEmpty
+            ? _photoLocalPath
+            : (widget.existingStatus?.photoLocalPath ?? ''),
         photoDriveUrl: widget.existingStatus?.photoDriveUrl ?? '',
         isOutOfBase: widget.pin.isManualPin || (widget.existingStatus?.isOutOfBase ?? false),
         pdfName: widget.pin.pdfName,
@@ -269,8 +323,26 @@ class _LampActionSheetState extends State<LampActionSheet> {
   Widget build(BuildContext context) {
     final st = widget.existingStatus;
     final hasLocalPhoto = _photoLocalPath.isNotEmpty && File(_photoLocalPath).existsSync();
-    final hasDrivePhoto = (st?.photoDriveUrl ?? '').isNotEmpty;
-    final hasAnyPhoto = hasLocalPhoto || hasDrivePhoto;
+    final hasRemotePhoto = _remotePhotoBytes != null;
+    final hasDriveLink = (st?.photoDriveUrl ?? '').isNotEmpty;
+    final hasAnyPhoto = hasLocalPhoto || hasRemotePhoto || hasDriveLink;
+
+    // Kolor wypełnionej odznaki numeru w nagłówku i kolor napisu (czerwony przy baterii + module)
+    Color badgeBg = const Color(0xFF1565C0);
+    Color badgeText = Colors.white;
+    if (_isDeleted) {
+      badgeBg = Colors.red.shade900;
+      badgeText = Colors.white;
+    } else if (_hasBattery && _hasModule) {
+      badgeBg = const Color(0xFF9C27B0);
+      badgeText = const Color(0xFFFF1744);
+    } else if (_hasBattery) {
+      badgeBg = const Color(0xFF9C27B0);
+      badgeText = Colors.white;
+    } else if (_hasModule) {
+      badgeBg = const Color(0xFFD32F2F);
+      badgeText = Colors.white;
+    }
 
     return SafeArea(
       child: Padding(
@@ -292,31 +364,37 @@ class _LampActionSheetState extends State<LampActionSheet> {
                     icon: const Icon(Icons.arrow_back),
                     onPressed: () => Navigator.of(context).pop(false),
                   ),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Oprawa: ${widget.pin.rawId}',
-                          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-                        ),
-                        Text(
-                          'Rysunek: ${widget.pin.pdfName}',
-                          style: const TextStyle(fontSize: 12, color: Colors.black54),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
+                  const Text('Oprawa: ', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: badgeBg,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      widget.pin.rawId,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                        color: badgeText,
+                      ),
                     ),
                   ),
+                  const Spacer(),
                   TextButton(
                     onPressed: () => Navigator.of(context).pop(false),
                     child: const Text('Wróć'),
                   ),
                 ],
               ),
+              Text(
+                'Rysunek: ${widget.pin.pdfName}',
+                style: const TextStyle(fontSize: 12, color: Colors.black54),
+                overflow: TextOverflow.ellipsis,
+              ),
               const Divider(),
 
-              // Blok historii z arkusza / wcześniejszego wpisu
+              // Historia wykonanych prac + data i godzina + klikalna miniatura zdjęcia
               if (st != null && (st.hasBattery || st.hasModule || st.isDeleted || st.comment.isNotEmpty || hasAnyPhoto))
                 Container(
                   margin: const EdgeInsets.only(bottom: 12),
@@ -333,8 +411,8 @@ class _LampActionSheetState extends State<LampActionSheet> {
                         GestureDetector(
                           onTap: _openFullPhotoPreview,
                           child: Container(
-                            width: 68,
-                            height: 68,
+                            width: 72,
+                            height: 72,
                             margin: const EdgeInsets.only(right: 10),
                             decoration: BoxDecoration(
                               borderRadius: BorderRadius.circular(6),
@@ -344,13 +422,17 @@ class _LampActionSheetState extends State<LampActionSheet> {
                             clipBehavior: Clip.antiAlias,
                             child: hasLocalPhoto
                                 ? Image.file(File(_photoLocalPath), fit: BoxFit.cover)
-                                : const Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Icon(Icons.image, color: Colors.blue),
-                                      Text('Foto', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
-                                    ],
-                                  ),
+                                : (hasRemotePhoto
+                                    ? Image.memory(_remotePhotoBytes!, fit: BoxFit.cover)
+                                    : (_loadingRemotePhoto
+                                        ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+                                        : const Column(
+                                            mainAxisAlignment: MainAxisAlignment.center,
+                                            children: [
+                                              Icon(Icons.cloud_done, color: Colors.blue),
+                                              Text('Dysk foto', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
+                                            ],
+                                          ))),
                           ),
                         ),
                       Expanded(
@@ -363,22 +445,23 @@ class _LampActionSheetState extends State<LampActionSheet> {
                             ),
                             if (st.hasBattery)
                               Text(
-                                '• Bateria wymieniona: ${st.batteryCapacity.isNotEmpty ? st.batteryCapacity : "tak"}',
+                                '• Bateria: ${st.batteryCapacity.isNotEmpty ? st.batteryCapacity : "wymieniona"}'
+                                '${st.batteryTech.isNotEmpty ? " (${st.batteryTech})" : ""}',
                                 style: const TextStyle(fontSize: 12, color: Color(0xFF6A1B9A), fontWeight: FontWeight.w600),
                               ),
                             if (st.hasModule)
                               Text(
-                                '• Moduł wymieniony: ${st.moduleSpec.isNotEmpty ? st.moduleSpec : "tak"}',
+                                '• Moduł: ${st.moduleSpec.isNotEmpty ? st.moduleSpec : "wymieniony"}',
                                 style: const TextStyle(fontSize: 12, color: Color(0xFFC62828), fontWeight: FontWeight.w600),
                               ),
                             if (st.isDeleted)
                               Text(
-                                '• Lampa usunięta: ${st.deletedAt.isNotEmpty ? st.deletedAt : "tak"}',
+                                '• Usunięta: ${st.deletedAt.isNotEmpty ? st.deletedAt : "tak"}',
                                 style: const TextStyle(fontSize: 12, color: Colors.red, fontWeight: FontWeight.bold),
                               ),
                             if (st.updatedAt.isNotEmpty)
                               Text(
-                                '• Data / godzina wpisu: ${st.updatedAt}',
+                                '• Data / godzina: ${st.updatedAt}',
                                 style: const TextStyle(fontSize: 11, color: Colors.black87),
                               ),
                             if (hasAnyPhoto)
@@ -387,7 +470,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                                 child: InkWell(
                                   onTap: _openFullPhotoPreview,
                                   child: const Text(
-                                    'Dotknij miniaturę, aby powiększyć zdjęcie',
+                                    'Dotknij miniaturę, aby otworzyć zdjęcie',
                                     style: TextStyle(fontSize: 11, color: Colors.blue, decoration: TextDecoration.underline),
                                   ),
                                 ),
@@ -416,23 +499,87 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 onChanged: (v) => setState(() => _hasBattery = v ?? false),
               ),
               if (_hasBattery) ...[
-                TextField(
-                  controller: _batteryCapCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Pojemność / wpis baterii (np. 3Ah)',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
+                Row(
+                  children: [
+                    const Text('Pojemność: ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          for (final cap in _batteryCapacities)
+                            ChoiceChip(
+                              label: Text(cap, style: const TextStyle(fontSize: 12)),
+                              selected: _batteryCapCtrl.text == cap && !_showManualCapField,
+                              onSelected: (_) {
+                                setState(() {
+                                  _showManualCapField = false;
+                                  _batteryCapCtrl.text = cap;
+                                });
+                              },
+                            ),
+                          IconButton(
+                            tooltip: 'Wpisz ręcznie pojemność',
+                            icon: const Icon(Icons.edit, size: 18),
+                            onPressed: () => setState(() => _showManualCapField = !_showManualCapField),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 6),
-                TextField(
-                  controller: _batteryTechCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Technologia / opis (np. LiFePO4)',
-                    border: OutlineInputBorder(),
-                    isDense: true,
+                if (_showManualCapField) ...[
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _batteryCapCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Pojemność baterii (wpis ręczny)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
                   ),
+                ],
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    const Text('Technologia: ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          for (final tech in _batteryTechs)
+                            ChoiceChip(
+                              label: Text(tech, style: const TextStyle(fontSize: 12)),
+                              selected: _batteryTechCtrl.text == tech && !_showManualTechField,
+                              onSelected: (_) {
+                                setState(() {
+                                  _showManualTechField = false;
+                                  _batteryTechCtrl.text = tech;
+                                });
+                              },
+                            ),
+                          IconButton(
+                            tooltip: 'Wpisz ręcznie technologię',
+                            icon: const Icon(Icons.edit, size: 18),
+                            onPressed: () => setState(() => _showManualTechField = !_showManualTechField),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
+                if (_showManualTechField) ...[
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _batteryTechCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Technologia baterii (wpis ręczny)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 8),
               ],
 
@@ -443,20 +590,52 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 onChanged: (v) => setState(() => _hasModule = v ?? false),
               ),
               if (_hasModule) ...[
-                TextField(
-                  controller: _moduleSpecCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Typ / opis modułu (opcjonalnie)',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
+                Row(
+                  children: [
+                    const Text('Moc modułu: ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          for (final pow in _modulePowers)
+                            ChoiceChip(
+                              label: Text(pow, style: const TextStyle(fontSize: 12)),
+                              selected: _moduleSpecCtrl.text == pow && !_showManualModField,
+                              onSelected: (_) {
+                                setState(() {
+                                  _showManualModField = false;
+                                  _moduleSpecCtrl.text = pow;
+                                });
+                              },
+                            ),
+                          IconButton(
+                            tooltip: 'Wpisz ręcznie moc / opis modułu',
+                            icon: const Icon(Icons.edit, size: 18),
+                            onPressed: () => setState(() => _showManualModField = !_showManualModField),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
+                if (_showManualModField) ...[
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _moduleSpecCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Moc / opis modułu (wpis ręczny)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 8),
               ],
 
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Lampa usunięta z obiektu'),
+                title: const Text('Lampa usunięta z obiektu (skreślenie na planie)'),
                 value: _isDeleted,
                 onChanged: (v) => setState(() => _isDeleted = v ?? false),
               ),
@@ -494,7 +673,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
               if (_photoTakenAt.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: 4),
-                  child: Text('Czas rejestracji: $_photoTakenAt', style: const TextStyle(fontSize: 11, color: Colors.black54)),
+                  child: Text('Data i godzina: $_photoTakenAt', style: const TextStyle(fontSize: 11, color: Colors.black54)),
                 ),
 
               const SizedBox(height: 14),
