@@ -248,34 +248,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final doc = PdfDocument(inputBytes: pdfBytes);
       if (doc.pages.count == 0) {
         doc.dispose();
-        return 140.0;
+        return 130.0;
       }
       final page = doc.pages[0];
       final double maxPts = math.max(page.size.width, page.size.height);
       doc.dispose();
 
-      // ~4600 px dłuższego boku cięte na 4 kafelki 2x2
-      final double calculatedDpi = (4600.0 / maxPts) * 72.0;
-      return calculatedDpi.clamp(110.0, 175.0);
+      // ~4200 px dłuższego boku cięte na 4 kafelki 2x2
+      final double calculatedDpi = (4200.0 / maxPts) * 72.0;
+      return calculatedDpi.clamp(105.0, 160.0);
     } catch (_) {
-      return 130.0;
+      return 125.0;
     }
   }
 
   Future<void> _saveQuarterTiles(
-    Uint8List rgbaBytes,
+    Uint8List? rgbaBytes,
     int fullW,
     int fullH,
     String pdfDirPath,
     String pdfName,
   ) async {
-    final fullImage = img.Image.fromBytes(
+    if (rgbaBytes == null) return;
+    img.Image? fullImage = img.Image.fromBytes(
       width: fullW,
       height: fullH,
       bytes: rgbaBytes.buffer,
       numChannels: 4,
       order: img.ChannelOrder.rgba,
     );
+    rgbaBytes = null;
 
     const int grid = 2;
     for (int row = 0; row < grid; row++) {
@@ -286,14 +288,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final int h = ((row + 1) * fullH) ~/ grid - y;
 
         img.Image? tile = img.copyCrop(fullImage, x: x, y: y, width: w, height: h);
-        final pngBytes = img.encodePng(tile, level: 1);
+        Uint8List? pngBytes = img.encodePng(tile, level: 0);
         tile = null;
 
         final tilePath = p.join(pdfDirPath, '${pdfName}_p0_q_${row}_$col.png');
-        await File(tilePath).writeAsBytes(pngBytes, flush: false);
-        await Future.delayed(const Duration(milliseconds: 15));
+        await File(tilePath).writeAsBytes(pngBytes!, flush: true);
+        pngBytes = null;
+        await Future.delayed(const Duration(milliseconds: 25));
       }
     }
+    fullImage = null;
   }
 
   Future<void> _pickPdfPlans() async {
@@ -350,14 +354,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
           }
         }
 
-        final pdfBytes = await File(destPath).readAsBytes();
+        Uint8List? pdfBytes = await File(destPath).readAsBytes();
         final sharpDpi = _computeSharpDpi(pdfBytes);
 
         await for (final raster in Printing.raster(pdfBytes, pages: [0], dpi: sharpDpi)) {
-          final rgba = raster.pixels;
+          pdfBytes = null;
+          Uint8List? rgba = raster.pixels;
           final w = raster.width;
           final h = raster.height;
           await _saveQuarterTiles(rgba, w, h, pdfDir.path, f.name);
+          rgba = null;
           break;
         }
 
