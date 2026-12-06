@@ -1,15 +1,10 @@
 import 'dart:io';
-import 'dart:math' as math;
-import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:printing/printing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:syncfusion_flutter_pdf/pdf.dart';
 import '../services/google_sync_service.dart';
 import '../services/pdf_indexer_service.dart';
 
@@ -258,68 +253,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  double _computeSafeDpi(Uint8List pdfBytes) {
-    try {
-      final doc = PdfDocument(inputBytes: pdfBytes);
-      if (doc.pages.count == 0) {
-        doc.dispose();
-        return 75.0;
-      }
-      final page = doc.pages[0];
-      final double maxPts = math.max(page.size.width, page.size.height);
-      doc.dispose();
-
-      // Niski budżet 1600 px na dłuższym boku: chroni przed skokiem pamięci w Printing.raster
-      final double calculatedDpi = (1600.0 / maxPts) * 72.0;
-      return calculatedDpi.clamp(60.0, 85.0);
-    } catch (_) {
-      return 75.0;
-    }
-  }
-
-  Future<void> _saveSixJpegTiles(
-    Uint8List? rgbaBytes,
-    int fullW,
-    int fullH,
-    String pdfDirPath,
-    String pdfName,
-  ) async {
-    if (rgbaBytes == null) return;
-    img.Image? fullImage = img.Image.fromBytes(
-      width: fullW,
-      height: fullH,
-      bytes: rgbaBytes.buffer,
-      numChannels: 4,
-      order: img.ChannelOrder.rgba,
-    );
-    rgbaBytes = null;
-
-    const int rows = 2;
-    const int cols = 3;
-    for (int row = 0; row < rows; row++) {
-      for (int col = 0; col < cols; col++) {
-        final int x = (col * fullW) ~/ cols;
-        final int y = (row * fullH) ~/ rows;
-        final int w = ((col + 1) * fullW) ~/ cols - x;
-        final int h = ((row + 1) * fullH) ~/ rows - y;
-
-        img.Image? tile = img.copyCrop(fullImage!, x: x, y: y, width: w, height: h);
-
-        img.Image? whiteBg = img.Image(width: w, height: h, numChannels: 3);
-        img.fill(whiteBg, color: img.ColorRgb8(255, 255, 255));
-        img.compositeImage(whiteBg, tile);
-        tile = null;
-
-        Uint8List? jpgBytes = img.encodeJpg(whiteBg, quality: 88);
-        whiteBg = null;
-
-        final tilePath = p.join(pdfDirPath, '${pdfName}_p0_s3x2_${row}_$col.jpg');
-        await File(tilePath).writeAsBytes(jpgBytes, flush: true);
-        jpgBytes = null;
-        await Future.delayed(const Duration(milliseconds: 50));
+  Future<void> _cleanupLegacyTiles(String pdfDirPath, String pdfName) async {
+    for (int r = 0; r < 3; r++) {
+      for (int c = 0; c < 4; c++) {
+        final stale4x3 = File(p.join(pdfDirPath, '${pdfName}_p0_s4x3_${r}_$c.png'));
+        if (stale4x3.existsSync()) await stale4x3.delete();
       }
     }
-    fullImage = null;
+    for (int r = 0; r < 2; r++) {
+      for (int c = 0; c < 3; c++) {
+        final stale3x2Png = File(p.join(pdfDirPath, '${pdfName}_p0_s3x2_${r}_$c.png'));
+        if (stale3x2Png.existsSync()) await stale3x2Png.delete();
+        final staleJpg = File(p.join(pdfDirPath, '${pdfName}_p0_s3x2_${r}_$c.jpg'));
+        if (staleJpg.existsSync()) await staleJpg.delete();
+      }
+    }
   }
 
   Future<void> _pickPdfPlans() async {
@@ -332,7 +280,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     setState(() {
       _busy = true;
-      _statusLog = 'Krok 1/3: Kopiowanie plików PDF...';
+      _statusLog = 'Krok 1/2: Kopiowanie plików PDF...';
     });
 
     try {
@@ -349,45 +297,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
         final destPath = p.join(pdfDir.path, f.name);
         await File(f.path!).copy(destPath);
+        await _cleanupLegacyTiles(pdfDir.path, f.name);
 
         if (!mounted) return;
-        setState(() => _statusLog = 'Krok 2/3 (${i + 1}/${res.files.length}): Indeksowanie numerów w ${f.name}...');
-        await Future.delayed(const Duration(milliseconds: 40));
+        setState(() => _statusLog = 'Krok 2/2 (${i + 1}/${res.files.length}): Indeksowanie numerów w ${f.name}...');
+        await Future.delayed(const Duration(milliseconds: 30));
 
         final int count = await PdfIndexerService.indexPdfFile(destPath, f.name);
         totalPins += count;
-
-        if (!mounted) return;
-        setState(() => _statusLog = 'Krok 3/3 (${i + 1}/${res.files.length}): Renderowanie podglądu (3x2 JPG) dla ${f.name}...');
-        await Future.delayed(const Duration(milliseconds: 40));
-
-        for (int r = 0; r < 3; r++) {
-          for (int c = 0; c < 4; c++) {
-            final stale4x3 = File(p.join(pdfDir.path, '${f.name}_p0_s4x3_${r}_$c.png'));
-            if (stale4x3.existsSync()) await stale4x3.delete();
-          }
-        }
-        for (int r = 0; r < 2; r++) {
-          for (int c = 0; c < 3; c++) {
-            final stale3x2Png = File(p.join(pdfDir.path, '${f.name}_p0_s3x2_${r}_$c.png'));
-            if (stale3x2Png.existsSync()) await stale3x2Png.delete();
-            final staleJpg = File(p.join(pdfDir.path, '${f.name}_p0_s3x2_${r}_$c.jpg'));
-            if (staleJpg.existsSync()) await staleJpg.delete();
-          }
-        }
-
-        Uint8List? pdfBytes = await File(destPath).readAsBytes();
-        final dpi = _computeSafeDpi(pdfBytes);
-
-        await for (final raster in Printing.raster(pdfBytes, pages: [0], dpi: dpi)) {
-          pdfBytes = null;
-          Uint8List? rgba = raster.pixels;
-          final w = raster.width;
-          final h = raster.height;
-          await _saveSixJpegTiles(rgba, w, h, pdfDir.path, f.name);
-          rgba = null;
-          break;
-        }
 
         if (!names.contains(f.name)) names.add(f.name);
       }
@@ -398,7 +315,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       setState(() {
         _loadedPdfs = names;
-        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano 6 kafelków podglądu (3x2 JPG).';
+        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw. Rzuty będą renderowane natywnie z PDF.';
       });
     } catch (e, st) {
       await _recordError(e, st);
