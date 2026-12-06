@@ -72,30 +72,27 @@ class PdfIndexerService {
           }
         }
 
-        // Awaryjnie sprawdzamy całą linię (np. gdy numer jest sklejony z innym napisem)
         if (!matchedAnyWord && embeddedIdRegex.hasMatch(lineText)) {
           final double rawW = line.bounds.width;
           final double rawH = line.bounds.height;
-          if (rawW <= 450 && rawH <= 450) {
-            for (final m in embeddedIdRegex.allMatches(lineText)) {
-              final token = m.group(0);
-              if (token == null) continue;
-              final norm = IdUtils.formatMacId(token);
-              final double cx = (line.bounds.left + line.bounds.right) / 2.0;
-              final double cy = (line.bounds.top + line.bounds.bottom) / 2.0;
-              final bool isVertical = rawH > rawW * 1.15;
+          final match = embeddedIdRegex.firstMatch(lineText);
+          final token = match?.group(0);
+          if (token != null && rawW <= 450 && rawH <= 450) {
+            final norm = IdUtils.formatMacId(token);
+            final double cx = (line.bounds.left + line.bounds.right) / 2.0;
+            final double cy = (line.bounds.top + line.bounds.bottom) / 2.0;
+            final bool isVertical = rawH > rawW * 1.15;
 
-              final double finalW = isVertical
-                  ? rawW.clamp(4.0, 24.0)
-                  : rawW.clamp(14.0, 80.0);
-              final double finalH = isVertical
-                  ? rawH.clamp(14.0, 80.0)
-                  : rawH.clamp(4.0, 24.0);
+            final double finalW = isVertical
+                ? rawW.clamp(4.0, 24.0)
+                : rawW.clamp(14.0, 80.0);
+            final double finalH = isVertical
+                ? rawH.clamp(14.0, 80.0)
+                : rawH.clamp(4.0, 24.0);
 
-              final locKey = '${(cx / 3).round()}_${(cy / 3).round()}_${norm.toLowerCase()}';
-              if (seenOnPage.contains(locKey)) continue;
+            final locKey = '${(cx / 3).round()}_${(cy / 3).round()}_${norm.toLowerCase()}';
+            if (!seenOnPage.contains(locKey)) {
               seenOnPage.add(locKey);
-
               rawPins.add({
                 'pdf_name': pdfName,
                 'page_index': pageIdx,
