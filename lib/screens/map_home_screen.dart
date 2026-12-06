@@ -71,15 +71,18 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     if (!_pdfController.isReady) return;
     final current = _pdfController.currentZoom;
     final target = (current * factor).clamp(0.5, 24.0);
-    final center = _pdfController.center;
-    final m = _pdfController.calcMatrixForRect(
-      Rect.fromCenter(
-        center: Offset(center.x, center.y),
-        width: 200 / target,
-        height: 200 / target,
-      ),
-    );
-    _pdfController.goTo(m);
+    final actualFactor = target / current;
+    if ((actualFactor - 1.0).abs() < 0.001) return;
+
+    final view = _pdfController.viewSize;
+    final pivot = Offset(view.width / 2.0, view.height / 2.0);
+    final nextMatrix = Matrix4.identity()
+      ..translate(pivot.dx, pivot.dy)
+      ..scale(actualFactor)
+      ..translate(-pivot.dx, -pivot.dy)
+      ..multiply(_pdfController.value);
+
+    _pdfController.goTo(nextMatrix);
     setState(() => _currentZoom = target);
   }
 
