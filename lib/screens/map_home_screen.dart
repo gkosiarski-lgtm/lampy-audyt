@@ -1,1345 +1,651 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
-import 'dart:ui' as ui;
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
+import 'package:flutter/services.dart';
+import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:printing/printing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import '../models/lamp_record.dart';
+import 'package:syncfusion_flutter_pdf/pdf.dart';
 import '../services/google_sync_service.dart';
-import '../services/id_utils.dart';
-import '../services/local_db.dart';
-import '../widgets/lamp_action_sheet.dart';
-import 'scanner_screen.dart';
-import 'settings_screen.dart';
+import '../services/pdf_indexer_service.dart';
 
-class MapHomeScreen extends StatefulWidget {
-  const MapHomeScreen({super.key});
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({super.key});
 
   @override
-  State<MapHomeScreen> createState() => _MapHomeScreenState();
+  State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _MapHomeScreenState extends State<MapHomeScreen> {
-  List<String> _pdfNames = [];
-  String _selectedPdf = '';
-  int _selectedPage = 0;
+class _SettingsScreenState extends State<SettingsScreen> {
+  final _authorCtrl = TextEditingController();
+  final _folderIdCtrl = TextEditingController();
+  final _photosFolderIdCtrl = TextEditingController();
+  final _baseExcelIdCtrl = TextEditingController();
 
-  List<List<Uint8List?>> _tileGrid = List.generate(3, (_) => List.filled(4, null));
-  int _gridRows = 3;
-  int _gridCols = 4;
-  Uint8List? _fallbackPngBytes;
+  String _folderName = '';
+  String _photosFolderName = '';
+  String _baseExcelName = '';
 
-  double _pdfPageWidth = 2384.0;
-  double _pdfPageHeight = 1684.0;
-
-  List<LampPin> _pagePins = [];
-  LampStatusMap _statuses = {};
-  int _pendingSyncCount = 0;
-  bool _isSyncing = false;
-
-  bool _deleteMode = false;
-  final TextEditingController _searchCtrl = TextEditingController();
-
-  String? _lastHighlightedId;
-  LampPin? _pendingVerifyPin;
-  String? _pendingVerifyScannedId;
-
-  String? _pendingRelocateBaseId;
-  String? _pendingNewLampIdToPlace;
-
-  final TransformationController _transformCtrl = TransformationController();
-  final GlobalKey _mapStackKey = GlobalKey();
-  double _currentZoom = 1.0;
+  String _googleEmail = '';
+  List<String> _loadedPdfs = [];
+  bool _busy = false;
+  String _statusLog = '';
+  String _lastErrorLog = '';
 
   @override
   void initState() {
     super.initState();
-    _transformCtrl.addListener(_onTransformChanged);
-    _reloadAll();
-  }
-
-  void _onTransformChanged() {
-    final z = _transformCtrl.value.getMaxScaleOnAxis();
-    if ((z - _currentZoom).abs() > 0.12 && mounted) {
-      setState(() => _currentZoom = z);
-    }
+    _loadPrefs();
   }
 
   @override
   void dispose() {
-    _transformCtrl.removeListener(_onTransformChanged);
-    _transformCtrl.dispose();
-    _searchCtrl.dispose();
+    _authorCtrl.dispose();
+    _folderIdCtrl.dispose();
+    _photosFolderIdCtrl.dispose();
+    _baseExcelIdCtrl.dispose();
     super.dispose();
   }
 
-  List<LampPin> _deduplicatePins(List<LampPin> rawPins) {
-    final List<LampPin> unique = [];
-    final Set<String> seenKeys = {};
-
-    for (final pin in rawPins) {
-      final normId = IdUtils.normalizeRaw(pin.rawId);
-      final cx = (pin.x0 + pin.x1) / 2.0;
-      final cy = (pin.y0 + pin.y1) / 2.0;
-      final bucketX = (cx / 12.0).round();
-      final bucketY = (cy / 12.0).round();
-      final key = '$normId|$bucketX|$bucketY';
-
-      if (!pin.isManualPin && seenKeys.contains(key)) {
-        continue;
-      }
-      seenKeys.add(key);
-      unique.add(pin);
+  Future<void> _recordError(Object error, StackTrace stack) async {
+    final formatted = '$error\n\n--- STACKTRACE ---\n$stack';
+    await GoogleSyncService.saveLastError(formatted);
+    if (mounted) {
+      setState(() => _lastErrorLog = formatted);
     }
-    return unique;
   }
 
-  Future<void> _reloadAll() async {
+  Future<void> _loadPrefs() async {
     final prefs = await SharedPreferences.getInstance();
-    final pdfs = prefs.getStringList('loaded_pdfs') ?? [];
-    final statuses = await LocalDb.instance.getAllStatusesMap();
-    final pending = await LocalDb.instance.getPendingCount();
-
+    final savedErr = await GoogleSyncService.getLastError();
     setState(() {
-      _pdfNames = pdfs;
-      if (_selectedPdf.isEmpty && pdfs.isNotEmpty) {
-        _selectedPdf = pdfs.first;
-      }
-      _statuses = statuses;
-      _pendingSyncCount = pending;
-    });
-
-    if (_selectedPdf.isNotEmpty) {
-      await _loadPdfPageVisuals(_selectedPdf, _selectedPage);
-    }
-  }
-
-  Future<void> _loadPdfPageVisuals(String pdfName, int pageIndex) async {
-    final rawPins = await LocalDb.instance.getPinsForPage(pdfName, pageIndex);
-    final pins = _deduplicatePins(rawPins);
-    final appDir = await getApplicationDocumentsDirectory();
-    final pdfDirPath = p.join(appDir.path, 'rzuty_pdf');
-
-    bool found4x3 = false;
-    final List<List<Uint8List?>> loaded4x3 = List.generate(3, (_) => List.filled(4, null));
-    for (int r = 0; r < 3; r++) {
-      for (int c = 0; c < 4; c++) {
-        final pngFile = File(p.join(pdfDirPath, '${pdfName}_p${pageIndex}_s4x3_${r}_$c.png'));
-        if (pngFile.existsSync()) {
-          loaded4x3[r][c] = await pngFile.readAsBytes();
-          found4x3 = true;
-        }
-      }
-    }
-
-    bool found3x2 = false;
-    final List<List<Uint8List?>> loaded3x2 = List.generate(2, (_) => List.filled(3, null));
-    if (!found4x3) {
-      for (int r = 0; r < 2; r++) {
-        for (int c = 0; c < 3; c++) {
-          final pngFile = File(p.join(pdfDirPath, '${pdfName}_p${pageIndex}_s3x2_${r}_$c.png'));
-          if (pngFile.existsSync()) {
-            loaded3x2[r][c] = await pngFile.readAsBytes();
-            found3x2 = true;
-          }
-        }
-      }
-    }
-
-    Uint8List? fallbackBytes;
-    if (!found4x3 && !found3x2) {
-      final legacy2x2 = File(p.join(pdfDirPath, '${pdfName}_p${pageIndex}_q_0_0.png'));
-      if (legacy2x2.existsSync()) {
-        fallbackBytes = await legacy2x2.readAsBytes();
-      } else {
-        final singleFile = File(p.join(pdfDirPath, '${pdfName}_p$pageIndex.png'));
-        if (singleFile.existsSync()) {
-          fallbackBytes = await singleFile.readAsBytes();
-        }
-      }
-    }
-
-    double w = 2384.0;
-    double h = 1684.0;
-    if (pins.isNotEmpty) {
-      w = pins.first.pageWidth;
-      h = pins.first.pageHeight;
-    }
-
-    if (!mounted) return;
-    setState(() {
-      _pagePins = pins;
-      if (found4x3) {
-        _gridRows = 3;
-        _gridCols = 4;
-        _tileGrid = loaded4x3;
-      } else if (found3x2) {
-        _gridRows = 2;
-        _gridCols = 3;
-        _tileGrid = loaded3x2;
-      } else {
-        _gridRows = 0;
-        _gridCols = 0;
-        _tileGrid = [];
-      }
-      _fallbackPngBytes = fallbackBytes;
-      _pdfPageWidth = w;
-      _pdfPageHeight = h;
+      _authorCtrl.text = prefs.getString('author_name') ?? '';
+      _folderIdCtrl.text = prefs.getString('drive_folder_id') ?? '';
+      _photosFolderIdCtrl.text = prefs.getString('photos_folder_id') ?? '';
+      _baseExcelIdCtrl.text = prefs.getString('base_excel_id') ?? '';
+      _folderName = prefs.getString('drive_folder_name') ?? '';
+      _photosFolderName = prefs.getString('photos_folder_name') ?? '';
+      _baseExcelName = prefs.getString('base_excel_name') ?? '';
+      _googleEmail = GoogleSyncService.instance.currentUser?.email ??
+          (prefs.getString('google_user_email') ?? '');
+      _loadedPdfs = prefs.getStringList('loaded_pdfs') ?? [];
+      _lastErrorLog = savedErr;
     });
   }
 
-  void _zoomToPin(LampPin pin) {
-    final renderBox = _mapStackKey.currentContext?.findRenderObject() as RenderBox?;
-    if (renderBox == null) return;
-
-    final viewW = renderBox.size.width;
-    final viewH = renderBox.size.height;
-    final fitScale = (viewW / _pdfPageWidth) < (viewH / _pdfPageHeight)
-        ? (viewW / _pdfPageWidth)
-        : (viewH / _pdfPageHeight);
-
-    final renderedW = _pdfPageWidth * fitScale;
-    final renderedH = _pdfPageHeight * fitScale;
-    final offsetX = (viewW - renderedW) / 2;
-    final offsetY = (viewH - renderedH) / 2;
-
-    final pinCx = offsetX + ((pin.x0 + pin.x1) / 2) * fitScale;
-    final pinCy = offsetY + ((pin.y0 + pin.y1) / 2) * fitScale;
-
-    const double targetZoom = 5.5;
-    final dx = (viewW / 2) - (pinCx * targetZoom);
-    final dy = (viewH / 2) - (pinCy * targetZoom);
-
-    _transformCtrl.value = Matrix4.identity()
-      ..translate(dx, dy)
-      ..scale(targetZoom);
-  }
-
-  Future<void> _locateIdOnMap(String rawQuery, {bool openSheetAfter = false}) async {
-    final clean = rawQuery.trim();
-    if (clean.isEmpty) return;
-
-    final formattedId = IdUtils.formatMacId(clean);
-    LampPin? foundPin = await LocalDb.instance.findPinByAnyId(formattedId);
-
-    if (foundPin == null) {
-      final qLower = clean.toLowerCase().replaceAll('-', '');
-      for (final p in _pagePins) {
-        final rNorm = p.rawId.toLowerCase().replaceAll('-', '');
-        final cNorm = p.currentId.toLowerCase().replaceAll('-', '');
-        if (rNorm.contains(qLower) || cNorm.contains(qLower)) {
-          foundPin = p;
-          break;
-        }
-      }
-    }
-
-    if (foundPin != null) {
-      if (_selectedPdf != foundPin.pdfName || _selectedPage != foundPin.pageIndex) {
-        setState(() {
-          _selectedPdf = foundPin!.pdfName;
-          _selectedPage = foundPin.pageIndex;
-        });
-        await _loadPdfPageVisuals(foundPin.pdfName, foundPin.pageIndex);
-      }
-
-      setState(() {
-        _lastHighlightedId = foundPin!.rawId;
-        _pendingVerifyPin = openSheetAfter ? null : foundPin;
-        _pendingVerifyScannedId = formattedId;
-      });
-
-      WidgetsBinding.instance.addPostFrameCallback((_) => _zoomToPin(foundPin!));
-
-      if (openSheetAfter) {
-        await _openLampActionSheet(foundPin, prefilledScannedId: formattedId);
-      }
-    } else if (!openSheetAfter) {
-      if (!mounted) return;
-      final choice = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text('Nie znaleziono na planie: $formattedId'),
-          content: const Text(
-            'Ten numer nie występuje na żadnym załadowanym rysunku PDF.\n\n'
-            '• Wybierz "Dodaj nową oprawę", jeśli to dodatkowa lampa spoza planu.\n'
-            '• Wybierz "Przenieś / podmień oprawę", jeśli oprawa zmieniła miejsce lub numer.',
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop('cancel'), child: const Text('Anuluj')),
-            OutlinedButton(
-              onPressed: () => Navigator.of(ctx).pop('replace_old'),
-              child: const Text('Przenieś / podmień (wskażę na planie)'),
-            ),
-            ElevatedButton(
-              onPressed: () => Navigator.of(ctx).pop('new_lamp'),
-              child: const Text('Dodaj nową oprawę'),
-            ),
-          ],
-        ),
-      );
-
-      if (choice == 'new_lamp') {
-        setState(() {
-          _pendingNewLampIdToPlace = formattedId;
-          _pendingRelocateBaseId = null;
-          _pendingVerifyPin = null;
-          _deleteMode = false;
-        });
-      } else if (choice == 'replace_old') {
-        setState(() {
-          _pendingRelocateBaseId = formattedId;
-          _pendingNewLampIdToPlace = null;
-          _pendingVerifyPin = null;
-          _deleteMode = false;
-        });
-      }
-    } else if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Nie znaleziono oprawy pasującej do: $clean')),
-      );
-    }
-  }
-
-  Future<void> _startScanFlow({bool openSheetDirect = false}) async {
-    final scannedId = await Navigator.of(context).push<String>(
-      MaterialPageRoute(builder: (_) => const ScannerScreen()),
-    );
-    if (scannedId == null || scannedId.trim().isEmpty) return;
-    _searchCtrl.text = scannedId.trim();
-    await _locateIdOnMap(scannedId.trim(), openSheetAfter: openSheetDirect);
-  }
-
-  LampPin? _hitTestPin(double tapX, double tapY, {bool manualOnly = false}) {
-    LampPin? closestPin;
-    double minDist = 30.0;
-    for (final pin in _pagePins) {
-      if (manualOnly && !pin.isManualPin) continue;
-      final cx = (pin.x0 + pin.x1) / 2;
-      final cy = (pin.y0 + pin.y1) / 2;
-      final dist = ((cx - tapX) * (cx - tapX) + (cy - tapY) * (cy - tapY));
-      if (dist < minDist * minDist) {
-        minDist = dist;
-        closestPin = pin;
-      }
-    }
-    return closestPin;
-  }
-
-  Offset? _globalToPdfCoords(Offset globalPosition) {
-    final renderBox = _mapStackKey.currentContext?.findRenderObject() as RenderBox?;
-    if (renderBox == null) return null;
-
-    final local = renderBox.globalToLocal(globalPosition);
-    final inverted = Matrix4.inverted(_transformCtrl.value);
-    final scenePoint = MatrixUtils.transformPoint(inverted, local);
-
-    final viewW = renderBox.size.width;
-    final viewH = renderBox.size.height;
-    final fitScale = (viewW / _pdfPageWidth) < (viewH / _pdfPageHeight)
-        ? (viewW / _pdfPageWidth)
-        : (viewH / _pdfPageHeight);
-
-    final renderedW = _pdfPageWidth * fitScale;
-    final renderedH = _pdfPageHeight * fitScale;
-    final offsetX = (viewW - renderedW) / 2;
-    final offsetY = (viewH - renderedH) / 2;
-
-    final tapX = (scenePoint.dx - offsetX) / fitScale;
-    final tapY = (scenePoint.dy - offsetY) / fitScale;
-
-    if (tapX < 0 || tapY < 0 || tapX > _pdfPageWidth || tapY > _pdfPageHeight) return null;
-    return Offset(tapX, tapY);
-  }
-
-  Future<void> _markPinDeletedWithTrace(LampPin pin) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Skreślić lampę z planu?'),
-        content: Text(
-          'Oprawa ${pin.rawId} zostanie przekreślona na czerwono na planie, '
-          'a jej współrzędne PDF i data usunięcia trafią do arkusza.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Anuluj')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Skreśl oprawę'),
-          ),
-        ],
-      ),
-    );
-    if (confirm != true) return;
-
-    final prefs = await SharedPreferences.getInstance();
-    final author = prefs.getString('author_name') ?? '';
-    final now = DateTime.now();
-    final stamp = DateFormat('yyyy-MM-dd HH:mm').format(now);
-    final existing = _statuses[pin.rawId.toLowerCase()];
-
-    final status = LampStatus(
-      baseId: IdUtils.formatMacId(pin.rawId),
-      actualId: existing?.actualId ?? '',
-      hasBattery: existing?.hasBattery ?? false,
-      batteryCapacity: existing?.batteryCapacity ?? '',
-      batteryTech: existing?.batteryTech ?? '',
-      hasModule: existing?.hasModule ?? false,
-      moduleSpec: existing?.moduleSpec ?? '',
-      isDeleted: true,
-      deletedAt: stamp,
-      comment: existing?.comment ?? 'Usunięto z planu',
-      author: author,
-      photoLocalPath: existing?.photoLocalPath ?? '',
-      photoDriveUrl: existing?.photoDriveUrl ?? '',
-      isOutOfBase: pin.isManualPin || (existing?.isOutOfBase ?? false),
-      pdfName: pin.pdfName,
-      pageIndex: pin.pageIndex,
-      pinX: (pin.x0 + pin.x1) / 2,
-      pinY: (pin.y0 + pin.y1) / 2,
-      updatedAt: stamp,
-    );
-
-    await LocalDb.instance.upsertStatus(status);
-    await LocalDb.instance.enqueueAction(
-      SyncQueueItem(
-        baseId: status.baseId,
-        actualId: status.actualId,
-        hasBattery: status.hasBattery,
-        batteryCapacity: status.batteryCapacity,
-        batteryTech: status.batteryTech,
-        hasModule: status.hasModule,
-        moduleSpec: status.moduleSpec,
-        isDeleted: true,
-        deletedAt: stamp,
-        comment: status.comment,
-        author: author,
-        photoLocalPath: '',
-        photoFileName: '',
-        photoTakenAt: stamp,
-        isOutOfBase: status.isOutOfBase,
-        pdfName: pin.pdfName,
-        pageIndex: pin.pageIndex,
-        pinX: (pin.x0 + pin.x1) / 2,
-        pinY: (pin.y0 + pin.y1) / 2,
-        createdAt: now.toIso8601String(),
-        synced: 0,
-      ),
-    );
-
+  Future<void> _handleGoogleSignIn() async {
     setState(() {
-      _deleteMode = false;
-      _lastHighlightedId = pin.rawId;
+      _busy = true;
+      _statusLog = 'Otwieranie logowania Google...';
     });
-    await _reloadAll();
-    GoogleSyncService.instance.flushOfflineQueue().then((_) => _reloadAll()).catchError((_) {});
-  }
-
-  Future<void> _handleLongPressOnMap(LongPressStartDetails details) async {
-    final pdfPt = _globalToPdfCoords(details.globalPosition);
-    if (pdfPt == null) return;
-
-    final hitPin = _hitTestPin(pdfPt.dx, pdfPt.dy);
-    if (hitPin == null) return;
-
-    if (hitPin.isManualPin) {
-      final confirm = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Usunąć ręczny znacznik z mapy?'),
-          content: Text('Czy usunąć z rysunku ręcznie dodaną oprawę ${hitPin.rawId}?'),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Anuluj')),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Usuń znacznik'),
-            ),
-          ],
-        ),
-      );
-      if (confirm == true) {
-        await LocalDb.instance.deleteManualPin(hitPin.rawId, hitPin.pdfName, hitPin.pageIndex);
-        if (_lastHighlightedId?.toLowerCase() == hitPin.rawId.toLowerCase()) {
-          _lastHighlightedId = null;
-        }
-        await _reloadAll();
-      }
-    } else {
-      await _markPinDeletedWithTrace(hitPin);
-    }
-  }
-
-  Future<void> _handleTapOnMap(TapUpDetails details) async {
-    final pdfPt = _globalToPdfCoords(details.globalPosition);
-    if (pdfPt == null) return;
-    final tapX = pdfPt.dx;
-    final tapY = pdfPt.dy;
-
-    if (_deleteMode) {
-      final targetPin = _hitTestPin(tapX, tapY);
-      if (targetPin != null) {
-        await _markPinDeletedWithTrace(targetPin);
-      }
-      return;
-    }
-
-    if (_pendingNewLampIdToPlace != null) {
-      final newId = IdUtils.formatMacId(_pendingNewLampIdToPlace!);
-
-      double halfW = 10.0;
-      double halfH = 3.5;
-      final autoPins = _pagePins.where((p) => !p.isManualPin).toList();
-      if (autoPins.isNotEmpty) {
-        final avgW = autoPins.map((p) => (p.x1 - p.x0).abs()).reduce((a, b) => a + b) / autoPins.length;
-        final avgH = autoPins.map((p) => (p.y1 - p.y0).abs()).reduce((a, b) => a + b) / autoPins.length;
-        halfW = (avgW / 2).clamp(6.0, 24.0);
-        halfH = (avgH / 2).clamp(2.5, 9.0);
-      }
-
-      final newPin = LampPin(
-        pdfName: _selectedPdf,
-        pageIndex: _selectedPage,
-        rawId: newId,
-        currentId: newId,
-        x0: tapX - halfW,
-        y0: tapY - halfH,
-        x1: tapX + halfW,
-        y1: tapY + halfH,
-        pageWidth: _pdfPageWidth,
-        pageHeight: _pdfPageHeight,
-        isManualPin: true,
-      );
-
-      await LocalDb.instance.insertOrUpdateManualPin(newPin);
-      final updatedPins = _deduplicatePins(await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage));
-
-      if (!mounted) return;
-      setState(() {
-        _pendingNewLampIdToPlace = null;
-        _pagePins = updatedPins;
-        _lastHighlightedId = newId;
-      });
-
-      await _openLampActionSheet(newPin, prefilledScannedId: newId);
-      return;
-    }
-
-    if (_pendingRelocateBaseId != null) {
-      final targetId = IdUtils.formatMacId(_pendingRelocateBaseId!);
-      final oldPin = await LocalDb.instance.findPinByAnyId(targetId);
-      final now = DateTime.now();
-      final stamp = DateFormat('yyyy-MM-dd HH:mm').format(now);
-      final prefs = await SharedPreferences.getInstance();
-      final author = prefs.getString('author_name') ?? '';
-
-      if (oldPin != null) {
-        final oldStatus = LampStatus(
-          baseId: IdUtils.formatMacId(oldPin.rawId),
-          actualId: _statuses[oldPin.rawId.toLowerCase()]?.actualId ?? '',
-          hasBattery: false,
-          batteryCapacity: '',
-          batteryTech: '',
-          hasModule: false,
-          moduleSpec: '',
-          isDeleted: true,
-          deletedAt: stamp,
-          comment: 'Przeniesiono do ($tapX, $tapY)',
-          author: author,
-          photoLocalPath: '',
-          photoDriveUrl: '',
-          isOutOfBase: oldPin.isManualPin,
-          pdfName: oldPin.pdfName,
-          pageIndex: oldPin.pageIndex,
-          pinX: (oldPin.x0 + oldPin.x1) / 2,
-          pinY: (oldPin.y0 + oldPin.y1) / 2,
-          updatedAt: stamp,
-        );
-        await LocalDb.instance.upsertStatus(oldStatus);
-        await LocalDb.instance.enqueueAction(
-          SyncQueueItem(
-            baseId: oldStatus.baseId,
-            actualId: oldStatus.actualId,
-            hasBattery: false,
-            batteryCapacity: '',
-            batteryTech: '',
-            hasModule: false,
-            moduleSpec: '',
-            isDeleted: true,
-            deletedAt: stamp,
-            comment: 'Przeniesiono do (${tapX.toStringAsFixed(1)}, ${tapY.toStringAsFixed(1)})',
-            author: author,
-            photoLocalPath: '',
-            photoFileName: '',
-            photoTakenAt: stamp,
-            isOutOfBase: oldPin.isManualPin,
-            pdfName: oldPin.pdfName,
-            pageIndex: oldPin.pageIndex,
-            pinX: (oldPin.x0 + oldPin.x1) / 2,
-            pinY: (oldPin.y0 + oldPin.y1) / 2,
-            createdAt: now.toIso8601String(),
-            synced: 0,
-          ),
-        );
-      }
-
-      final newId = oldPin != null ? IdUtils.formatMacId(oldPin.rawId) : targetId;
-      final newPin = LampPin(
-        pdfName: _selectedPdf,
-        pageIndex: _selectedPage,
-        rawId: newId,
-        currentId: targetId != newId ? targetId : '',
-        x0: tapX - 10,
-        y0: tapY - 3.5,
-        x1: tapX + 10,
-        y1: tapY + 3.5,
-        pageWidth: _pdfPageWidth,
-        pageHeight: _pdfPageHeight,
-        isManualPin: true,
-      );
-
-      await LocalDb.instance.insertOrUpdateManualPin(newPin);
-      final updatedPins = _deduplicatePins(await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage));
-
-      if (!mounted) return;
-      setState(() {
-        _pendingRelocateBaseId = null;
-        _pagePins = updatedPins;
-        _lastHighlightedId = newPin.rawId;
-      });
-
-      await _openLampActionSheet(
-        newPin,
-        prefilledScannedId: targetId,
-        initialComment: 'Nowe miejsce po przeniesieniu (poprzednie skreślone)',
-      );
-      return;
-    }
-
-    final closestPin = _hitTestPin(tapX, tapY);
-    if (closestPin != null) {
-      setState(() {
-        _lastHighlightedId = closestPin.rawId;
-        _pendingVerifyPin = null;
-      });
-      await _openLampActionSheet(closestPin);
-    }
-  }
-
-  Future<void> _openLampActionSheet(
-    LampPin pin, {
-    String? prefilledScannedId,
-    String? initialComment,
-  }) async {
-    final existing = _statuses[pin.rawId.toLowerCase()] ??
-        (pin.currentId.isNotEmpty ? _statuses[pin.currentId.toLowerCase()] : null);
-
-    final saved = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      builder: (_) => LampActionSheet(
-        pin: pin,
-        existingStatus: existing,
-        prefilledScannedId: prefilledScannedId,
-        initialComment: initialComment,
-      ),
-    );
-
-    if (saved == true) {
-      setState(() => _lastHighlightedId = pin.rawId);
-      await _reloadAll();
-      GoogleSyncService.instance.flushOfflineQueue().then((_) => _reloadAll()).catchError((_) {});
-    }
-  }
-
-  Future<void> _triggerManualSync() async {
-    if (_isSyncing) return;
-    setState(() => _isSyncing = true);
     try {
-      final msg = await GoogleSyncService.instance.flushOfflineQueue();
-      await _reloadAll();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      final acc = await GoogleSyncService.instance.signInInteractive();
+      setState(() {
+        if (acc != null) {
+          _googleEmail = acc.email;
+          _statusLog = 'Połączono z kontem Google: ${acc.email}';
+        } else {
+          _statusLog = 'Anulowano logowanie Google.';
+        }
+      });
+    } catch (e, st) {
+      await _recordError(e, st);
+      setState(() => _statusLog = 'Błąd logowania Google: $e');
+    } finally {
+      setState(() => _busy = false);
+    }
+  }
+
+  Future<DriveItemInfo?> _showDrivePickerDialog({
+    required String title,
+    required List<DriveItemInfo> items,
+    required IconData itemIcon,
+  }) async {
+    String query = '';
+    return showDialog<DriveItemInfo>(
+      context: context,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            final filtered = items
+                .where((it) => it.name.toLowerCase().contains(query.toLowerCase()))
+                .toList();
+            return AlertDialog(
+              title: Text(title),
+              content: SizedBox(
+                width: double.maxFinite,
+                height: 380,
+                child: Column(
+                  children: [
+                    TextField(
+                      decoration: const InputDecoration(
+                        hintText: 'Filtruj po nazwie...',
+                        prefixIcon: Icon(Icons.search),
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      onChanged: (v) => setDialogState(() => query = v),
+                    ),
+                    const SizedBox(height: 8),
+                    Expanded(
+                      child: filtered.isEmpty
+                          ? const Center(child: Text('Brak pasujących pozycji na Dysku Google.'))
+                          : ListView.separated(
+                              itemCount: filtered.length,
+                              separatorBuilder: (_, __) => const Divider(height: 1),
+                              itemBuilder: (_, idx) {
+                                final it = filtered[idx];
+                                return ListTile(
+                                  dense: true,
+                                  leading: Icon(
+                                    itemIcon,
+                                    color: it.isShared ? Colors.indigo : Colors.blueGrey,
+                                  ),
+                                  title: Text(it.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                  subtitle: Text(
+                                    it.isShared ? 'Udostępniony dla Ciebie' : 'Mój dysk',
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                                  onTap: () => Navigator.of(ctx).pop(it),
+                                );
+                              },
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(null),
+                  child: const Text('Anuluj'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _pickDriveFolder({required bool forPhotos}) async {
+    setState(() {
+      _busy = true;
+      _statusLog = 'Pobieranie listy folderów z Dysku Google...';
+    });
+    try {
+      final folders = await GoogleSyncService.instance.listDriveFolders();
+      if (!mounted) return;
+      setState(() => _busy = false);
+
+      final picked = await _showDrivePickerDialog(
+        title: forPhotos ? 'Wybierz folder na zdjęcia' : 'Wybierz folder na pliki Excel',
+        items: folders,
+        itemIcon: Icons.folder,
+      );
+      if (picked != null && mounted) {
+        final prefs = await SharedPreferences.getInstance();
+        setState(() {
+          if (forPhotos) {
+            _photosFolderIdCtrl.text = picked.id;
+            _photosFolderName = picked.name;
+          } else {
+            _folderIdCtrl.text = picked.id;
+            _folderName = picked.name;
+            if (_photosFolderIdCtrl.text.trim().isEmpty) {
+              _photosFolderIdCtrl.text = picked.id;
+              _photosFolderName = picked.name;
+            }
+          }
+          _statusLog = 'Wybrano folder: ${picked.name}';
+        });
+        await prefs.setString('drive_folder_id', _folderIdCtrl.text.trim());
+        await prefs.setString('drive_folder_name', _folderName);
+        await prefs.setString('photos_folder_id', _photosFolderIdCtrl.text.trim());
+        await prefs.setString('photos_folder_name', _photosFolderName);
       }
     } catch (e, st) {
-      await GoogleSyncService.saveLastError('$e\n\n--- STACKTRACE ---\n$st');
+      await _recordError(e, st);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Błąd synchronizacji: $e (szczegóły w Ustawieniach)'),
-            action: SnackBarAction(
-              label: 'Ustawienia',
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const SettingsScreen()),
-              ),
-            ),
-          ),
-        );
+        setState(() {
+          _busy = false;
+          _statusLog = 'Błąd pobierania folderów: $e';
+        });
       }
-    } finally {
-      if (mounted) setState(() => _isSyncing = false);
     }
   }
 
-  Widget _buildMapBackground(double offsetX, double offsetY, double renderedW, double renderedH) {
-    final filter = _currentZoom >= 2.2 ? FilterQuality.none : FilterQuality.medium;
-
-    final List<Widget> bgLayers = [
-      Positioned(
-        left: offsetX,
-        top: offsetY,
-        width: renderedW,
-        height: renderedH,
-        child: Container(color: Colors.white),
-      ),
-    ];
-
-    if (_gridRows > 0 && _gridCols > 0 && _tileGrid.length == _gridRows) {
-      final double qW = renderedW / _gridCols;
-      final double qH = renderedH / _gridRows;
-
-      for (int r = 0; r < _gridRows; r++) {
-        for (int c = 0; c < _gridCols; c++) {
-          final bytes = _tileGrid[r][c];
-          if (bytes == null) continue;
-          bgLayers.add(
-            Positioned(
-              left: offsetX + c * qW,
-              top: offsetY + r * qH,
-              width: qW + 0.5,
-              height: qH + 0.5,
-              child: Image.memory(
-                bytes,
-                fit: BoxFit.fill,
-                filterQuality: filter,
-              ),
-            ),
-          );
-        }
+  Future<void> _pickBaseExcelFromDrive() async {
+    setState(() {
+      _busy = true;
+      _statusLog = 'Pobieranie listy plików Excel (.xlsx) z Dysku Google...';
+    });
+    try {
+      final folderId = _folderIdCtrl.text.trim();
+      var files = await GoogleSyncService.instance.listExcelFiles(insideFolderId: folderId);
+      if (files.isEmpty && folderId.isNotEmpty) {
+        files = await GoogleSyncService.instance.listExcelFiles();
       }
-      return Stack(children: bgLayers);
-    }
+      if (!mounted) return;
+      setState(() => _busy = false);
 
-    if (_fallbackPngBytes != null) {
-      bgLayers.add(
-        Positioned(
-          left: offsetX,
-          top: offsetY,
-          width: renderedW,
-          height: renderedH,
-          child: Image.memory(
-            _fallbackPngBytes!,
-            fit: BoxFit.fill,
-            filterQuality: filter,
-          ),
-        ),
+      final picked = await _showDrivePickerDialog(
+        title: 'Wybierz bazowy plik Excel (.xlsx)',
+        items: files,
+        itemIcon: Icons.table_chart,
       );
-      return Stack(children: bgLayers);
+      if (picked != null && mounted) {
+        final prefs = await SharedPreferences.getInstance();
+        setState(() {
+          _baseExcelIdCtrl.text = picked.id;
+          _baseExcelName = picked.name;
+          _statusLog = 'Wybrano plik Excel: ${picked.name}';
+        });
+        await prefs.setString('base_excel_id', picked.id);
+        await prefs.setString('base_excel_name', picked.name);
+      }
+    } catch (e, st) {
+      await _recordError(e, st);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _statusLog = 'Błąd pobierania plików Excel: $e';
+        });
+      }
     }
+  }
 
-    return Stack(children: bgLayers);
+  double _computeSafeDpi(Uint8List pdfBytes) {
+    try {
+      final doc = PdfDocument(inputBytes: pdfBytes);
+      if (doc.pages.count == 0) {
+        doc.dispose();
+        return 105.0;
+      }
+      final page = doc.pages[0];
+      final double maxPts = math.max(page.size.width, page.size.height);
+      doc.dispose();
+
+      // Bezpieczny budżet 2600 px na dłuższym boku: dobra ostrość bez ryzyka OOM na Androidzie
+      final double calculatedDpi = (2600.0 / maxPts) * 72.0;
+      return calculatedDpi.clamp(95.0, 125.0);
+    } catch (_) {
+      return 105.0;
+    }
+  }
+
+  Future<void> _saveSixJpegTiles(
+    Uint8List? rgbaBytes,
+    int fullW,
+    int fullH,
+    String pdfDirPath,
+    String pdfName,
+  ) async {
+    if (rgbaBytes == null) return;
+    img.Image? fullImage = img.Image.fromBytes(
+      width: fullW,
+      height: fullH,
+      bytes: rgbaBytes.buffer,
+      numChannels: 4,
+      order: img.ChannelOrder.rgba,
+    );
+    rgbaBytes = null;
+
+    const int rows = 2;
+    const int cols = 3;
+    for (int row = 0; row < rows; row++) {
+      for (int col = 0; col < cols; col++) {
+        final int x = (col * fullW) ~/ cols;
+        final int y = (row * fullH) ~/ rows;
+        final int w = ((col + 1) * fullW) ~/ cols - x;
+        final int h = ((row + 1) * fullH) ~/ rows - y;
+
+        img.Image? tile = img.copyCrop(fullImage!, x: x, y: y, width: w, height: h);
+
+        img.Image? whiteBg = img.Image(width: w, height: h, numChannels: 3);
+        img.fill(whiteBg, color: img.ColorRgb8(255, 255, 255));
+        img.compositeImage(whiteBg, tile);
+        tile = null;
+
+        Uint8List? jpgBytes = img.encodeJpg(whiteBg, quality: 88);
+        whiteBg = null;
+
+        final tilePath = p.join(pdfDirPath, '${pdfName}_p0_s3x2_${row}_$col.jpg');
+        await File(tilePath).writeAsBytes(jpgBytes, flush: true);
+        jpgBytes = null;
+        await Future.delayed(const Duration(milliseconds: 50));
+      }
+    }
+    fullImage = null;
+  }
+
+  Future<void> _pickPdfPlans() async {
+    final res = await FilePicker.platform.pickFiles(
+      allowMultiple: true,
+      type: FileType.custom,
+      allowedExtensions: ['pdf'],
+    );
+    if (res == null || res.files.isEmpty) return;
+
+    setState(() {
+      _busy = true;
+      _statusLog = 'Krok 1/3: Kopiowanie plików PDF...';
+    });
+
+    try {
+      final appDir = await getApplicationDocumentsDirectory();
+      final pdfDir = Directory(p.join(appDir.path, 'rzuty_pdf'));
+      if (!pdfDir.existsSync()) pdfDir.createSync(recursive: true);
+
+      final List<String> names = List.from(_loadedPdfs);
+      int totalPins = 0;
+
+      for (int i = 0; i < res.files.length; i++) {
+        final f = res.files[i];
+        if (f.path == null) continue;
+
+        final destPath = p.join(pdfDir.path, f.name);
+        await File(f.path!).copy(destPath);
+
+        if (!mounted) return;
+        setState(() => _statusLog = 'Krok 2/3 (${i + 1}/${res.files.length}): Indeksowanie numerów w ${f.name}...');
+        await Future.delayed(const Duration(milliseconds: 40));
+
+        final int count = await PdfIndexerService.indexPdfFile(destPath, f.name);
+        totalPins += count;
+
+        if (!mounted) return;
+        setState(() => _statusLog = 'Krok 3/3 (${i + 1}/${res.files.length}): Renderowanie podglądu (3x2 JPG) dla ${f.name}...');
+        await Future.delayed(const Duration(milliseconds: 40));
+
+        for (int r = 0; r < 3; r++) {
+          for (int c = 0; c < 4; c++) {
+            final stale4x3 = File(p.join(pdfDir.path, '${f.name}_p0_s4x3_${r}_$c.png'));
+            if (stale4x3.existsSync()) await stale4x3.delete();
+          }
+        }
+        for (int r = 0; r < 2; r++) {
+          for (int c = 0; c < 3; c++) {
+            final stale3x2Png = File(p.join(pdfDir.path, '${f.name}_p0_s3x2_${r}_$c.png'));
+            if (stale3x2Png.existsSync()) await stale3x2Png.delete();
+            final staleJpg = File(p.join(pdfDir.path, '${f.name}_p0_s3x2_${r}_$c.jpg'));
+            if (staleJpg.existsSync()) await staleJpg.delete();
+          }
+        }
+
+        Uint8List? pdfBytes = await File(destPath).readAsBytes();
+        final dpi = _computeSafeDpi(pdfBytes);
+
+        await for (final raster in Printing.raster(pdfBytes, pages: [0], dpi: dpi)) {
+          pdfBytes = null;
+          Uint8List? rgba = raster.pixels;
+          final w = raster.width;
+          final h = raster.height;
+          await _saveSixJpegTiles(rgba, w, h, pdfDir.path, f.name);
+          rgba = null;
+          break;
+        }
+
+        if (!names.contains(f.name)) names.add(f.name);
+      }
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList('loaded_pdfs', names);
+
+      if (!mounted) return;
+      setState(() {
+        _loadedPdfs = names;
+        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano 6 kafelków podglądu (3x2 JPG).';
+      });
+    } catch (e, st) {
+      await _recordError(e, st);
+      if (mounted) setState(() => _statusLog = 'Błąd przetwarzania PDF: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _saveAndSync() async {
+    setState(() {
+      _busy = true;
+      _statusLog = 'Zapisywanie ustawień i synchronizacja stanu z Excela na Dysku Google...';
+    });
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('author_name', _authorCtrl.text.trim());
+      await prefs.setString('drive_folder_id', _folderIdCtrl.text.trim());
+      await prefs.setString(
+        'photos_folder_id',
+        _photosFolderIdCtrl.text.trim().isEmpty ? _folderIdCtrl.text.trim() : _photosFolderIdCtrl.text.trim(),
+      );
+      await prefs.setString('base_excel_id', _baseExcelIdCtrl.text.trim());
+
+      String drawingSyncInfo = '';
+      if (_loadedPdfs.isNotEmpty) {
+        try {
+          drawingSyncInfo = '${await GoogleSyncService.instance.updateDrawingNamesInExcel()}\n';
+        } catch (_) {}
+      }
+
+      final syncMsg = await GoogleSyncService.instance.pullExcelStateToLocal();
+      setState(() => _statusLog = '$drawingSyncInfo$syncMsg');
+    } catch (e, st) {
+      await _recordError(e, st);
+      setState(() => _statusLog = 'Błąd połączenia z Google Drive: $e');
+    } finally {
+      setState(() => _busy = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final highlightedStatus = _lastHighlightedId != null
-        ? _statuses[_lastHighlightedId!.toLowerCase()]
-        : null;
-
     return Scaffold(
-      appBar: AppBar(
-        title: Text('Audyt (${_pagePins.length})'),
-        actions: [
-          if (_lastHighlightedId != null)
-            IconButton(
-              tooltip: 'Wycentruj na: $_lastHighlightedId',
-              icon: const Icon(Icons.my_location, color: Colors.blue),
-              onPressed: () {
-                final pin = _pagePins.where((p) => p.rawId == _lastHighlightedId).firstOrNull;
-                if (pin != null) _zoomToPin(pin);
-              },
+      appBar: AppBar(title: const Text('Ustawienia i Synchronizacja')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          const Text('1. Operator (wpisywany do kolumny Autor w Excelu)', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 6),
+          TextField(
+            controller: _authorCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Imię / Nazwa operatora (np. Marcin lub Dominik)',
+              border: OutlineInputBorder(),
             ),
-          IconButton(
-            tooltip: _deleteMode ? 'Wyłącz tryb skreślania' : 'Skreśl lampę z planu',
-            icon: Icon(
-              Icons.cancel_presentation,
-              color: _deleteMode ? Colors.red : null,
-            ),
-            onPressed: () {
-              setState(() {
-                _deleteMode = !_deleteMode;
-                _pendingVerifyPin = null;
-                _pendingNewLampIdToPlace = null;
-                _pendingRelocateBaseId = null;
-              });
-            },
           ),
-          Stack(
-            alignment: Alignment.center,
+          const SizedBox(height: 18),
+
+          const Text('2. Czyste pliki PDF z rzutami kondygnacji', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 6),
+          ElevatedButton.icon(
+            onPressed: _busy ? null : _pickPdfPlans,
+            icon: const Icon(Icons.picture_as_pdf),
+            label: const Text('Dodaj / Przeindeksuj pliki PDF'),
+          ),
+          if (_loadedPdfs.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text('Wczytane rzuty: ${_loadedPdfs.join(", ")}', style: const TextStyle(color: Colors.green)),
+            ),
+          const SizedBox(height: 18),
+
+          const Text('3. Konto Google Drive (Twoja przestrzeń Google One)', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 6),
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: _googleEmail.isNotEmpty ? Colors.green.shade700 : Colors.blue.shade700,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: _busy ? null : _handleGoogleSignIn,
+            icon: const Icon(Icons.account_circle),
+            label: Text(_googleEmail.isNotEmpty ? 'Zalogowano: $_googleEmail' : 'Zaloguj przez Google'),
+          ),
+          const SizedBox(height: 12),
+
+          OutlinedButton.icon(
+            onPressed: _busy ? null : () => _pickDriveFolder(forPhotos: false),
+            icon: const Icon(Icons.folder_open),
+            label: Text(
+              _folderName.isNotEmpty
+                  ? 'Folder Excel: $_folderName'
+                  : 'Wybierz folder na pliki Excel z Dysku Google',
+            ),
+          ),
+          const SizedBox(height: 8),
+
+          OutlinedButton.icon(
+            onPressed: _busy ? null : () => _pickDriveFolder(forPhotos: true),
+            icon: const Icon(Icons.photo_library_outlined),
+            label: Text(
+              _photosFolderName.isNotEmpty
+                  ? 'Folder zdjęć: $_photosFolderName'
+                  : 'Wybierz folder na zdjęcia (opcjonalnie)',
+            ),
+          ),
+          const SizedBox(height: 8),
+
+          OutlinedButton.icon(
+            onPressed: _busy ? null : _pickBaseExcelFromDrive,
+            icon: const Icon(Icons.table_view),
+            label: Text(
+              _baseExcelName.isNotEmpty
+                  ? 'Plik Excel: $_baseExcelName'
+                  : 'Wybierz plik Excel (.xlsx) z Dysku Google',
+            ),
+          ),
+
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: const Text('Zaawansowane: podgląd / ręczne ID zasobów Google Drive', style: TextStyle(fontSize: 13)),
             children: [
-              IconButton(
-                tooltip: 'Synchronizuj z Google Drive',
-                icon: _isSyncing
-                    ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Icon(Icons.cloud_upload),
-                onPressed: _triggerManualSync,
-              ),
-              if (_pendingSyncCount > 0)
-                Positioned(
-                  right: 6,
-                  top: 6,
-                  child: Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
-                    child: Text('$_pendingSyncCount', style: const TextStyle(color: Colors.white, fontSize: 10)),
-                  ),
+              const SizedBox(height: 6),
+              TextField(
+                controller: _folderIdCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'ID folderu na pliki Excel',
+                  border: OutlineInputBorder(),
+                  isDense: true,
                 ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _photosFolderIdCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'ID folderu na zdjęcia',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _baseExcelIdCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'ID pliku Excel (.xlsx)',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 8),
             ],
           ),
-          IconButton(
-            tooltip: 'Ustawienia',
-            icon: const Icon(Icons.settings),
-            onPressed: () async {
-              await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
-              await _reloadAll();
-            },
+
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.green.shade50,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: Colors.green.shade200),
+            ),
+            child: const Text(
+              'Pliki dzienne tworzone są łańcuchowo według maski Baza_YYYY-MM-DD.xlsx '
+              '(w ramach jednego dnia nadpisujemy ten sam plik, a kolejnego dnia powstaje nowy na bazie poprzedniego).',
+              style: TextStyle(fontSize: 12, color: Colors.black87),
+            ),
           ),
-        ],
-      ),
-      body: Column(
-        children: [
-          if (_pdfNames.isNotEmpty)
-            Container(
-              color: Colors.grey.shade200,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              child: DropdownButton<String>(
-                isExpanded: true,
-                value: _pdfNames.contains(_selectedPdf) ? _selectedPdf : _pdfNames.first,
-                items: _pdfNames.map((n) => DropdownMenuItem(value: n, child: Text(n, overflow: TextOverflow.ellipsis))).toList(),
-                onChanged: (val) async {
-                  if (val == null) return;
-                  setState(() {
-                    _selectedPdf = val;
-                    _selectedPage = 0;
-                    _pendingVerifyPin = null;
-                  });
-                  _transformCtrl.value = Matrix4.identity();
-                  await _loadPdfPageVisuals(val, 0);
-                },
-              ),
-            ),
+          const SizedBox(height: 18),
 
-          if (_pdfNames.isNotEmpty)
+          ElevatedButton.icon(
+            style: ElevatedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14)),
+            onPressed: _busy ? null : _saveAndSync,
+            icon: _busy
+                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.sync),
+            label: const Text('ZAPISZ USTAWIENIA I POBIERZ STAN Z EXCELA'),
+          ),
+          if (_statusLog.isNotEmpty) ...[
+            const SizedBox(height: 12),
             Container(
-              color: Colors.indigo.shade50,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _searchCtrl,
-                      decoration: const InputDecoration(
-                        hintText: 'Wyszukaj kod oprawy (wpisz ręcznie)...',
-                        isDense: true,
-                        filled: true,
-                        fillColor: Colors.white,
-                        border: OutlineInputBorder(),
-                        contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                      ),
-                      onSubmitted: (val) => _locateIdOnMap(val, openSheetAfter: false),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: Colors.blueGrey.shade50, borderRadius: BorderRadius.circular(8)),
+              child: Text(_statusLog, style: const TextStyle(fontSize: 13)),
+            ),
+          ],
+
+          const SizedBox(height: 18),
+          ExpansionTile(
+            initiallyExpanded: _lastErrorLog.isNotEmpty,
+            tilePadding: EdgeInsets.zero,
+            title: const Text(
+              'Ostatni błąd i stacktrace (do skopiowania)',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.red),
+            ),
+            children: [
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.red.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.red.shade200),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SelectableText(
+                      _lastErrorLog.isNotEmpty ? _lastErrorLog : 'Brak zapisanych błędów.',
+                      style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  IconButton.filled(
-                    tooltip: 'Szukaj na planie',
-                    onPressed: () => _locateIdOnMap(_searchCtrl.text, openSheetAfter: false),
-                    icon: const Icon(Icons.search),
-                  ),
-                  const SizedBox(width: 4),
-                  IconButton.filledTonal(
-                    tooltip: 'Skanuj kod z oprawy',
-                    onPressed: () => _startScanFlow(openSheetDirect: false),
-                    icon: const Icon(Icons.qr_code_scanner),
-                  ),
-                ],
-              ),
-            ),
-
-          if (_deleteMode)
-            Container(
-              width: double.infinity,
-              color: Colors.red.shade800,
-              padding: const EdgeInsets.all(8),
-              child: Row(
-                children: [
-                  const Icon(Icons.block, color: Colors.white),
-                  const SizedBox(width: 8),
-                  const Expanded(
-                    child: Text(
-                      'Dotknij na planie lampę, którą chcesz skreślić na czerwono',
-                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close, color: Colors.white),
-                    onPressed: () => setState(() => _deleteMode = false),
-                  ),
-                ],
-              ),
-            ),
-
-          if (_pendingVerifyPin != null)
-            Container(
-              width: double.infinity,
-              color: Colors.blue.shade900,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Oprawa: ${_pendingVerifyPin!.rawId}'
-                    '${highlightedStatus != null && highlightedStatus.hasBattery ? " • Bateria: ${highlightedStatus.batteryCapacity}" : ""}'
-                    '${highlightedStatus != null && highlightedStatus.hasModule ? " • Moduł: ${highlightedStatus.moduleSpec.isNotEmpty ? highlightedStatus.moduleSpec : "OK"}" : ""}',
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.green,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    const SizedBox(height: 8),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        TextButton.icon(
+                          onPressed: _lastErrorLog.isEmpty
+                              ? null
+                              : () async {
+                                  await Clipboard.setData(ClipboardData(text: _lastErrorLog));
+                                  if (!mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(content: Text('Skopiowano log błędu do schowka.')),
+                                  );
+                                },
+                          icon: const Icon(Icons.copy, size: 16),
+                          label: const Text('Kopiuj błąd'),
                         ),
-                        icon: const Icon(Icons.check, size: 16),
-                        label: const Text('Szczegóły / Edytuj', style: TextStyle(fontSize: 12)),
-                        onPressed: () async {
-                          final pin = _pendingVerifyPin!;
-                          final scanned = _pendingVerifyScannedId;
-                          setState(() => _pendingVerifyPin = null);
-                          await _openLampActionSheet(pin, prefilledScannedId: scanned);
-                        },
-                      ),
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.amberAccent,
-                          side: const BorderSide(color: Colors.amberAccent),
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        TextButton.icon(
+                          onPressed: _lastErrorLog.isEmpty
+                              ? null
+                              : () async {
+                                  await GoogleSyncService.clearLastError();
+                                  if (mounted) setState(() => _lastErrorLog = '');
+                                },
+                          icon: const Icon(Icons.delete_outline, size: 16),
+                          label: const Text('Wyczyść'),
                         ),
-                        icon: const Icon(Icons.wrong_location, size: 16),
-                        label: const Text('Złe miejsce / skreśl stare', style: TextStyle(fontSize: 12)),
-                        onPressed: () {
-                          final pin = _pendingVerifyPin!;
-                          setState(() {
-                            _pendingRelocateBaseId = pin.rawId;
-                            _pendingVerifyPin = null;
-                          });
-                        },
-                      ),
-                      TextButton(
-                        onPressed: () => setState(() => _pendingVerifyPin = null),
-                        child: const Text('Ukryj', style: TextStyle(color: Colors.white70, fontSize: 12)),
-                      ),
-                    ],
-                  ),
-                ],
+                      ],
+                    ),
+                  ],
+                ),
               ),
-            ),
-
-          if (_pendingNewLampIdToPlace != null)
-            Container(
-              width: double.infinity,
-              color: Colors.amber.shade800,
-              padding: const EdgeInsets.all(8),
-              child: Row(
-                children: [
-                  const Icon(Icons.touch_app, color: Colors.white),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Dotknij na rzucie miejsce nowej oprawy $_pendingNewLampIdToPlace',
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close, color: Colors.white),
-                    onPressed: () => setState(() => _pendingNewLampIdToPlace = null),
-                  ),
-                ],
-              ),
-            ),
-
-          if (_pendingRelocateBaseId != null)
-            Container(
-              width: double.infinity,
-              color: Colors.deepOrange.shade800,
-              padding: const EdgeInsets.all(8),
-              child: Row(
-                children: [
-                  const Icon(Icons.edit_location_alt, color: Colors.white),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Dotknij nowe miejsce dla oprawy $_pendingRelocateBaseId (stare zostanie skreślone)',
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close, color: Colors.white),
-                    onPressed: () => setState(() => _pendingRelocateBaseId = null),
-                  ),
-                ],
-              ),
-            ),
-
-          Expanded(
-            child: _pdfNames.isEmpty
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.map_outlined, size: 64, color: Colors.grey),
-                          const SizedBox(height: 12),
-                          const Text('Brak wczytanych rzutów PDF.\nWejdź w Ustawienia i dodaj pliki PDF.', textAlign: TextAlign.center),
-                          const SizedBox(height: 16),
-                          ElevatedButton.icon(
-                            onPressed: () async {
-                              await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
-                              await _reloadAll();
-                            },
-                            icon: const Icon(Icons.settings),
-                            label: const Text('Otwórz Ustawienia'),
-                          ),
-                        ],
-                      ),
-                    ),
-                  )
-                : GestureDetector(
-                    key: _mapStackKey,
-                    onTapUp: _handleTapOnMap,
-                    onLongPressStart: _handleLongPressOnMap,
-                    child: InteractiveViewer(
-                      transformationController: _transformCtrl,
-                      minScale: 0.8,
-                      maxScale: 24.0,
-                      child: LayoutBuilder(
-                        builder: (context, constraints) {
-                          final viewW = constraints.maxWidth;
-                          final viewH = constraints.maxHeight;
-                          final fitScale = (viewW / _pdfPageWidth) < (viewH / _pdfPageHeight)
-                              ? (viewW / _pdfPageWidth)
-                              : (viewH / _pdfPageHeight);
-
-                          final renderedW = _pdfPageWidth * fitScale;
-                          final renderedH = _pdfPageHeight * fitScale;
-                          final offsetX = (viewW - renderedW) / 2;
-                          final offsetY = (viewH - renderedH) / 2;
-
-                          return Stack(
-                            children: [
-                              _buildMapBackground(offsetX, offsetY, renderedW, renderedH),
-                              Positioned(
-                                left: offsetX,
-                                top: offsetY,
-                                width: renderedW,
-                                height: renderedH,
-                                child: CustomPaint(
-                                  painter: _PinsOverlayPainter(
-                                    pins: _pagePins,
-                                    statuses: _statuses,
-                                    scale: fitScale,
-                                    zoom: _currentZoom,
-                                    lastHighlightedId: _lastHighlightedId,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          );
-                        },
-                      ),
-                    ),
-                  ),
+            ],
           ),
         ],
       ),
     );
   }
-}
-
-class _PinsOverlayPainter extends CustomPainter {
-  final List<LampPin> pins;
-  final LampStatusMap statuses;
-  final double scale;
-  final double zoom;
-  final String? lastHighlightedId;
-
-  _PinsOverlayPainter({
-    required this.pins,
-    required this.statuses,
-    required this.scale,
-    required this.zoom,
-    this.lastHighlightedId,
-  });
-
-  double _fittedFontSize({
-    required String text,
-    required double maxTextSpan,
-    required double maxHeightSpan,
-  }) {
-    final int len = text.trim().isEmpty ? 1 : text.trim().length;
-    final double byHeight = maxHeightSpan * 0.78;
-    final double byWidth = (maxTextSpan / len) * 1.68;
-    return (byHeight < byWidth ? byHeight : byWidth).clamp(0.7, 5.5);
-  }
-
-  void _drawLabelBadge({
-    required Canvas canvas,
-    required String text,
-    required Offset center,
-    required Rect box,
-    required bool isVertical,
-    required Color textColor,
-    required Color borderColor,
-    required bool withWhiteBg,
-    required double safeZoom,
-  }) {
-    if (text.trim().isEmpty) return;
-
-    final double baseAlong = isVertical ? box.height.abs() : box.width.abs();
-    final double baseAcross = isVertical ? box.width.abs() : box.height.abs();
-
-    final double maxTextSpan = (baseAlong * 1.35).clamp(18.0, 220.0);
-    final double maxHeightSpan = (baseAcross * 1.25).clamp(2.5, 16.0);
-    final double fontSize = _fittedFontSize(
-      text: text,
-      maxTextSpan: maxTextSpan,
-      maxHeightSpan: maxHeightSpan,
-    );
-
-    final tp = TextPainter(
-      text: TextSpan(
-        text: text,
-        style: TextStyle(
-          color: textColor,
-          fontSize: fontSize,
-          fontWeight: FontWeight.w700,
-          height: 1.0,
-        ),
-      ),
-      textDirection: ui.TextDirection.ltr,
-      textAlign: TextAlign.center,
-      maxLines: 1,
-    )..layout(maxWidth: maxTextSpan);
-
-    final double padX = (0.8 / safeZoom).clamp(0.2, 2.0);
-    final double padY = (0.4 / safeZoom).clamp(0.15, 1.2);
-    final double bgW = tp.width + padX * 2;
-    final double bgH = tp.height + padY * 2;
-
-    if (isVertical) {
-      canvas.save();
-      canvas.translate(center.dx, center.dy);
-      canvas.rotate(-1.57079632679);
-      if (withWhiteBg) {
-        final bgRect = Rect.fromCenter(center: Offset.zero, width: bgW, height: bgH);
-        canvas.drawRect(bgRect, Paint()..color = Colors.white.withOpacity(0.95));
-        canvas.drawRect(
-          bgRect,
-          Paint()
-            ..color = borderColor
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = (0.7 / safeZoom).clamp(0.15, 1.2),
-        );
-      }
-      tp.paint(canvas, Offset(-tp.width / 2.0, -tp.height / 2.0));
-      canvas.restore();
-    } else {
-      if (withWhiteBg) {
-        final bgRect = Rect.fromCenter(center: center, width: bgW, height: bgH);
-        canvas.drawRect(bgRect, Paint()..color = Colors.white.withOpacity(0.95));
-        canvas.drawRect(
-          bgRect,
-          Paint()
-            ..color = borderColor
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = (0.7 / safeZoom).clamp(0.15, 1.2),
-        );
-      }
-      tp.paint(canvas, Offset(center.dx - tp.width / 2.0, center.dy - tp.height / 2.0));
-    }
-  }
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final safeZoom = zoom.clamp(1.0, 24.0);
-    final bool showOriginalLabels = safeZoom >= 2.0;
-    final bool showWhiteBadgeBg = safeZoom >= 4.0;
-
-    for (final pin in pins) {
-      final st = statuses[pin.rawId.toLowerCase()] ??
-          (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null);
-
-      final double rawW = (pin.x1 - pin.x0).abs() * scale;
-      final double rawH = (pin.y1 - pin.y0).abs() * scale;
-      final bool isVertical = rawH > (rawW * 1.2);
-
-      final rect = Rect.fromLTRB(
-        pin.x0 * scale - 0.5,
-        pin.y0 * scale - 0.5,
-        pin.x1 * scale + 0.5,
-        pin.y1 * scale + 0.5,
-      );
-
-      final isLast = lastHighlightedId != null &&
-          (pin.rawId.toLowerCase() == lastHighlightedId!.toLowerCase() ||
-              pin.currentId.toLowerCase() == lastHighlightedId!.toLowerCase());
-
-      final bool hasCustomId = st != null && st.actualId.isNotEmpty && st.actualId.toLowerCase() != 'brak';
-      final displayId = hasCustomId ? st.actualId : pin.rawId;
-
-      if (st != null && st.isDeleted) {
-        final delStroke = Paint()
-          ..color = Colors.red
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.4 / safeZoom;
-        canvas.drawRect(rect, delStroke);
-        canvas.drawLine(rect.topLeft, rect.bottomRight, delStroke);
-        canvas.drawLine(rect.bottomLeft, rect.topRight, delStroke);
-        continue;
-      }
-
-      // Oba: bateria + moduł -> podwójna ramka (fiolet na zewnątrz, czerwień wewnątrz) bez wypełnienia
-      if (st != null && st.hasBattery && st.hasModule) {
-        final double inset = (1.3 / safeZoom).clamp(0.4, rect.shortestSide * 0.22);
-        final innerRect = rect.deflate(inset);
-
-        canvas.drawRect(
-          rect,
-          Paint()
-            ..color = const Color(0xFF9C27B0)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.2 / safeZoom,
-        );
-        if (!innerRect.isEmpty) {
-          canvas.drawRect(
-            innerRect,
-            Paint()
-              ..color = const Color(0xFFD32F2F)
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = 1.1 / safeZoom,
-          );
-        }
-        if (isLast) {
-          canvas.drawRect(
-            rect.inflate(1.4 / safeZoom),
-            Paint()
-              ..color = Colors.cyan
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = 1.6 / safeZoom,
-          );
-        }
-        if (safeZoom >= 1.6 || isLast) {
-          _drawLabelBadge(
-            canvas: canvas,
-            text: displayId,
-            center: rect.center,
-            box: rect,
-            isVertical: isVertical,
-            textColor: const Color(0xFF4A148C),
-            borderColor: const Color(0xFF9C27B0),
-            withWhiteBg: showWhiteBadgeBg || isLast,
-            safeZoom: safeZoom,
-          );
-        }
-        continue;
-      }
-
-      final bool onlyComment = st != null &&
-          !st.hasBattery &&
-          !st.hasModule &&
-          st.comment.trim().isNotEmpty;
-
-      final bool hasStatusOrHighlight = isLast ||
-          hasCustomId ||
-          pin.isManualPin ||
-          (st != null && (st.hasBattery || st.hasModule || onlyComment));
-
-      if (!hasStatusOrHighlight) {
-        // Nieruszana oprawa: brak obrysu ramki, tekst widoczny od mniejszego przybliżenia,
-        // a od dużego przybliżenia na białym tle dopasowanym do tekstu
-        if (showOriginalLabels) {
-          _drawLabelBadge(
-            canvas: canvas,
-            text: displayId,
-            center: rect.center,
-            box: rect,
-            isVertical: isVertical,
-            textColor: const Color(0xFFB71C1C),
-            borderColor: const Color(0xFFB71C1C),
-            withWhiteBg: showWhiteBadgeBg,
-            safeZoom: safeZoom,
-          );
-        }
-        continue;
-      }
-
-      Color borderColor;
-      Color textColor;
-      if (st != null && st.hasBattery) {
-        borderColor = const Color(0xFF9C27B0);
-        textColor = const Color(0xFF6A1B9A);
-      } else if (st != null && st.hasModule) {
-        borderColor = const Color(0xFFD32F2F);
-        textColor = const Color(0xFFB71C1C);
-      } else if (onlyComment) {
-        borderColor = const Color(0xFF2E7D32);
-        textColor = const Color(0xFF1B5E20);
-      } else {
-        borderColor = isLast ? Colors.cyan : const Color(0xFFD32F2F);
-        textColor = const Color(0xFFB71C1C);
-      }
-
-      canvas.drawRect(
-        rect,
-        Paint()
-          ..color = borderColor
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.1 / safeZoom,
-      );
-
-      if (isLast) {
-        canvas.drawRect(
-          rect.inflate(1.3 / safeZoom),
-          Paint()
-            ..color = Colors.cyan
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.6 / safeZoom,
-        );
-      }
-
-      if (showOriginalLabels || hasCustomId || pin.isManualPin || isLast) {
-        _drawLabelBadge(
-          canvas: canvas,
-          text: displayId,
-          center: rect.center,
-          box: rect,
-          isVertical: isVertical,
-          textColor: textColor,
-          borderColor: borderColor,
-          withWhiteBg: showWhiteBadgeBg || isLast,
-          safeZoom: safeZoom,
-        );
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _PinsOverlayPainter oldDelegate) => true;
 }
