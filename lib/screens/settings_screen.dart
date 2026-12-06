@@ -263,17 +263,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final doc = PdfDocument(inputBytes: pdfBytes);
       if (doc.pages.count == 0) {
         doc.dispose();
-        return 140.0;
+        return 115.0;
       }
       final page = doc.pages[0];
       final double maxPts = math.max(page.size.width, page.size.height);
       doc.dispose();
 
-      // Wyższa rozdzielczość dla ostrości linii CAD i napisów przy dużym zbliżeniu
-      final double calculatedDpi = (4600.0 / maxPts) * 72.0;
-      return calculatedDpi.clamp(110.0, 185.0);
+      // Bezpieczny balans ostrości i zużycia pamięci RAM dla dużych arkuszy CAD
+      final double calculatedDpi = (3200.0 / maxPts) * 72.0;
+      return calculatedDpi.clamp(90.0, 135.0);
     } catch (_) {
-      return 140.0;
+      return 115.0;
     }
   }
 
@@ -310,13 +310,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         img.compositeImage(whiteBg, tile);
         tile = null;
 
-        Uint8List? pngBytes = img.encodePng(whiteBg, level: 3);
+        Uint8List? pngBytes = img.encodePng(whiteBg, level: 1);
         whiteBg = null;
 
         final tilePath = p.join(pdfDirPath, '${pdfName}_p0_s3x2_${row}_$col.png');
         await File(tilePath).writeAsBytes(pngBytes, flush: true);
         pngBytes = null;
-        await Future.delayed(const Duration(milliseconds: 25));
+        await Future.delayed(const Duration(milliseconds: 50));
       }
     }
     fullImage = null;
