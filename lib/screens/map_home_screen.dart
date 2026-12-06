@@ -73,6 +73,28 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     super.dispose();
   }
 
+  List<LampPin> _deduplicatePins(List<LampPin> rawPins) {
+    final List<LampPin> unique = [];
+    final Set<String> seenKeys = {};
+
+    for (final pin in rawPins) {
+      final normId = IdUtils.normalizeRaw(pin.rawId);
+      final cx = (pin.x0 + pin.x1) / 2.0;
+      final cy = (pin.y0 + pin.y1) / 2.0;
+      // Siatka ~12 pt odcina powielone trafienia tego samego numeru w tym samym punkcie
+      final bucketX = (cx / 12.0).round();
+      final bucketY = (cy / 12.0).round();
+      final key = '$normId|$bucketX|$bucketY';
+
+      if (!pin.isManualPin && seenKeys.contains(key)) {
+        continue;
+      }
+      seenKeys.add(key);
+      unique.add(pin);
+    }
+    return unique;
+  }
+
   Future<void> _reloadAll() async {
     final prefs = await SharedPreferences.getInstance();
     final pdfs = prefs.getStringList('loaded_pdfs') ?? [];
@@ -94,7 +116,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   }
 
   Future<void> _loadPdfPageVisuals(String pdfName, int pageIndex) async {
-    final pins = await LocalDb.instance.getPinsForPage(pdfName, pageIndex);
+    final rawPins = await LocalDb.instance.getPinsForPage(pdfName, pageIndex);
+    final pins = _deduplicatePins(rawPins);
     final appDir = await getApplicationDocumentsDirectory();
     final pdfDirPath = p.join(appDir.path, 'rzuty_pdf');
 
@@ -103,9 +126,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
     for (int r = 0; r < 2; r++) {
       for (int c = 0; c < 3; c++) {
-        final jpgFile = File(p.join(pdfDirPath, '${pdfName}_p${pageIndex}_s3x2_${r}_$c.jpg'));
-        if (jpgFile.existsSync()) {
-          loadedTiles[r][c] = await jpgFile.readAsBytes();
+        final pngFile = File(p.join(pdfDirPath, '${pdfName}_p${pageIndex}_s3x2_${r}_$c.png'));
+        if (pngFile.existsSync()) {
+          loadedTiles[r][c] = await pngFile.readAsBytes();
           foundAnyTile = true;
         }
       }
@@ -470,7 +493,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       );
 
       await LocalDb.instance.insertOrUpdateManualPin(newPin);
-      final updatedPins = await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage);
+      final updatedPins = _deduplicatePins(await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage));
 
       if (!mounted) return;
       setState(() {
@@ -557,7 +580,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       );
 
       await LocalDb.instance.insertOrUpdateManualPin(newPin);
-      final updatedPins = await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage);
+      final updatedPins = _deduplicatePins(await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage));
 
       if (!mounted) return;
       setState(() {
@@ -663,7 +686,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
               child: Image.memory(
                 bytes,
                 fit: BoxFit.fill,
-                filterQuality: FilterQuality.medium,
+                filterQuality: FilterQuality.none,
               ),
             ),
           );
@@ -682,7 +705,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
           child: Image.memory(
             _fallbackPngBytes!,
             fit: BoxFit.fill,
-            filterQuality: FilterQuality.medium,
+            filterQuality: FilterQuality.none,
           ),
         ),
       );
@@ -1040,33 +1063,35 @@ class _PinsOverlayPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final safeZoom = zoom.clamp(1.0, 24.0);
-    // Pełne etykiety tekstowe pokazujemy dopiero przy zbliżeniu, żeby nie robić ściany tekstu na widoku całej hali
-    final bool showLabels = safeZoom >= 2.8;
+    final bool showFullZoomLabels = safeZoom >= 3.5;
 
     for (final pin in pins) {
       final st = statuses[pin.rawId.toLowerCase()] ??
           (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null);
 
+      final double rawW = (pin.x1 - pin.x0).abs() * scale;
+      final double rawH = (pin.y1 - pin.y0).abs() * scale;
+      final bool isVertical = rawH > (rawW * 1.2);
+
       final rect = Rect.fromLTRB(
-        pin.x0 * scale - 0.8,
-        pin.y0 * scale - 0.8,
-        pin.x1 * scale + 0.8,
-        pin.y1 * scale + 0.8,
+        pin.x0 * scale - 0.5,
+        pin.y0 * scale - 0.5,
+        pin.x1 * scale + 0.5,
+        pin.y1 * scale + 0.5,
       );
 
       final isLast = lastHighlightedId != null &&
           (pin.rawId.toLowerCase() == lastHighlightedId!.toLowerCase() ||
               pin.currentId.toLowerCase() == lastHighlightedId!.toLowerCase());
 
-      final displayId = (st != null && st.actualId.isNotEmpty && st.actualId.toLowerCase() != 'brak')
-          ? st.actualId
-          : pin.rawId;
+      final bool hasCustomId = st != null && st.actualId.isNotEmpty && st.actualId.toLowerCase() != 'brak';
+      final displayId = hasCustomId ? st.actualId : pin.rawId;
 
       if (st != null && st.isDeleted) {
         final delStroke = Paint()
           ..color = Colors.red
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.6 / safeZoom;
+          ..strokeWidth = 1.5 / safeZoom;
         canvas.drawRect(rect, delStroke);
         canvas.drawLine(rect.topLeft, rect.bottomRight, delStroke);
         canvas.drawLine(rect.bottomLeft, rect.topRight, delStroke);
@@ -1078,16 +1103,20 @@ class _PinsOverlayPainter extends CustomPainter {
           !st.hasModule &&
           st.comment.trim().isNotEmpty;
 
-      final bool isUntouched = st == null || (!st.hasBattery && !st.hasModule && !onlyComment);
+      final bool hasStatusOrHighlight = isLast ||
+          hasCustomId ||
+          pin.isManualPin ||
+          (st != null && (st.hasBattery || st.hasModule || onlyComment));
 
-      // Na widoku ogólnym (bez przybliżenia) nieruszone oprawy pokazujemy dyskretnym obrysem, żeby nie zakrywać planu
-      if (isUntouched && !showLabels && !pin.isManualPin) {
+      // Na widoku ogólnym i na zwykłych nieruszonych lampach nie rysujemy wielkich etykiet,
+      // żeby nie zasłaniać oryginalnego rysunku CAD
+      if (!hasStatusOrHighlight && !showFullZoomLabels) {
         canvas.drawRect(
           rect,
           Paint()
-            ..color = isLast ? Colors.cyanAccent : Colors.red.withOpacity(0.45)
+            ..color = Colors.red.withOpacity(0.35)
             ..style = PaintingStyle.stroke
-            ..strokeWidth = (isLast ? 2.0 : 0.8) / safeZoom,
+            ..strokeWidth = 0.6 / safeZoom,
         );
         continue;
       }
@@ -1112,11 +1141,20 @@ class _PinsOverlayPainter extends CustomPainter {
         fillColor = Colors.white;
         borderColor = const Color(0xFF2E7D32);
         textColor = const Color(0xFF2E7D32);
-      } else {
-        // Nieruszone na zbliżeniu: białe tło, biała ramka, czerwony napis
+      } else if (hasStatusOrHighlight) {
         fillColor = Colors.white;
-        borderColor = Colors.white;
+        borderColor = isLast ? Colors.cyanAccent : const Color(0xFFD32F2F);
         textColor = const Color(0xFFD32F2F);
+      } else {
+        // Zwykła nieruszona oprawa na dużym zbliżeniu: tylko delikatna ramka, bez zakrywania planu
+        canvas.drawRect(
+          rect,
+          Paint()
+            ..color = Colors.red.withOpacity(0.3)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 0.6 / safeZoom,
+        );
+        continue;
       }
 
       canvas.drawRect(rect, Paint()..color = fillColor);
@@ -1125,24 +1163,30 @@ class _PinsOverlayPainter extends CustomPainter {
         Paint()
           ..color = borderColor
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.2 / safeZoom,
+          ..strokeWidth = 1.0 / safeZoom,
       );
 
       if (isLast) {
         canvas.drawRect(
-          rect.inflate(1.5 / safeZoom),
+          rect.inflate(1.2 / safeZoom),
           Paint()
             ..color = Colors.cyanAccent
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.8 / safeZoom,
+            ..strokeWidth = 1.6 / safeZoom,
         );
       }
 
-      if (!showLabels) continue;
+      // Etykietę tekstową rysujemy tylko dla opraw ze statusem/zmianą/wyszukanych
+      if (!hasStatusOrHighlight) continue;
 
       final double boxH = rect.height.abs();
       final double boxW = rect.width.abs();
-      final double textPx = (boxH * 0.65).clamp(1.2, 8.5);
+      final int len = displayId.isNotEmpty ? displayId.length : 1;
+
+      final double baseDim = isVertical ? boxW : boxH;
+      final double byDim = baseDim * 0.65;
+      final double bySpan = ((isVertical ? boxH : boxW) / len) * 1.45;
+      final double textPx = (byDim < bySpan ? byDim : bySpan).clamp(0.4, 3.4);
 
       final tp = TextPainter(
         text: TextSpan(
@@ -1150,21 +1194,30 @@ class _PinsOverlayPainter extends CustomPainter {
           style: TextStyle(
             color: textColor,
             fontSize: textPx,
-            fontWeight: FontWeight.w800,
+            fontWeight: FontWeight.w700,
             height: 1.0,
           ),
         ),
         textDirection: ui.TextDirection.ltr,
         maxLines: 1,
-      )..layout(maxWidth: (boxW * 1.35).clamp(8.0, 90.0));
+        ellipsis: '…',
+      )..layout(maxWidth: (isVertical ? boxH : boxW).clamp(2.0, 48.0));
 
-      tp.paint(
-        canvas,
-        Offset(
-          rect.left + (rect.width - tp.width) / 2,
-          rect.top + (rect.height - tp.height) / 2,
-        ),
-      );
+      if (isVertical) {
+        canvas.save();
+        canvas.translate(rect.center.dx, rect.center.dy);
+        canvas.rotate(-1.57079632679);
+        tp.paint(canvas, Offset(-tp.width / 2, -tp.height / 2));
+        canvas.restore();
+      } else {
+        tp.paint(
+          canvas,
+          Offset(
+            rect.left + (rect.width - tp.width) / 2,
+            rect.top + (rect.height - tp.height) / 2,
+          ),
+        );
+      }
     }
   }
 
