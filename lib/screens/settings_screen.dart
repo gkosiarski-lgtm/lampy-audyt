@@ -254,15 +254,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final double maxPts = math.max(page.size.width, page.size.height);
       doc.dispose();
 
-      // ~3500 px dłuższego boku: tło planu jest wyraźne, a numery renderujemy wektorowo w CustomPainter
-      final double calculatedDpi = (3500.0 / maxPts) * 72.0;
+      final double calculatedDpi = (3400.0 / maxPts) * 72.0;
       return calculatedDpi.clamp(90.0, 140.0);
     } catch (_) {
       return 110.0;
     }
   }
 
-  Future<void> _saveSixJpgTiles(
+  Future<void> _saveSixPngTiles(
     Uint8List? rgbaBytes,
     int fullW,
     int fullH,
@@ -290,18 +289,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
         img.Image? tile = img.copyCrop(fullImage, x: x, y: y, width: w, height: h);
 
-        // Tworzymy białe płótno RGB i nakładamy na nie kafelek, aby przezroczystość PDF nie zamieniła się w czerń przy kodowaniu JPG
         img.Image? whiteBg = img.Image(width: w, height: h, numChannels: 3);
         img.fill(whiteBg, color: img.ColorRgb8(255, 255, 255));
         img.compositeImage(whiteBg, tile);
         tile = null;
 
-        Uint8List? jpgBytes = img.encodeJpg(whiteBg, quality: 90);
+        Uint8List? pngBytes = img.encodePng(whiteBg, level: 4);
         whiteBg = null;
 
-        final tilePath = p.join(pdfDirPath, '${pdfName}_p0_s3x2_${row}_$col.jpg');
-        await File(tilePath).writeAsBytes(jpgBytes, flush: true);
-        jpgBytes = null;
+        final tilePath = p.join(pdfDirPath, '${pdfName}_p0_s3x2_${row}_$col.png');
+        await File(tilePath).writeAsBytes(pngBytes, flush: true);
+        pngBytes = null;
         await Future.delayed(const Duration(milliseconds: 25));
       }
     }
@@ -344,7 +342,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         totalPins += count;
 
         if (!mounted) return;
-        setState(() => _statusLog = 'Krok 3/3 (${i + 1}/${res.files.length}): Renderowanie i podział planu ${f.name} na 6 kafelków JPG (3x2)...');
+        setState(() => _statusLog = 'Krok 3/3 (${i + 1}/${res.files.length}): Renderowanie i podział planu ${f.name} na 6 kafelków PNG (3x2)...');
         await Future.delayed(const Duration(milliseconds: 40));
 
         final oldSingle = File(p.join(pdfDir.path, '${f.name}_p0.png'));
@@ -363,8 +361,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         }
         for (int r = 0; r < 2; r++) {
           for (int c = 0; c < 3; c++) {
-            final stale3x2 = File(p.join(pdfDir.path, '${f.name}_p0_s3x2_${r}_$c.jpg'));
-            if (stale3x2.existsSync()) await stale3x2.delete();
+            final staleJpg = File(p.join(pdfDir.path, '${f.name}_p0_s3x2_${r}_$c.jpg'));
+            if (staleJpg.existsSync()) await staleJpg.delete();
+            final stalePng = File(p.join(pdfDir.path, '${f.name}_p0_s3x2_${r}_$c.png'));
+            if (stalePng.existsSync()) await stalePng.delete();
           }
         }
 
@@ -376,7 +376,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           Uint8List? rgba = raster.pixels;
           final w = raster.width;
           final h = raster.height;
-          await _saveSixJpgTiles(rgba, w, h, pdfDir.path, f.name);
+          await _saveSixPngTiles(rgba, w, h, pdfDir.path, f.name);
           rgba = null;
           break;
         }
@@ -401,7 +401,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       setState(() {
         _loadedPdfs = names;
-        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano 6 kafelków JPG (3x2) na białym tle.$excelDrawingMsg';
+        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano 6 bezstratnych kafelków PNG (3x2) na białym tle.$excelDrawingMsg';
       });
     } catch (e) {
       if (mounted) setState(() => _statusLog = 'Błąd przetwarzania PDF: $e');
