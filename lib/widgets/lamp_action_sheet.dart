@@ -51,7 +51,15 @@ class _LampActionSheetState extends State<LampActionSheet> {
   bool _loadingRemotePhoto = false;
   bool _saving = false;
 
-  static const List<String> _batteryCapacities = ['1500mAh', '3000mAh', '4000mAh', '4500mAh'];
+  static const List<String> _batteryCapacities = [
+    '1500mAh',
+    '1600mAh',
+    '2400mAh',
+    '3000mAh',
+    '4000mAh',
+    '4500mAh',
+    '8000mAh',
+  ];
   static const List<String> _batteryTechs = ['LiFePO4', 'NiMH', 'NiCd'];
   static const List<String> _modulePowers = ['1W', '2W', '3W', '5W'];
 
@@ -62,6 +70,10 @@ class _LampActionSheetState extends State<LampActionSheet> {
     if (ahMatch != null) {
       final val = double.tryParse(ahMatch.group(1)!.replaceAll(',', '.'));
       if (val != null) return '${(val * 1000).round()}mAh';
+    }
+    final numOnly = RegExp(r'^(\d+)$').firstMatch(trimmed);
+    if (numOnly != null) {
+      return '${numOnly.group(1)}mAh';
     }
     final mahMatch = RegExp(r'^(\d+)\s*mah$', caseSensitive: false).firstMatch(trimmed);
     if (mahMatch != null) {
@@ -550,7 +562,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                   TextField(
                     controller: _batteryCapCtrl,
                     decoration: const InputDecoration(
-                      labelText: 'Pojemność baterii w mAh (wpis ręczny, np. 2500mAh)',
+                      labelText: 'Pojemność baterii w mAh (wpis ręczny, np. 2400mAh)',
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
