@@ -798,3 +798,79 @@ class GoogleSyncService {
     return 'Zsynchronizowano $syncedCount zmian do pliku ${activeName.isNotEmpty ? activeName : "Excel"} na Dysku Google.';
   }
 }
+Future<String> exportAllPinsCoordsToExcel() async {
+    final prefs = await SharedPreferences.getInstance();
+    final folderId = prefs.getString('drive_folder_id') ?? '';
+    final baseExcelId = prefs.getString('base_excel_id') ?? '';
+    if (folderId.isEmpty || baseExcelId.isEmpty) {
+      throw Exception('Wybierz folder oraz plik Excel na Dysku Google w Ustawieniach.');
+    }
+
+    final allPins = await LocalDb.instance.getAllPins();
+    if (allPins.isEmpty) {
+      return 'Brak zaindeksowanych opraw do wyeksportowania.';
+    }
+
+    final Map<String, LampPin> pinByNormId = {};
+    for (final pin in allPins) {
+      pinByNormId.putIfAbsent(IdUtils.normalizeRaw(pin.rawId), () => pin);
+      if (pin.currentId.isNotEmpty && pin.currentId.toLowerCase() != 'brak') {
+        pinByNormId.putIfAbsent(IdUtils.normalizeRaw(pin.currentId), () => pin);
+      }
+    }
+
+    final api = await _getDriveApi();
+    final targetFileId = await _resolveTargetExcelFileId(api, folderId, baseExcelId);
+    final bytes = await _downloadDriveFileBytes(api, targetFileId);
+
+    final excel = Excel.decodeBytes(bytes);
+    final sheetName = excel.tables.keys.first;
+    final sheet = excel.tables[sheetName]!;
+    final cols = _SheetColumns.resolve(sheet);
+
+    if (cols.pdfCoords == -1) {
+      return 'W arkuszu nie znaleziono kolumny "Współrzędne PDF".';
+    }
+
+    int updatedRows = 0;
+    for (int r = 1; r < sheet.maxRows; r++) {
+      final row = sheet.row(r);
+      final oldVal = cols.oldNumber != -1 ? _cellStr(row, cols.oldNumber) : '';
+      final actVal = cols.actualNumber != -1 ? _cellStr(row, cols.actualNumber) : '';
+
+      LampPin? matchedPin;
+      if (actVal.isNotEmpty && actVal.toLowerCase() != 'brak') {
+        matchedPin = pinByNormId[IdUtils.normalizeRaw(actVal)];
+      }
+      matchedPin ??= oldVal.isNotEmpty ? pinByNormId[IdUtils.normalizeRaw(oldVal)] : null;
+      if (matchedPin == null) continue;
+
+      final cx = ((matchedPin.x0 + matchedPin.x1) / 2.0).toStringAsFixed(1);
+      final cy = ((matchedPin.y0 + matchedPin.y1) / 2.0).toStringAsFixed(1);
+      final w = (matchedPin.x1 - matchedPin.x0).abs().toStringAsFixed(1);
+      final h = (matchedPin.y1 - matchedPin.y0).abs().toStringAsFixed(1);
+      final coordsStr = 'strona=${matchedPin.pageIndex}; x=$cx; y=$cy; w=$w; h=$h';
+
+      if (_cellStr(row, cols.pdfCoords) != coordsStr) {
+        _setPlainTextCell(sheet, cols.pdfCoords, r, coordsStr);
+        updatedRows++;
+      }
+      if (cols.drawingName != -1 && _cellStr(row, cols.drawingName).isEmpty) {
+        _setPlainTextCell(sheet, cols.drawingName, r, matchedPin.pdfName);
+      }
+    }
+
+    if (updatedRows > 0) {
+      final encoded = excel.encode();
+      if (encoded != null) {
+        await api.files.update(
+          drive.File(),
+          targetFileId,
+          uploadMedia: drive.Media(Stream.value(Uint8List.fromList(encoded)), encoded.length),
+          supportsAllDrives: true,
+        );
+      }
+    }
+
+    return 'Zapisano współrzędne PDF dla $updatedRows opraw w arkuszu Excel.';
+  }
