@@ -874,7 +874,3 @@ class GoogleSyncService {
 
     return 'Zapisano współrzędne PDF dla $updatedRows opraw w arkuszu Excel.';
   }
-}
-```[cite: 14]
-
-Po zapisaniu pliku uruchom analizę (`flutter analyze`) lub kompilację — błędy składni związane z klamrą poza klasą powinny zniknąć. Jeśli pojawi się jakikolwiek inny komunikat kompilatora, wklej go tutaj.
