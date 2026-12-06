@@ -1070,10 +1070,81 @@ class _PinsOverlayPainter extends CustomPainter {
     this.lastHighlightedId,
   });
 
+  double _computeFittedFontSize({
+    required String text,
+    required Rect box,
+    required bool isVertical,
+  }) {
+    final double boxW = box.width.abs();
+    final double boxH = box.height.abs();
+    if (boxW <= 0.5 || boxH <= 0.5) return 0.5;
+
+    final int len = text.trim().isEmpty ? 1 : text.trim().length;
+    final double alongSpan = (isVertical ? boxH : boxW) * 0.86;
+    final double acrossSpan = (isVertical ? boxW : boxH) * 0.72;
+
+    final double byAcross = acrossSpan * 0.85;
+    final double byAlong = (alongSpan / len) * 1.55;
+    return (byAcross < byAlong ? byAcross : byAlong).clamp(0.5, 3.6);
+  }
+
+  void _paintCenteredLabel({
+    required Canvas canvas,
+    required String text,
+    required Rect box,
+    required bool isVertical,
+    required Color color,
+    FontWeight fontWeight = FontWeight.w700,
+  }) {
+    if (text.trim().isEmpty || box.width.abs() < 1.0 || box.height.abs() < 1.0) return;
+
+    final double fontSize = _computeFittedFontSize(
+      text: text,
+      box: box,
+      isVertical: isVertical,
+    );
+    final double maxTextSpan = ((isVertical ? box.height.abs() : box.width.abs()) * 0.94)
+        .clamp(2.0, 60.0);
+
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          color: color,
+          fontSize: fontSize,
+          fontWeight: fontWeight,
+          height: 1.0,
+        ),
+      ),
+      textAlign: TextAlign.center,
+      textDirection: ui.TextDirection.ltr,
+      maxLines: 1,
+      ellipsis: '…',
+    )..layout(minWidth: 0, maxWidth: maxTextSpan);
+
+    final Offset center = box.center;
+
+    if (isVertical) {
+      canvas.save();
+      canvas.translate(center.dx, center.dy);
+      canvas.rotate(-1.57079632679);
+      tp.paint(canvas, Offset(-tp.width / 2.0, -tp.height / 2.0));
+      canvas.restore();
+    } else {
+      tp.paint(
+        canvas,
+        Offset(
+          center.dx - tp.width / 2.0,
+          center.dy - tp.height / 2.0,
+        ),
+      );
+    }
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     final safeZoom = zoom.clamp(1.0, 24.0);
-    final bool showFullZoomLabels = safeZoom >= 4.0;
+    final bool showLabelsOnZoom = safeZoom >= 2.0;
 
     for (final pin in pins) {
       final st = statuses[pin.rawId.toLowerCase()] ??
@@ -1108,6 +1179,60 @@ class _PinsOverlayPainter extends CustomPainter {
         continue;
       }
 
+      if (st != null && st.hasBattery && st.hasModule) {
+        final double inset = (1.3 / safeZoom).clamp(0.4, rect.shortestSide * 0.25);
+        final innerRect = rect.deflate(inset);
+
+        if (showLabelsOnZoom) {
+          canvas.drawRect(
+            rect,
+            Paint()..color = const Color(0xFF9C27B0).withOpacity(0.12),
+          );
+        }
+
+        // Zewnętrzna ramka: fiolet = bateria
+        canvas.drawRect(
+          rect,
+          Paint()
+            ..color = const Color(0xFF9C27B0)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.2 / safeZoom,
+        );
+
+        // Wewnętrzna ramka: czerwień = moduł
+        if (!innerRect.isEmpty) {
+          canvas.drawRect(
+            innerRect,
+            Paint()
+              ..color = const Color(0xFFD32F2F)
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 1.1 / safeZoom,
+          );
+        }
+
+        if (isLast) {
+          canvas.drawRect(
+            rect.inflate(1.4 / safeZoom),
+            Paint()
+              ..color = Colors.cyan
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 1.6 / safeZoom,
+          );
+        }
+
+        if (showLabelsOnZoom) {
+          _paintCenteredLabel(
+            canvas: canvas,
+            text: displayId,
+            box: innerRect.isEmpty ? rect : innerRect,
+            isVertical: isVertical,
+            color: const Color(0xFF4A148C),
+            fontWeight: FontWeight.w700,
+          );
+        }
+        continue;
+      }
+
       final bool onlyComment = st != null &&
           !st.hasBattery &&
           !st.hasModule &&
@@ -1118,27 +1243,26 @@ class _PinsOverlayPainter extends CustomPainter {
           pin.isManualPin ||
           (st != null && (st.hasBattery || st.hasModule || onlyComment));
 
-      // Na zwykłych nieruszonych oprawach rysujemy wyłącznie cienką ramkę,
-      // aby zostawić w pełni widoczne symbole, niebieską linię i czerwone numery z PDF
-      if (!hasStatusOrHighlight && !showFullZoomLabels) {
-        canvas.drawRect(
-          rect,
-          Paint()
-            ..color = Colors.red.withOpacity(0.28)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 0.55 / safeZoom,
-        );
-        continue;
-      }
-
       if (!hasStatusOrHighlight) {
+        // Niewypełniona, delikatna ramka na zwykłych oprawach
         canvas.drawRect(
           rect,
           Paint()
-            ..color = Colors.red.withOpacity(0.25)
+            ..color = Colors.red.withOpacity(0.45)
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 0.55 / safeZoom,
+            ..strokeWidth = 0.7 / safeZoom,
         );
+
+        if (showLabelsOnZoom) {
+          _paintCenteredLabel(
+            canvas: canvas,
+            text: displayId,
+            box: rect,
+            isVertical: isVertical,
+            color: const Color(0xFFB71C1C).withOpacity(0.88),
+            fontWeight: FontWeight.w600,
+          );
+        }
         continue;
       }
 
@@ -1146,26 +1270,22 @@ class _PinsOverlayPainter extends CustomPainter {
       Color borderColor;
       Color textColor;
 
-      if (st != null && st.hasBattery && st.hasModule) {
-        fillColor = const Color(0xFF9C27B0);
+      if (st != null && st.hasBattery) {
+        fillColor = showLabelsOnZoom ? const Color(0xFF9C27B0).withOpacity(0.22) : const Color(0xFF9C27B0);
         borderColor = const Color(0xFF9C27B0);
-        textColor = const Color(0xFFFF1744);
-      } else if (st != null && st.hasBattery) {
-        fillColor = const Color(0xFF9C27B0);
-        borderColor = const Color(0xFF9C27B0);
-        textColor = Colors.white;
+        textColor = showLabelsOnZoom ? const Color(0xFF4A148C) : Colors.white;
       } else if (st != null && st.hasModule) {
-        fillColor = const Color(0xFFD32F2F);
+        fillColor = showLabelsOnZoom ? const Color(0xFFD32F2F).withOpacity(0.20) : const Color(0xFFD32F2F);
         borderColor = const Color(0xFFD32F2F);
-        textColor = Colors.white;
+        textColor = showLabelsOnZoom ? const Color(0xFF8E0000) : Colors.white;
       } else if (onlyComment) {
-        fillColor = Colors.white;
+        fillColor = Colors.white.withOpacity(0.75);
         borderColor = const Color(0xFF2E7D32);
-        textColor = const Color(0xFF2E7D32);
+        textColor = const Color(0xFF1B5E20);
       } else {
-        fillColor = Colors.white;
+        fillColor = Colors.white.withOpacity(0.75);
         borderColor = isLast ? Colors.cyan : const Color(0xFFD32F2F);
-        textColor = const Color(0xFFD32F2F);
+        textColor = const Color(0xFFB71C1C);
       }
 
       canvas.drawRect(rect, Paint()..color = fillColor);
@@ -1187,43 +1307,14 @@ class _PinsOverlayPainter extends CustomPainter {
         );
       }
 
-      final double boxH = rect.height.abs();
-      final double boxW = rect.width.abs();
-      final int len = displayId.isNotEmpty ? displayId.length : 1;
-
-      final double baseDim = isVertical ? boxW : boxH;
-      final double byDim = baseDim * 0.65;
-      final double bySpan = ((isVertical ? boxH : boxW) / len) * 1.45;
-      final double textPx = (byDim < bySpan ? byDim : bySpan).clamp(0.4, 3.2);
-
-      final tp = TextPainter(
-        text: TextSpan(
+      if (showLabelsOnZoom || hasCustomId || pin.isManualPin || isLast) {
+        _paintCenteredLabel(
+          canvas: canvas,
           text: displayId,
-          style: TextStyle(
-            color: textColor,
-            fontSize: textPx,
-            fontWeight: FontWeight.w700,
-            height: 1.0,
-          ),
-        ),
-        textDirection: ui.TextDirection.ltr,
-        maxLines: 1,
-        ellipsis: '…',
-      )..layout(maxWidth: (isVertical ? boxH : boxW).clamp(2.0, 44.0));
-
-      if (isVertical) {
-        canvas.save();
-        canvas.translate(rect.center.dx, rect.center.dy);
-        canvas.rotate(-1.57079632679);
-        tp.paint(canvas, Offset(-tp.width / 2, -tp.height / 2));
-        canvas.restore();
-      } else {
-        tp.paint(
-          canvas,
-          Offset(
-            rect.left + (rect.width - tp.width) / 2,
-            rect.top + (rect.height - tp.height) / 2,
-          ),
+          box: rect,
+          isVertical: isVertical,
+          color: textColor,
+          fontWeight: FontWeight.w700,
         );
       }
     }
