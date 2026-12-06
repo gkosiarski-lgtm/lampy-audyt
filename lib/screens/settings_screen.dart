@@ -263,17 +263,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final doc = PdfDocument(inputBytes: pdfBytes);
       if (doc.pages.count == 0) {
         doc.dispose();
-        return 115.0;
+        return 100.0;
       }
       final page = doc.pages[0];
       final double maxPts = math.max(page.size.width, page.size.height);
       doc.dispose();
 
-      // Bezpieczny balans ostrości i zużycia pamięci RAM dla dużych arkuszy CAD
-      final double calculatedDpi = (3200.0 / maxPts) * 72.0;
-      return calculatedDpi.clamp(90.0, 135.0);
+      // Bezpieczna rozdzielczość pod telefon (PNG), bez przeciążania pamięci
+      final double calculatedDpi = (2800.0 / maxPts) * 72.0;
+      return calculatedDpi.clamp(85.0, 110.0);
     } catch (_) {
-      return 115.0;
+      return 100.0;
     }
   }
 
