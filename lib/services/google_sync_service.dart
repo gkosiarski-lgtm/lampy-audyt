@@ -874,3 +874,4 @@ class GoogleSyncService {
 
     return 'Zapisano współrzędne PDF dla $updatedRows opraw w arkuszu Excel.';
   }
+    }
