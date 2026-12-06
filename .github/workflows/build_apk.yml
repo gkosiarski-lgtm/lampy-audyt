@@ -37,6 +37,9 @@ jobs:
           if ! grep -q "android.permission.CAMERA" "$MANIFEST"; then
             sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <uses-permission android:name="android.permission.CAMERA"\/>\n    <application/' "$MANIFEST"
           fi
+          if ! grep -q "android:largeHeap=" "$MANIFEST"; then
+            sed -i 's/<application/<application android:largeHeap="true"/' "$MANIFEST"
+          fi
 
           BUILD_GRADLE="android/app/build.gradle"
           if [ -f "$BUILD_GRADLE" ]; then
@@ -97,3 +100,6 @@ jobs:
         with:
           name: LampyAudyt-Android-APK
           path: build/app/outputs/flutter-apk/app-release.apk
+```[cite: 9]
+
+Po zapisaniu tego w `.github/workflows/build_apk.yml` puść nowy build, zainstaluj paczkę na telefonie i przetestuj wczytanie `E-02`[cite: 9]. Daj znać, czy Krok 3/3 przeszedł do końca.
