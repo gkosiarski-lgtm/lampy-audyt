@@ -1070,18 +1070,18 @@ class _PinsOverlayPainter extends CustomPainter {
     this.lastHighlightedId,
   });
 
-  double _fittedFontSize({
+double _fittedFontSize({
     required String text,
     required Rect box,
     required bool isVertical,
   }) {
-    final double along = (isVertical ? box.height.abs() : box.width.abs()) * 0.85;
-    final double across = (isVertical ? box.width.abs() : box.height.abs()) * 0.70;
+    final double along = (isVertical ? box.height.abs() : box.width.abs()) * 0.90;
+    final double across = (isVertical ? box.width.abs() : box.height.abs()) * 0.65;
     final int len = text.trim().isEmpty ? 1 : text.trim().length;
 
-    final double byAcross = across * 0.85;
-    final double byAlong = (along / len) * 1.5;
-    return (byAcross < byAlong ? byAcross : byAlong).clamp(0.5, 3.0);
+    final double byAcross = across;
+    final double byAlong = (along / len) * 1.65;
+    return (byAcross < byAlong ? byAcross : byAlong).clamp(1.0, 6.0);
   }
 
   void _drawCenteredText({
@@ -1094,7 +1094,8 @@ class _PinsOverlayPainter extends CustomPainter {
     if (text.trim().isEmpty) return;
 
     final double fontSize = _fittedFontSize(text: text, box: box, isVertical: isVertical);
-    final double spanLimit = ((isVertical ? box.height.abs() : box.width.abs()) * 0.92).clamp(2.0, 50.0);
+    final double spanLimit =
+        ((isVertical ? box.height.abs() : box.width.abs()) * 0.96).clamp(4.0, 120.0);
 
     final tp = TextPainter(
       text: TextSpan(
@@ -1163,7 +1164,7 @@ class _PinsOverlayPainter extends CustomPainter {
 
       // Oba: bateria + moduł -> podwójna ramka (fiolet na zewnątrz, czerwień wewnątrz) bez wypełnienia
       if (st != null && st.hasBattery && st.hasModule) {
-        final double inset = (1.3 / safeZoom).clamp(0.4, rect.shortestSide * 0.25);
+        final double inset = (1.3 / safeZoom).clamp(0.4, rect.shortestSide * 0.22);
         final innerRect = rect.deflate(inset);
 
         canvas.drawRect(
@@ -1191,16 +1192,17 @@ class _PinsOverlayPainter extends CustomPainter {
               ..strokeWidth = 1.6 / safeZoom,
           );
         }
-        if (showLabelsOnZoom) {
+        if (safeZoom >= 1.6 || isLast) {
           _drawCenteredText(
             canvas: canvas,
             text: displayId,
-            box: innerRect.isEmpty ? rect : innerRect,
+            box: rect,
             isVertical: isVertical,
             color: const Color(0xFF4A148C),
           );
         }
         continue;
+      }
       }
 
       final bool onlyComment = st != null &&
