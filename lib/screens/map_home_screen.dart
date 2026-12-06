@@ -27,9 +27,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   String? _selectedPdfFilePath;
   int _selectedPage = 0;
 
-  double _pdfPageWidth = 2384.0;
-  double _pdfPageHeight = 1684.0;
-
   List<LampPin> _pagePins = [];
   LampStatusMap _statuses = {};
   int _pendingSyncCount = 0;
@@ -117,19 +114,10 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     final appDir = await getApplicationDocumentsDirectory();
     final pdfPath = p.join(appDir.path, 'rzuty_pdf', pdfName);
 
-    double w = 2384.0;
-    double h = 1684.0;
-    if (pins.isNotEmpty) {
-      w = pins.first.pageWidth;
-      h = pins.first.pageHeight;
-    }
-
     if (!mounted) return;
     setState(() {
       _pagePins = pins;
       _selectedPdfFilePath = File(pdfPath).existsSync() ? pdfPath : null;
-      _pdfPageWidth = w;
-      _pdfPageHeight = h;
     });
   }
 
@@ -139,20 +127,15 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     final page = _pdfController.pages.where((pg) => pg.pageNumber == pageNumber).firstOrNull;
     if (page == null) return;
 
-    // Syncfusion liczy Y od góry strony w dół; PdfRect w pdfrx ma Y od dołu w górę
-    final pdfRect = PdfRect(
-      pin.x0,
-      page.height - pin.y0,
-      pin.x1,
-      page.height - pin.y1,
-    );
-    final matrix = _pdfController.calcMatrixForRect(
-      pdfRect.inflate(60.0),
-      pageNumber: pageNumber,
-    );
-    if (matrix != null) {
-      _pdfController.goTo(matrix);
-    }
+    const double margin = 60.0;
+    final left = (pin.x0 - margin).clamp(0.0, page.width);
+    final right = (pin.x1 + margin).clamp(0.0, page.width);
+    final topPdf = (page.height - pin.y0 + margin).clamp(0.0, page.height);
+    final bottomPdf = (page.height - pin.y1 - margin).clamp(0.0, page.height);
+
+    final pdfRect = PdfRect(left, topPdf, right, bottomPdf);
+    final matrix = _pdfController.calcMatrixForRect(pdfRect);
+    _pdfController.goTo(matrix);
   }
 
   Future<void> _locateIdOnMap(String rawQuery, {bool openSheetAfter = false}) async {
@@ -946,8 +929,8 @@ class _PinsOverlayPainter extends CustomPainter {
   }) {
     final int len = text.trim().isEmpty ? 1 : text.trim().length;
     final double byHeight = maxHeightSpan * 0.72;
-    final double byWidth = (maxTextSpan / len) * 1.45;
-    return (byHeight < byWidth ? byHeight : byWidth).clamp(0.6, 5.0);
+    final double byWidth = (maxTextSpan / (len * 0.62)).clamp(1.0, 12.0);
+    return (byHeight < byWidth ? byHeight : byWidth).clamp(1.2, 8.0);
   }
 
   void _drawLabelBadge({
@@ -966,8 +949,8 @@ class _PinsOverlayPainter extends CustomPainter {
     final double baseAlong = isVertical ? box.height.abs() : box.width.abs();
     final double baseAcross = isVertical ? box.width.abs() : box.height.abs();
 
-    final double maxTextSpan = (baseAlong * 0.96).clamp(10.0, 140.0);
-    final double maxHeightSpan = (baseAcross * 0.92).clamp(2.0, 12.0);
+    final double maxTextSpan = (baseAlong * 0.92).clamp(12.0, 85.0);
+    final double maxHeightSpan = (baseAcross * 0.85).clamp(3.5, 11.0);
     final double fontSize = _fittedFontSize(
       text: text,
       maxTextSpan: maxTextSpan,
@@ -1030,7 +1013,7 @@ class _PinsOverlayPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final safeZoom = zoom.clamp(1.0, 24.0);
-    final bool showOriginalLabels = safeZoom >= 2.0;
+    final bool showLabelsOnZoom = safeZoom >= 2.2;
     final bool showWhiteBadgeBg = safeZoom >= 4.0;
 
     for (final pin in pins) {
@@ -1052,7 +1035,8 @@ class _PinsOverlayPainter extends CustomPainter {
           (pin.rawId.toLowerCase() == lastHighlightedId!.toLowerCase() ||
               pin.currentId.toLowerCase() == lastHighlightedId!.toLowerCase());
 
-      final bool hasCustomId = st != null && st.actualId.isNotEmpty && st.actualId.toLowerCase() != 'brak';
+      final bool hasCustomId =
+          st != null && st.actualId.isNotEmpty && st.actualId.toLowerCase() != 'brak';
       final displayId = hasCustomId ? st.actualId : pin.rawId;
 
       if (st != null && st.isDeleted) {
@@ -1066,92 +1050,34 @@ class _PinsOverlayPainter extends CustomPainter {
         continue;
       }
 
-      if (st != null && st.hasBattery && st.hasModule) {
-        final double inset = (1.3 / safeZoom).clamp(0.4, rect.shortestSide * 0.22);
-        final innerRect = rect.deflate(inset);
-
-        canvas.drawRect(
-          rect,
-          Paint()
-            ..color = const Color(0xFF9C27B0)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.2 / safeZoom,
-        );
-        if (!innerRect.isEmpty) {
-          canvas.drawRect(
-            innerRect,
-            Paint()
-              ..color = const Color(0xFFD32F2F)
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = 1.1 / safeZoom,
-          );
-        }
-        if (isLast) {
-          canvas.drawRect(
-            rect.inflate(1.4 / safeZoom),
-            Paint()
-              ..color = Colors.cyan
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = 1.6 / safeZoom,
-          );
-        }
-        if (safeZoom >= 1.6 || isLast) {
-          _drawLabelBadge(
-            canvas: canvas,
-            text: displayId,
-            center: rect.center,
-            box: rect,
-            isVertical: isVertical,
-            textColor: const Color(0xFF4A148C),
-            borderColor: const Color(0xFF9C27B0),
-            withWhiteBg: showWhiteBadgeBg || isLast,
-            safeZoom: safeZoom,
-          );
-        }
-        continue;
-      }
-
-      final bool onlyComment = st != null &&
-          !st.hasBattery &&
-          !st.hasModule &&
-          st.comment.trim().isNotEmpty;
-
-      final bool hasStatusOrHighlight = isLast ||
-          hasCustomId ||
-          pin.isManualPin ||
-          (st != null && (st.hasBattery || st.hasModule || onlyComment));
-
-      if (!hasStatusOrHighlight) {
-        if (showOriginalLabels) {
-          _drawLabelBadge(
-            canvas: canvas,
-            text: displayId,
-            center: rect.center,
-            box: rect,
-            isVertical: isVertical,
-            textColor: const Color(0xFFB71C1C),
-            borderColor: const Color(0xFFB71C1C),
-            withWhiteBg: showWhiteBadgeBg,
-            safeZoom: safeZoom,
-          );
-        }
-        continue;
-      }
+      final bool hasBattery = st?.hasBattery ?? false;
+      final bool hasModule = st?.hasModule ?? false;
+      final bool hasCommentOnly =
+          st != null && !hasBattery && !hasModule && st.comment.trim().isNotEmpty;
+      final bool untouched =
+          !hasBattery && !hasModule && !hasCommentOnly && !hasCustomId && !pin.isManualPin;
 
       Color borderColor;
       Color textColor;
-      if (st != null && st.hasBattery) {
-        borderColor = const Color(0xFF9C27B0);
-        textColor = const Color(0xFF6A1B9A);
-      } else if (st != null && st.hasModule) {
+
+      if (untouched) {
+        borderColor = const Color(0xFF1565C0);
+        textColor = const Color(0xFF0D47A1);
+      } else if (hasBattery && hasModule) {
+        borderColor = const Color(0xFFD32F2F);
+        textColor = const Color(0xFF7B1FA2);
+      } else if (hasModule) {
         borderColor = const Color(0xFFD32F2F);
         textColor = const Color(0xFFB71C1C);
-      } else if (onlyComment) {
+      } else if (hasBattery) {
+        borderColor = const Color(0xFF7B1FA2);
+        textColor = const Color(0xFF6A1B9A);
+      } else if (hasCommentOnly) {
         borderColor = const Color(0xFF2E7D32);
         textColor = const Color(0xFF1B5E20);
       } else {
-        borderColor = isLast ? Colors.cyan : const Color(0xFFD32F2F);
-        textColor = const Color(0xFFB71C1C);
+        borderColor = const Color(0xFF1565C0);
+        textColor = const Color(0xFF0D47A1);
       }
 
       canvas.drawRect(
@@ -1159,12 +1085,12 @@ class _PinsOverlayPainter extends CustomPainter {
         Paint()
           ..color = borderColor
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.1 / safeZoom,
+          ..strokeWidth = 1.3 / safeZoom,
       );
 
       if (isLast) {
         canvas.drawRect(
-          rect.inflate(1.3 / safeZoom),
+          rect.inflate(1.4 / safeZoom),
           Paint()
             ..color = Colors.cyan
             ..style = PaintingStyle.stroke
@@ -1172,7 +1098,7 @@ class _PinsOverlayPainter extends CustomPainter {
         );
       }
 
-      if (showOriginalLabels || hasCustomId || pin.isManualPin || isLast) {
+      if (showLabelsOnZoom || hasCustomId || pin.isManualPin || isLast) {
         _drawLabelBadge(
           canvas: canvas,
           text: displayId,
