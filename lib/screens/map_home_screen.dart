@@ -60,7 +60,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   void _onTransformChanged() {
     final z = _transformCtrl.value.getMaxScaleOnAxis();
-    if ((z - _currentZoom).abs() > 0.15 && mounted) {
+    if ((z - _currentZoom).abs() > 0.12 && mounted) {
       setState(() => _currentZoom = z);
     }
   }
@@ -636,16 +636,25 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       }
     }
 
+    final List<Widget> bgLayers = [
+      Positioned(
+        left: offsetX,
+        top: offsetY,
+        width: renderedW,
+        height: renderedH,
+        child: Container(color: Colors.white),
+      ),
+    ];
+
     if (hasTiles) {
       final double qW = renderedW / 3.0;
       final double qH = renderedH / 2.0;
-      final List<Widget> widgets = [];
 
       for (int r = 0; r < 2; r++) {
         for (int c = 0; c < 3; c++) {
           final bytes = _quarterGrid[r][c];
           if (bytes == null) continue;
-          widgets.add(
+          bgLayers.add(
             Positioned(
               left: offsetX + c * qW,
               top: offsetY + r * qH,
@@ -660,24 +669,27 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
           );
         }
       }
-      return Stack(children: widgets);
+      return Stack(children: bgLayers);
     }
 
     if (_fallbackPngBytes != null) {
-      return Positioned(
-        left: offsetX,
-        top: offsetY,
-        width: renderedW,
-        height: renderedH,
-        child: Image.memory(
-          _fallbackPngBytes!,
-          fit: BoxFit.fill,
-          filterQuality: FilterQuality.medium,
+      bgLayers.add(
+        Positioned(
+          left: offsetX,
+          top: offsetY,
+          width: renderedW,
+          height: renderedH,
+          child: Image.memory(
+            _fallbackPngBytes!,
+            fit: BoxFit.fill,
+            filterQuality: FilterQuality.medium,
+          ),
         ),
       );
+      return Stack(children: bgLayers);
     }
 
-    return const SizedBox.shrink();
+    return Stack(children: bgLayers);
   }
 
   @override
@@ -1028,16 +1040,18 @@ class _PinsOverlayPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final safeZoom = zoom.clamp(1.0, 24.0);
+    // Pełne etykiety tekstowe pokazujemy dopiero przy zbliżeniu, żeby nie robić ściany tekstu na widoku całej hali
+    final bool showLabels = safeZoom >= 2.8;
 
     for (final pin in pins) {
       final st = statuses[pin.rawId.toLowerCase()] ??
           (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null);
 
       final rect = Rect.fromLTRB(
-        pin.x0 * scale - 1.0,
-        pin.y0 * scale - 1.0,
-        pin.x1 * scale + 1.0,
-        pin.y1 * scale + 1.0,
+        pin.x0 * scale - 0.8,
+        pin.y0 * scale - 0.8,
+        pin.x1 * scale + 0.8,
+        pin.y1 * scale + 0.8,
       );
 
       final isLast = lastHighlightedId != null &&
@@ -1064,6 +1078,20 @@ class _PinsOverlayPainter extends CustomPainter {
           !st.hasModule &&
           st.comment.trim().isNotEmpty;
 
+      final bool isUntouched = st == null || (!st.hasBattery && !st.hasModule && !onlyComment);
+
+      // Na widoku ogólnym (bez przybliżenia) nieruszone oprawy pokazujemy dyskretnym obrysem, żeby nie zakrywać planu
+      if (isUntouched && !showLabels && !pin.isManualPin) {
+        canvas.drawRect(
+          rect,
+          Paint()
+            ..color = isLast ? Colors.cyanAccent : Colors.red.withOpacity(0.45)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = (isLast ? 2.0 : 0.8) / safeZoom,
+        );
+        continue;
+      }
+
       Color fillColor;
       Color borderColor;
       Color textColor;
@@ -1085,7 +1113,7 @@ class _PinsOverlayPainter extends CustomPainter {
         borderColor = const Color(0xFF2E7D32);
         textColor = const Color(0xFF2E7D32);
       } else {
-        // Pozostałe / nieruszone: białe tło, biała ramka, czerwony napis
+        // Nieruszone na zbliżeniu: białe tło, biała ramka, czerwony napis
         fillColor = Colors.white;
         borderColor = Colors.white;
         textColor = const Color(0xFFD32F2F);
@@ -1110,10 +1138,11 @@ class _PinsOverlayPainter extends CustomPainter {
         );
       }
 
-      // Wektorowy napis dopasowany do ramki, czytelny po przybliżeniu
+      if (!showLabels) continue;
+
       final double boxH = rect.height.abs();
       final double boxW = rect.width.abs();
-      final double textPx = (boxH * 0.72).clamp(3.0, 14.0);
+      final double textPx = (boxH * 0.65).clamp(1.2, 8.5);
 
       final tp = TextPainter(
         text: TextSpan(
@@ -1127,7 +1156,7 @@ class _PinsOverlayPainter extends CustomPainter {
         ),
         textDirection: ui.TextDirection.ltr,
         maxLines: 1,
-      )..layout(maxWidth: (boxW * 1.8).clamp(16.0, 180.0));
+      )..layout(maxWidth: (boxW * 1.35).clamp(8.0, 90.0));
 
       tp.paint(
         canvas,
