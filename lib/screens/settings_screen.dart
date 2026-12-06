@@ -258,26 +258,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  double _computeBalancedDpi(Uint8List pdfBytes) {
+  double _computeHighDetailDpi(Uint8List pdfBytes) {
     try {
       final doc = PdfDocument(inputBytes: pdfBytes);
       if (doc.pages.count == 0) {
         doc.dispose();
-        return 100.0;
+        return 150.0;
       }
       final page = doc.pages[0];
       final double maxPts = math.max(page.size.width, page.size.height);
       doc.dispose();
 
-      // Bezpieczna rozdzielczość pod telefon (PNG), bez przeciążania pamięci
-      final double calculatedDpi = (2800.0 / maxPts) * 72.0;
-      return calculatedDpi.clamp(85.0, 110.0);
+      // Wyższa rozdzielczość pod kafelki 4x3 (około 4600 px na dłuższym boku)
+      final double calculatedDpi = (4600.0 / maxPts) * 72.0;
+      return calculatedDpi.clamp(135.0, 190.0);
     } catch (_) {
-      return 100.0;
+      return 150.0;
     }
   }
 
-  Future<void> _saveSixPngTiles(
+  Future<void> _saveTwelvePngTiles(
     Uint8List? rgbaBytes,
     int fullW,
     int fullH,
@@ -294,8 +294,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
     rgbaBytes = null;
 
-    const int rows = 2;
-    const int cols = 3;
+    const int rows = 3;
+    const int cols = 4;
     for (int row = 0; row < rows; row++) {
       for (int col = 0; col < cols; col++) {
         final int x = (col * fullW) ~/ cols;
@@ -313,10 +313,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         Uint8List? pngBytes = img.encodePng(whiteBg, level: 1);
         whiteBg = null;
 
-        final tilePath = p.join(pdfDirPath, '${pdfName}_p0_s3x2_${row}_$col.png');
+        final tilePath = p.join(pdfDirPath, '${pdfName}_p0_s4x3_${row}_$col.png');
         await File(tilePath).writeAsBytes(pngBytes, flush: true);
         pngBytes = null;
-        await Future.delayed(const Duration(milliseconds: 50));
+        await Future.delayed(const Duration(milliseconds: 40));
       }
     }
     fullImage = null;
@@ -358,27 +358,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
         totalPins += count;
 
         if (!mounted) return;
-        setState(() => _statusLog = 'Krok 3/3 (${i + 1}/${res.files.length}): Renderowanie i podział planu ${f.name} na 6 kafelków PNG (3x2)...');
+        setState(() => _statusLog = 'Krok 3/3 (${i + 1}/${res.files.length}): Renderowanie wysokiej ostrości (4x3 PNG) dla ${f.name}...');
         await Future.delayed(const Duration(milliseconds: 40));
 
+        for (int r = 0; r < 3; r++) {
+          for (int c = 0; c < 4; c++) {
+            final stale4x3 = File(p.join(pdfDir.path, '${f.name}_p0_s4x3_${r}_$c.png'));
+            if (stale4x3.existsSync()) await stale4x3.delete();
+          }
+        }
         for (int r = 0; r < 2; r++) {
           for (int c = 0; c < 3; c++) {
+            final stale3x2 = File(p.join(pdfDir.path, '${f.name}_p0_s3x2_${r}_$c.png'));
+            if (stale3x2.existsSync()) await stale3x2.delete();
             final staleJpg = File(p.join(pdfDir.path, '${f.name}_p0_s3x2_${r}_$c.jpg'));
             if (staleJpg.existsSync()) await staleJpg.delete();
-            final stalePng = File(p.join(pdfDir.path, '${f.name}_p0_s3x2_${r}_$c.png'));
-            if (stalePng.existsSync()) await stalePng.delete();
           }
         }
 
         Uint8List? pdfBytes = await File(destPath).readAsBytes();
-        final dpi = _computeBalancedDpi(pdfBytes);
+        final dpi = _computeHighDetailDpi(pdfBytes);
 
         await for (final raster in Printing.raster(pdfBytes, pages: [0], dpi: dpi)) {
           pdfBytes = null;
           Uint8List? rgba = raster.pixels;
           final w = raster.width;
           final h = raster.height;
-          await _saveSixPngTiles(rgba, w, h, pdfDir.path, f.name);
+          await _saveTwelvePngTiles(rgba, w, h, pdfDir.path, f.name);
           rgba = null;
           break;
         }
@@ -392,7 +398,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       setState(() {
         _loadedPdfs = names;
-        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano 6 kafelków PNG (3x2) na białym tle.';
+        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano 12 kafelków PNG (4x3) w wyższej rozdzielczości.';
       });
     } catch (e, st) {
       await _recordError(e, st);
