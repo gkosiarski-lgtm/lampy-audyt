@@ -81,7 +81,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       final normId = IdUtils.normalizeRaw(pin.rawId);
       final cx = (pin.x0 + pin.x1) / 2.0;
       final cy = (pin.y0 + pin.y1) / 2.0;
-      // Siatka ~12 pt odcina powielone trafienia tego samego numeru w tym samym punkcie
       final bucketX = (cx / 12.0).round();
       final bucketY = (cy / 12.0).round();
       final key = '$normId|$bucketX|$bucketY';
@@ -642,9 +641,20 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
       }
-    } catch (e) {
+    } catch (e, st) {
+      await GoogleSyncService.saveLastError('$e\n\n--- STACKTRACE ---\n$st');
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Błąd synchronizacji: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Błąd synchronizacji: $e (szczegóły w Ustawieniach)'),
+            action: SnackBarAction(
+              label: 'Ustawienia',
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const SettingsScreen()),
+              ),
+            ),
+          ),
+        );
       }
     } finally {
       if (mounted) setState(() => _isSyncing = false);
@@ -686,7 +696,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
               child: Image.memory(
                 bytes,
                 fit: BoxFit.fill,
-                filterQuality: FilterQuality.none,
+                filterQuality: FilterQuality.medium,
               ),
             ),
           );
@@ -705,7 +715,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
           child: Image.memory(
             _fallbackPngBytes!,
             fit: BoxFit.fill,
-            filterQuality: FilterQuality.none,
+            filterQuality: FilterQuality.medium,
           ),
         ),
       );
@@ -1063,7 +1073,7 @@ class _PinsOverlayPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final safeZoom = zoom.clamp(1.0, 24.0);
-    final bool showFullZoomLabels = safeZoom >= 3.5;
+    final bool showFullZoomLabels = safeZoom >= 4.0;
 
     for (final pin in pins) {
       final st = statuses[pin.rawId.toLowerCase()] ??
@@ -1108,15 +1118,26 @@ class _PinsOverlayPainter extends CustomPainter {
           pin.isManualPin ||
           (st != null && (st.hasBattery || st.hasModule || onlyComment));
 
-      // Na widoku ogólnym i na zwykłych nieruszonych lampach nie rysujemy wielkich etykiet,
-      // żeby nie zasłaniać oryginalnego rysunku CAD
+      // Na zwykłych nieruszonych oprawach rysujemy wyłącznie cienką ramkę,
+      // aby zostawić w pełni widoczne symbole, niebieską linię i czerwone numery z PDF
       if (!hasStatusOrHighlight && !showFullZoomLabels) {
         canvas.drawRect(
           rect,
           Paint()
-            ..color = Colors.red.withOpacity(0.35)
+            ..color = Colors.red.withOpacity(0.28)
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 0.6 / safeZoom,
+            ..strokeWidth = 0.55 / safeZoom,
+        );
+        continue;
+      }
+
+      if (!hasStatusOrHighlight) {
+        canvas.drawRect(
+          rect,
+          Paint()
+            ..color = Colors.red.withOpacity(0.25)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 0.55 / safeZoom,
         );
         continue;
       }
@@ -1141,20 +1162,10 @@ class _PinsOverlayPainter extends CustomPainter {
         fillColor = Colors.white;
         borderColor = const Color(0xFF2E7D32);
         textColor = const Color(0xFF2E7D32);
-      } else if (hasStatusOrHighlight) {
-        fillColor = Colors.white;
-        borderColor = isLast ? Colors.cyanAccent : const Color(0xFFD32F2F);
-        textColor = const Color(0xFFD32F2F);
       } else {
-        // Zwykła nieruszona oprawa na dużym zbliżeniu: tylko delikatna ramka, bez zakrywania planu
-        canvas.drawRect(
-          rect,
-          Paint()
-            ..color = Colors.red.withOpacity(0.3)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 0.6 / safeZoom,
-        );
-        continue;
+        fillColor = Colors.white;
+        borderColor = isLast ? Colors.cyan : const Color(0xFFD32F2F);
+        textColor = const Color(0xFFD32F2F);
       }
 
       canvas.drawRect(rect, Paint()..color = fillColor);
@@ -1170,14 +1181,11 @@ class _PinsOverlayPainter extends CustomPainter {
         canvas.drawRect(
           rect.inflate(1.2 / safeZoom),
           Paint()
-            ..color = Colors.cyanAccent
+            ..color = Colors.cyan
             ..style = PaintingStyle.stroke
             ..strokeWidth = 1.6 / safeZoom,
         );
       }
-
-      // Etykietę tekstową rysujemy tylko dla opraw ze statusem/zmianą/wyszukanych
-      if (!hasStatusOrHighlight) continue;
 
       final double boxH = rect.height.abs();
       final double boxW = rect.width.abs();
@@ -1186,7 +1194,7 @@ class _PinsOverlayPainter extends CustomPainter {
       final double baseDim = isVertical ? boxW : boxH;
       final double byDim = baseDim * 0.65;
       final double bySpan = ((isVertical ? boxH : boxW) / len) * 1.45;
-      final double textPx = (byDim < bySpan ? byDim : bySpan).clamp(0.4, 3.4);
+      final double textPx = (byDim < bySpan ? byDim : bySpan).clamp(0.4, 3.2);
 
       final tp = TextPainter(
         text: TextSpan(
@@ -1201,7 +1209,7 @@ class _PinsOverlayPainter extends CustomPainter {
         textDirection: ui.TextDirection.ltr,
         maxLines: 1,
         ellipsis: '…',
-      )..layout(maxWidth: (isVertical ? boxH : boxW).clamp(2.0, 48.0));
+      )..layout(maxWidth: (isVertical ? boxH : boxW).clamp(2.0, 44.0));
 
       if (isVertical) {
         canvas.save();
