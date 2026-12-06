@@ -26,7 +26,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   String _selectedPdf = '';
   int _selectedPage = 0;
 
-  final List<List<Uint8List?>> _quarterGrid = List.generate(2, (_) => List.filled(3, null));
+  List<List<Uint8List?>> _tileGrid = List.generate(3, (_) => List.filled(4, null));
+  int _gridRows = 3;
+  int _gridCols = 4;
   Uint8List? _fallbackPngBytes;
 
   double _pdfPageWidth = 2384.0;
@@ -120,21 +122,34 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     final appDir = await getApplicationDocumentsDirectory();
     final pdfDirPath = p.join(appDir.path, 'rzuty_pdf');
 
-    bool foundAnyTile = false;
-    final List<List<Uint8List?>> loadedTiles = List.generate(2, (_) => List.filled(3, null));
-
-    for (int r = 0; r < 2; r++) {
-      for (int c = 0; c < 3; c++) {
-        final pngFile = File(p.join(pdfDirPath, '${pdfName}_p${pageIndex}_s3x2_${r}_$c.png'));
+    bool found4x3 = false;
+    final List<List<Uint8List?>> loaded4x3 = List.generate(3, (_) => List.filled(4, null));
+    for (int r = 0; r < 3; r++) {
+      for (int c = 0; c < 4; c++) {
+        final pngFile = File(p.join(pdfDirPath, '${pdfName}_p${pageIndex}_s4x3_${r}_$c.png'));
         if (pngFile.existsSync()) {
-          loadedTiles[r][c] = await pngFile.readAsBytes();
-          foundAnyTile = true;
+          loaded4x3[r][c] = await pngFile.readAsBytes();
+          found4x3 = true;
+        }
+      }
+    }
+
+    bool found3x2 = false;
+    final List<List<Uint8List?>> loaded3x2 = List.generate(2, (_) => List.filled(3, null));
+    if (!found4x3) {
+      for (int r = 0; r < 2; r++) {
+        for (int c = 0; c < 3; c++) {
+          final pngFile = File(p.join(pdfDirPath, '${pdfName}_p${pageIndex}_s3x2_${r}_$c.png'));
+          if (pngFile.existsSync()) {
+            loaded3x2[r][c] = await pngFile.readAsBytes();
+            found3x2 = true;
+          }
         }
       }
     }
 
     Uint8List? fallbackBytes;
-    if (!foundAnyTile) {
+    if (!found4x3 && !found3x2) {
       final legacy2x2 = File(p.join(pdfDirPath, '${pdfName}_p${pageIndex}_q_0_0.png'));
       if (legacy2x2.existsSync()) {
         fallbackBytes = await legacy2x2.readAsBytes();
@@ -156,10 +171,18 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     if (!mounted) return;
     setState(() {
       _pagePins = pins;
-      for (int r = 0; r < 2; r++) {
-        for (int c = 0; c < 3; c++) {
-          _quarterGrid[r][c] = loadedTiles[r][c];
-        }
+      if (found4x3) {
+        _gridRows = 3;
+        _gridCols = 4;
+        _tileGrid = loaded4x3;
+      } else if (found3x2) {
+        _gridRows = 2;
+        _gridCols = 3;
+        _tileGrid = loaded3x2;
+      } else {
+        _gridRows = 0;
+        _gridCols = 0;
+        _tileGrid = [];
       }
       _fallbackPngBytes = fallbackBytes;
       _pdfPageWidth = w;
@@ -662,12 +685,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   }
 
   Widget _buildMapBackground(double offsetX, double offsetY, double renderedW, double renderedH) {
-    bool hasTiles = false;
-    for (int r = 0; r < 2; r++) {
-      for (int c = 0; c < 3; c++) {
-        if (_quarterGrid[r][c] != null) hasTiles = true;
-      }
-    }
+    final filter = _currentZoom >= 2.2 ? FilterQuality.none : FilterQuality.medium;
 
     final List<Widget> bgLayers = [
       Positioned(
@@ -679,13 +697,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       ),
     ];
 
-    if (hasTiles) {
-      final double qW = renderedW / 3.0;
-      final double qH = renderedH / 2.0;
+    if (_gridRows > 0 && _gridCols > 0 && _tileGrid.length == _gridRows) {
+      final double qW = renderedW / _gridCols;
+      final double qH = renderedH / _gridRows;
 
-      for (int r = 0; r < 2; r++) {
-        for (int c = 0; c < 3; c++) {
-          final bytes = _quarterGrid[r][c];
+      for (int r = 0; r < _gridRows; r++) {
+        for (int c = 0; c < _gridCols; c++) {
+          final bytes = _tileGrid[r][c];
           if (bytes == null) continue;
           bgLayers.add(
             Positioned(
@@ -696,7 +714,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
               child: Image.memory(
                 bytes,
                 fit: BoxFit.fill,
-                filterQuality: FilterQuality.medium,
+                filterQuality: filter,
               ),
             ),
           );
@@ -715,7 +733,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
           child: Image.memory(
             _fallbackPngBytes!,
             fit: BoxFit.fill,
-            filterQuality: FilterQuality.medium,
+            filterQuality: filter,
           ),
         ),
       );
@@ -1072,36 +1090,44 @@ class _PinsOverlayPainter extends CustomPainter {
 
   double _fittedFontSize({
     required String text,
-    required Rect box,
-    required bool isVertical,
+    required double maxTextSpan,
+    required double maxHeightSpan,
   }) {
-    final double along = (isVertical ? box.height.abs() : box.width.abs()) * 0.90;
-    final double across = (isVertical ? box.width.abs() : box.height.abs()) * 0.65;
     final int len = text.trim().isEmpty ? 1 : text.trim().length;
-
-    final double byAcross = across;
-    final double byAlong = (along / len) * 1.65;
-    return (byAcross < byAlong ? byAcross : byAlong).clamp(1.0, 6.0);
+    final double byHeight = maxHeightSpan * 0.78;
+    final double byWidth = (maxTextSpan / len) * 1.68;
+    return (byHeight < byWidth ? byHeight : byWidth).clamp(0.7, 5.5);
   }
 
-  void _drawCenteredText({
+  void _drawLabelBadge({
     required Canvas canvas,
     required String text,
+    required Offset center,
     required Rect box,
     required bool isVertical,
-    required Color color,
+    required Color textColor,
+    required Color borderColor,
+    required bool withWhiteBg,
+    required double safeZoom,
   }) {
     if (text.trim().isEmpty) return;
 
-    final double baseSpan = (isVertical ? box.height.abs() : box.width.abs());
-    final double spanLimit = (baseSpan * 1.4).clamp(24.0, 260.0);
-    final double fontSize = _fittedFontSize(text: text, box: box, isVertical: isVertical);
+    final double baseAlong = isVertical ? box.height.abs() : box.width.abs();
+    final double baseAcross = isVertical ? box.width.abs() : box.height.abs();
+
+    final double maxTextSpan = (baseAlong * 1.35).clamp(18.0, 220.0);
+    final double maxHeightSpan = (baseAcross * 1.25).clamp(2.5, 16.0);
+    final double fontSize = _fittedFontSize(
+      text: text,
+      maxTextSpan: maxTextSpan,
+      maxHeightSpan: maxHeightSpan,
+    );
 
     final tp = TextPainter(
       text: TextSpan(
         text: text,
         style: TextStyle(
-          color: color,
+          color: textColor,
           fontSize: fontSize,
           fontWeight: FontWeight.w700,
           height: 1.0,
@@ -1110,16 +1136,42 @@ class _PinsOverlayPainter extends CustomPainter {
       textDirection: ui.TextDirection.ltr,
       textAlign: TextAlign.center,
       maxLines: 1,
-    )..layout(maxWidth: spanLimit);
+    )..layout(maxWidth: maxTextSpan);
 
-    final center = box.center;
+    final double padX = (0.8 / safeZoom).clamp(0.2, 2.0);
+    final double padY = (0.4 / safeZoom).clamp(0.15, 1.2);
+    final double bgW = tp.width + padX * 2;
+    final double bgH = tp.height + padY * 2;
+
     if (isVertical) {
       canvas.save();
       canvas.translate(center.dx, center.dy);
       canvas.rotate(-1.57079632679);
+      if (withWhiteBg) {
+        final bgRect = Rect.fromCenter(center: Offset.zero, width: bgW, height: bgH);
+        canvas.drawRect(bgRect, Paint()..color = Colors.white.withOpacity(0.95));
+        canvas.drawRect(
+          bgRect,
+          Paint()
+            ..color = borderColor
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = (0.7 / safeZoom).clamp(0.15, 1.2),
+        );
+      }
       tp.paint(canvas, Offset(-tp.width / 2.0, -tp.height / 2.0));
       canvas.restore();
     } else {
+      if (withWhiteBg) {
+        final bgRect = Rect.fromCenter(center: center, width: bgW, height: bgH);
+        canvas.drawRect(bgRect, Paint()..color = Colors.white.withOpacity(0.95));
+        canvas.drawRect(
+          bgRect,
+          Paint()
+            ..color = borderColor
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = (0.7 / safeZoom).clamp(0.15, 1.2),
+        );
+      }
       tp.paint(canvas, Offset(center.dx - tp.width / 2.0, center.dy - tp.height / 2.0));
     }
   }
@@ -1127,7 +1179,8 @@ class _PinsOverlayPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final safeZoom = zoom.clamp(1.0, 24.0);
-    final bool showLabelsOnZoom = safeZoom >= 3.2;
+    final bool showOriginalLabels = safeZoom >= 2.0;
+    final bool showWhiteBadgeBg = safeZoom >= 4.0;
 
     for (final pin in pins) {
       final st = statuses[pin.rawId.toLowerCase()] ??
@@ -1193,12 +1246,16 @@ class _PinsOverlayPainter extends CustomPainter {
           );
         }
         if (safeZoom >= 1.6 || isLast) {
-          _drawCenteredText(
+          _drawLabelBadge(
             canvas: canvas,
             text: displayId,
+            center: rect.center,
             box: rect,
             isVertical: isVertical,
-            color: const Color(0xFF4A148C),
+            textColor: const Color(0xFF4A148C),
+            borderColor: const Color(0xFF9C27B0),
+            withWhiteBg: showWhiteBadgeBg || isLast,
+            safeZoom: safeZoom,
           );
         }
         continue;
@@ -1215,21 +1272,19 @@ class _PinsOverlayPainter extends CustomPainter {
           (st != null && (st.hasBattery || st.hasModule || onlyComment));
 
       if (!hasStatusOrHighlight) {
-        // Zwykła nieruszana oprawa: tylko niewypełniona ramka, tekst dopiero przy zbliżeniu
-        canvas.drawRect(
-          rect,
-          Paint()
-            ..color = Colors.red.withOpacity(0.5)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 0.75 / safeZoom,
-        );
-        if (showLabelsOnZoom) {
-          _drawCenteredText(
+        // Nieruszana oprawa: brak obrysu ramki, tekst widoczny od mniejszego przybliżenia,
+        // a od dużego przybliżenia na białym tle dopasowanym do tekstu
+        if (showOriginalLabels) {
+          _drawLabelBadge(
             canvas: canvas,
             text: displayId,
+            center: rect.center,
             box: rect,
             isVertical: isVertical,
-            color: const Color(0xFFB71C1C),
+            textColor: const Color(0xFFB71C1C),
+            borderColor: const Color(0xFFB71C1C),
+            withWhiteBg: showWhiteBadgeBg,
+            safeZoom: safeZoom,
           );
         }
         continue;
@@ -1269,13 +1324,17 @@ class _PinsOverlayPainter extends CustomPainter {
         );
       }
 
-      if (showLabelsOnZoom || hasCustomId || pin.isManualPin || isLast) {
-        _drawCenteredText(
+      if (showOriginalLabels || hasCustomId || pin.isManualPin || isLast) {
+        _drawLabelBadge(
           canvas: canvas,
           text: displayId,
+          center: rect.center,
           box: rect,
           isVertical: isVertical,
-          color: textColor,
+          textColor: textColor,
+          borderColor: borderColor,
+          withWhiteBg: showWhiteBadgeBg || isLast,
+          safeZoom: safeZoom,
         );
       }
     }
