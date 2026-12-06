@@ -187,12 +187,27 @@ class GoogleSyncService {
     return drive.DriveApi(authClient);
   }
 
+  String _extractUrlFromCell(String rawCell) {
+    final trimmed = rawCell.trim();
+    if (trimmed.isEmpty) return '';
+    // Obsługa formuły =HYPERLINK("https://...", "...")
+    final hypMatch = RegExp(r'HYPERLINK\s*\(\s*"([^"]+)"', caseSensitive: false).firstMatch(trimmed);
+    if (hypMatch != null) {
+      return hypMatch.group(1)!.trim();
+    }
+    final urlMatch = RegExp(r'https?://[^\s")]+').firstMatch(trimmed);
+    if (urlMatch != null) {
+      return urlMatch.group(0)!.trim();
+    }
+    return trimmed;
+  }
+
   String? _extractDriveFileId(String rawUrl) {
-    final trimmed = rawUrl.trim();
-    if (trimmed.isEmpty) return null;
-    final dMatch = RegExp(r'/file/d/([a-zA-Z0-9_-]+)').firstMatch(trimmed);
+    final cleanUrl = _extractUrlFromCell(rawUrl);
+    if (cleanUrl.isEmpty) return null;
+    final dMatch = RegExp(r'/file/d/([a-zA-Z0-9_-]+)').firstMatch(cleanUrl);
     if (dMatch != null) return dMatch.group(1);
-    final idMatch = RegExp(r'[?&]id=([a-zA-Z0-9_-]+)').firstMatch(trimmed);
+    final idMatch = RegExp(r'[?&]id=([a-zA-Z0-9_-]+)').firstMatch(cleanUrl);
     if (idMatch != null) return idMatch.group(1);
     return null;
   }
@@ -259,6 +274,7 @@ class GoogleSyncService {
     final media = await api.files.get(
       fileId,
       downloadOptions: drive.DownloadOptions.fullMedia,
+      supportsAllDrives: true,
     ) as drive.Media;
 
     final List<int> dataStore = [];
@@ -273,6 +289,25 @@ class GoogleSyncService {
     final val = row[idx]!.value.toString().trim();
     if (val.startsWith('#') || val.startsWith('Err:')) return '';
     return val;
+  }
+
+  String _normalizeBatteryCapacityToMah(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    // Konwersja starych zapisów typu "1.5Ah", "3 Ah", "4,5Ah" na "1500mAh", "3000mAh", "4500mAh"
+    final ahMatch = RegExp(r'(\d+(?:[.,]\d+)?)\s*ah\b', caseSensitive: false).firstMatch(trimmed);
+    if (ahMatch != null && !trimmed.toLowerCase().contains('mah')) {
+      final numVal = double.tryParse(ahMatch.group(1)!.replaceAll(',', '.'));
+      if (numVal != null) {
+        final mah = (numVal * 1000).round();
+        return trimmed.replaceRange(ahMatch.start, ahMatch.end, '${mah}mAh');
+      }
+    }
+    final mahMatch = RegExp(r'(\d+)\s*mah\b', caseSensitive: false).firstMatch(trimmed);
+    if (mahMatch != null) {
+      return trimmed.replaceRange(mahMatch.start, mahMatch.end, '${mahMatch.group(1)}mAh');
+    }
+    return trimmed;
   }
 
   int _findNextInsertRow(Sheet sheet, _SheetColumns cols) {
@@ -422,17 +457,18 @@ class GoogleSyncService {
       }
 
       final notes = _cellStr(row, cols.notes);
-      final photoUrl = _cellStr(row, cols.photoUrl);
+      final photoUrl = _extractUrlFromCell(_cellStr(row, cols.photoUrl));
       final delDate = _cellStr(row, cols.deletedLamps);
       final author = _cellStr(row, cols.author);
       final coordsRaw = _cellStr(row, cols.pdfCoords);
 
       final isDeleted = delDate.isNotEmpty;
-      final effectiveBatCap = batMonthVal.isNotEmpty
+      final rawEffectiveBat = batMonthVal.isNotEmpty
           ? batMonthVal
           : (recentMonthInfo.isNotEmpty
               ? recentMonthInfo
               : (ostBatVal.isNotEmpty ? ostBatVal : batCommVal));
+      final effectiveBatCap = _normalizeBatteryCapacityToMah(rawEffectiveBat);
       final parsedCoords = _parsePdfCoords(coordsRaw);
 
       final status = LampStatus(
@@ -527,6 +563,7 @@ class GoogleSyncService {
           : item.createdAt.trim();
 
       String uploadedPhotoUrl = '';
+      String uploadedPhotoLabel = '';
       if (localPhotoPath.isNotEmpty && File(localPhotoPath).existsSync()) {
         final photoFile = File(localPhotoPath);
         final ts = DateFormat('yyyy-MM-dd_HHmmss').format(DateTime.now());
@@ -546,8 +583,27 @@ class GoogleSyncService {
           supportsAllDrives: true,
           $fields: 'id, webViewLink',
         );
-        uploadedPhotoUrl =
-            createdPhoto.webViewLink ?? 'https://drive.google.com/file/d/${createdPhoto.id}/view';
+
+        final fileId = createdPhoto.id;
+        if (fileId != null && fileId.isNotEmpty) {
+          // Udostępniamy plik do odczytu dla każdego posiadającego link, aby kliknięcie w Excelu zawsze otwierało zdjęcie
+          try {
+            await api.permissions.create(
+              drive.Permission()
+                ..type = 'anyone'
+                ..role = 'reader',
+              fileId,
+              supportsAllDrives: true,
+            );
+          } catch (_) {
+            // Jeśli polityka domeny blokuje "anyone", link nadal działa dla kont mających dostęp do folderu
+          }
+          uploadedPhotoUrl = 'https://drive.google.com/file/d/$fileId/view?usp=sharing';
+          uploadedPhotoLabel = drivePhotoName;
+        } else {
+          uploadedPhotoUrl = createdPhoto.webViewLink ?? '';
+          uploadedPhotoLabel = drivePhotoName;
+        }
       }
 
       int targetRow = -1;
@@ -601,8 +657,9 @@ class GoogleSyncService {
       }
 
       if (item.hasBattery) {
+        final normCap = _normalizeBatteryCapacityToMah(item.batteryCapacity);
         final batParts = <String>[];
-        if (item.batteryCapacity.trim().isNotEmpty) batParts.add(item.batteryCapacity.trim());
+        if (normCap.isNotEmpty) batParts.add(normCap);
         if (item.batteryTech.trim().isNotEmpty) batParts.add(item.batteryTech.trim());
         final batEntry = batParts.isNotEmpty ? batParts.join(' ') : photoTimestamp;
 
@@ -628,8 +685,10 @@ class GoogleSyncService {
       }
 
       if (uploadedPhotoUrl.isNotEmpty) {
+        final safeLabel = (uploadedPhotoLabel.isNotEmpty ? uploadedPhotoLabel : uploadedPhotoUrl)
+            .replaceAll('"', '');
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.photoUrl, rowIndex: targetRow)).value =
-            TextCellValue(uploadedPhotoUrl);
+            FormulaCellValue('=HYPERLINK("$uploadedPhotoUrl", "$safeLabel")');
       }
 
       if (item.author.trim().isNotEmpty) {
