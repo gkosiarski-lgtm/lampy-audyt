@@ -1269,4 +1269,18 @@ class _PinsOverlayPainter extends CustomPainter {
         );
       }
 
-      if (show
+      if (showLabelsOnZoom || hasCustomId || pin.isManualPin || isLast) {
+        _drawCenteredText(
+          canvas: canvas,
+          text: displayId,
+          box: rect,
+          isVertical: isVertical,
+          color: textColor,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _PinsOverlayPainter oldDelegate) => true;
+}
