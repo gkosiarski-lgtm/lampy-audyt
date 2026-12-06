@@ -258,26 +258,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  double _computeHighDetailDpi(Uint8List pdfBytes) {
+  double _computeSafeDpi(Uint8List pdfBytes) {
     try {
       final doc = PdfDocument(inputBytes: pdfBytes);
       if (doc.pages.count == 0) {
         doc.dispose();
-        return 130.0;
+        return 75.0;
       }
       final page = doc.pages[0];
       final double maxPts = math.max(page.size.width, page.size.height);
       doc.dispose();
 
-      // Bezpieczny kompromis między ostrością kafelków 4x3 a pamięcią RAM na Androidzie
-      final double calculatedDpi = (3400.0 / maxPts) * 72.0;
-      return calculatedDpi.clamp(110.0, 150.0);
+      // Niski budżet 1600 px na dłuższym boku: chroni przed skokiem pamięci w Printing.raster
+      final double calculatedDpi = (1600.0 / maxPts) * 72.0;
+      return calculatedDpi.clamp(60.0, 85.0);
     } catch (_) {
-      return 130.0;
+      return 75.0;
     }
   }
 
-  Future<void> _saveTwelvePngTiles(
+  Future<void> _saveSixJpegTiles(
     Uint8List? rgbaBytes,
     int fullW,
     int fullH,
@@ -294,8 +294,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
     rgbaBytes = null;
 
-    const int rows = 3;
-    const int cols = 4;
+    const int rows = 2;
+    const int cols = 3;
     for (int row = 0; row < rows; row++) {
       for (int col = 0; col < cols; col++) {
         final int x = (col * fullW) ~/ cols;
@@ -310,13 +310,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         img.compositeImage(whiteBg, tile);
         tile = null;
 
-        Uint8List? pngBytes = img.encodePng(whiteBg, level: 1);
+        Uint8List? jpgBytes = img.encodeJpg(whiteBg, quality: 88);
         whiteBg = null;
 
-        final tilePath = p.join(pdfDirPath, '${pdfName}_p0_s4x3_${row}_$col.png');
-        await File(tilePath).writeAsBytes(pngBytes, flush: true);
-        pngBytes = null;
-        await Future.delayed(const Duration(milliseconds: 60));
+        final tilePath = p.join(pdfDirPath, '${pdfName}_p0_s3x2_${row}_$col.jpg');
+        await File(tilePath).writeAsBytes(jpgBytes, flush: true);
+        jpgBytes = null;
+        await Future.delayed(const Duration(milliseconds: 50));
       }
     }
     fullImage = null;
@@ -358,7 +358,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         totalPins += count;
 
         if (!mounted) return;
-        setState(() => _statusLog = 'Krok 3/3 (${i + 1}/${res.files.length}): Renderowanie wysokiej ostrości (4x3 PNG) dla ${f.name}...');
+        setState(() => _statusLog = 'Krok 3/3 (${i + 1}/${res.files.length}): Renderowanie podglądu (3x2 JPG) dla ${f.name}...');
         await Future.delayed(const Duration(milliseconds: 40));
 
         for (int r = 0; r < 3; r++) {
@@ -369,22 +369,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
         }
         for (int r = 0; r < 2; r++) {
           for (int c = 0; c < 3; c++) {
-            final stale3x2 = File(p.join(pdfDir.path, '${f.name}_p0_s3x2_${r}_$c.png'));
-            if (stale3x2.existsSync()) await stale3x2.delete();
+            final stale3x2Png = File(p.join(pdfDir.path, '${f.name}_p0_s3x2_${r}_$c.png'));
+            if (stale3x2Png.existsSync()) await stale3x2Png.delete();
             final staleJpg = File(p.join(pdfDir.path, '${f.name}_p0_s3x2_${r}_$c.jpg'));
             if (staleJpg.existsSync()) await staleJpg.delete();
           }
         }
 
         Uint8List? pdfBytes = await File(destPath).readAsBytes();
-        final dpi = _computeHighDetailDpi(pdfBytes);
+        final dpi = _computeSafeDpi(pdfBytes);
 
         await for (final raster in Printing.raster(pdfBytes, pages: [0], dpi: dpi)) {
           pdfBytes = null;
           Uint8List? rgba = raster.pixels;
           final w = raster.width;
           final h = raster.height;
-          await _saveTwelvePngTiles(rgba, w, h, pdfDir.path, f.name);
+          await _saveSixJpegTiles(rgba, w, h, pdfDir.path, f.name);
           rgba = null;
           break;
         }
@@ -398,7 +398,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       setState(() {
         _loadedPdfs = names;
-        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano 12 kafelków PNG (4x3) w wyższej rozdzielczości.';
+        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano 6 kafelków podglądu (3x2 JPG).';
       });
     } catch (e, st) {
       await _recordError(e, st);
