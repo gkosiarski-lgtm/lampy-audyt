@@ -955,15 +955,36 @@ class _PinsOverlayPainter extends CustomPainter {
     this.lastHighlightedId,
   });
 
+  String _statusBadgeText({
+    required LampPin pin,
+    required LampStatus? st,
+    required String displayId,
+    required bool hasBattery,
+    required bool hasModule,
+    required bool hasCommentOnly,
+  }) {
+    final parts = <String>[displayId];
+    if (hasBattery && hasModule) {
+      parts.add('BAT+MOD');
+    } else if (hasModule) {
+      parts.add('MOD');
+    } else if (hasBattery) {
+      parts.add('BAT');
+    } else if (hasCommentOnly) {
+      parts.add('UW');
+    }
+    return parts.join(' • ');
+  }
+
   double _fittedFontSize({
     required String text,
     required double maxTextSpan,
     required double maxHeightSpan,
   }) {
     final int len = text.trim().isEmpty ? 1 : text.trim().length;
-    final double byHeight = maxHeightSpan * 0.72;
-    final double byWidth = (maxTextSpan / (len * 0.62)).clamp(1.0, 12.0);
-    return (byHeight < byWidth ? byHeight : byWidth).clamp(1.2, 8.0);
+    final double byHeight = maxHeightSpan * 0.86;
+    final double byWidth = (maxTextSpan / (len * 0.56)).clamp(1.5, 16.0);
+    return (byHeight < byWidth ? byHeight : byWidth).clamp(2.2, 13.0);
   }
 
   void _drawLabelBadge({
@@ -974,16 +995,17 @@ class _PinsOverlayPainter extends CustomPainter {
     required bool isVertical,
     required Color textColor,
     required Color borderColor,
-    required bool withWhiteBg,
+    required Color fillTintColor,
     required double safeZoom,
+    required bool prominent,
   }) {
     if (text.trim().isEmpty) return;
 
     final double baseAlong = isVertical ? box.height.abs() : box.width.abs();
     final double baseAcross = isVertical ? box.width.abs() : box.height.abs();
 
-    final double maxTextSpan = (baseAlong * 0.92).clamp(12.0, 85.0);
-    final double maxHeightSpan = (baseAcross * 0.85).clamp(3.5, 11.0);
+    final double maxTextSpan = (baseAlong * 1.45).clamp(18.0, 140.0);
+    final double maxHeightSpan = (baseAcross * 1.35).clamp(6.0, 18.0);
     final double fontSize = _fittedFontSize(
       text: text,
       maxTextSpan: maxTextSpan,
@@ -996,8 +1018,9 @@ class _PinsOverlayPainter extends CustomPainter {
         style: TextStyle(
           color: textColor,
           fontSize: fontSize,
-          fontWeight: FontWeight.w700,
+          fontWeight: FontWeight.w900,
           height: 1.0,
+          letterSpacing: -0.2,
         ),
       ),
       textDirection: ui.TextDirection.ltr,
@@ -1005,8 +1028,8 @@ class _PinsOverlayPainter extends CustomPainter {
       maxLines: 1,
     )..layout(maxWidth: maxTextSpan);
 
-    final double padX = (0.6 / safeZoom).clamp(0.15, 1.5);
-    final double padY = (0.35 / safeZoom).clamp(0.1, 1.0);
+    final double padX = (1.4 / safeZoom).clamp(0.4, 2.8);
+    final double padY = (0.8 / safeZoom).clamp(0.3, 2.0);
     final double bgW = tp.width + padX * 2;
     final double bgH = tp.height + padY * 2;
 
@@ -1014,31 +1037,33 @@ class _PinsOverlayPainter extends CustomPainter {
       canvas.save();
       canvas.translate(center.dx, center.dy);
       canvas.rotate(-1.57079632679);
-      if (withWhiteBg) {
-        final bgRect = Rect.fromCenter(center: Offset.zero, width: bgW, height: bgH);
-        canvas.drawRect(bgRect, Paint()..color = Colors.white.withOpacity(0.95));
-        canvas.drawRect(
-          bgRect,
-          Paint()
-            ..color = borderColor
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = (0.6 / safeZoom).clamp(0.15, 1.0),
-        );
-      }
+      final bgRect = Rect.fromCenter(center: Offset.zero, width: bgW, height: bgH);
+      canvas.drawRect(
+        bgRect,
+        Paint()..color = fillTintColor.withOpacity(prominent ? 0.98 : 0.92),
+      );
+      canvas.drawRect(
+        bgRect,
+        Paint()
+          ..color = borderColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = ((prominent ? 2.2 : 1.5) / safeZoom).clamp(0.4, 2.5),
+      );
       tp.paint(canvas, Offset(-tp.width / 2.0, -tp.height / 2.0));
       canvas.restore();
     } else {
-      if (withWhiteBg) {
-        final bgRect = Rect.fromCenter(center: center, width: bgW, height: bgH);
-        canvas.drawRect(bgRect, Paint()..color = Colors.white.withOpacity(0.95));
-        canvas.drawRect(
-          bgRect,
-          Paint()
-            ..color = borderColor
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = (0.6 / safeZoom).clamp(0.15, 1.0),
-        );
-      }
+      final bgRect = Rect.fromCenter(center: center, width: bgW, height: bgH);
+      canvas.drawRect(
+        bgRect,
+        Paint()..color = fillTintColor.withOpacity(prominent ? 0.98 : 0.92),
+      );
+      canvas.drawRect(
+        bgRect,
+        Paint()
+          ..color = borderColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = ((prominent ? 2.2 : 1.5) / safeZoom).clamp(0.4, 2.5),
+      );
       tp.paint(canvas, Offset(center.dx - tp.width / 2.0, center.dy - tp.height / 2.0));
     }
   }
@@ -1046,8 +1071,7 @@ class _PinsOverlayPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final safeZoom = zoom.clamp(1.0, 24.0);
-    final bool showLabelsOnZoom = safeZoom >= 2.2;
-    final bool showWhiteBadgeBg = safeZoom >= 4.0;
+    final bool showLabelsOnZoom = safeZoom >= 1.35;
 
     for (final pin in pins) {
       final st = statuses[pin.rawId.toLowerCase()] ??
@@ -1058,10 +1082,10 @@ class _PinsOverlayPainter extends CustomPainter {
       final bool isVertical = rawH > (rawW * 1.2);
 
       final rect = Rect.fromLTRB(
-        pin.x0 * scale - 0.5,
-        pin.y0 * scale - 0.5,
-        pin.x1 * scale + 0.5,
-        pin.y1 * scale + 0.5,
+        pin.x0 * scale - 0.8,
+        pin.y0 * scale - 0.8,
+        pin.x1 * scale + 0.8,
+        pin.y1 * scale + 0.8,
       );
 
       final isLast = lastHighlightedId != null &&
@@ -1074,9 +1098,10 @@ class _PinsOverlayPainter extends CustomPainter {
 
       if (st != null && st.isDeleted) {
         final delStroke = Paint()
-          ..color = Colors.red
+          ..color = const Color(0xFFD50000)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.4 / safeZoom;
+          ..strokeWidth = (3.0 / safeZoom).clamp(0.8, 4.0);
+        canvas.drawRect(rect.inflate(1.0 / safeZoom), Paint()..color = const Color(0xFFFFEBEE).withOpacity(0.85));
         canvas.drawRect(rect, delStroke);
         canvas.drawLine(rect.topLeft, rect.bottomRight, delStroke);
         canvas.drawLine(rect.bottomLeft, rect.topRight, delStroke);
@@ -1092,56 +1117,78 @@ class _PinsOverlayPainter extends CustomPainter {
 
       Color borderColor;
       Color textColor;
+      Color fillTintColor;
 
       if (untouched) {
-        borderColor = const Color(0xFF1565C0);
-        textColor = const Color(0xFF0D47A1);
+        borderColor = const Color(0xFF0D47A1);
+        textColor = const Color(0xFF0A2E6E);
+        fillTintColor = const Color(0xFFE3F2FD);
       } else if (hasBattery && hasModule) {
-        borderColor = const Color(0xFFD32F2F);
-        textColor = const Color(0xFF7B1FA2);
+        borderColor = const Color(0xFFB71C1C);
+        textColor = const Color(0xFF4A148C);
+        fillTintColor = const Color(0xFFF3E5F5);
       } else if (hasModule) {
-        borderColor = const Color(0xFFD32F2F);
-        textColor = const Color(0xFFB71C1C);
+        borderColor = const Color(0xFFC62828);
+        textColor = const Color(0xFF7F0000);
+        fillTintColor = const Color(0xFFFFEBEE);
       } else if (hasBattery) {
-        borderColor = const Color(0xFF7B1FA2);
-        textColor = const Color(0xFF6A1B9A);
+        borderColor = const Color(0xFF6A1B9A);
+        textColor = const Color(0xFF38006B);
+        fillTintColor = const Color(0xFFEDE7F6);
       } else if (hasCommentOnly) {
-        borderColor = const Color(0xFF2E7D32);
-        textColor = const Color(0xFF1B5E20);
+        borderColor = const Color(0xFF1B5E20);
+        textColor = const Color(0xFF0D3B12);
+        fillTintColor = const Color(0xFFE8F5E9);
       } else {
-        borderColor = const Color(0xFF1565C0);
-        textColor = const Color(0xFF0D47A1);
+        borderColor = const Color(0xFF0D47A1);
+        textColor = const Color(0xFF0A2E6E);
+        fillTintColor = const Color(0xFFE3F2FD);
       }
 
+      final double strokeW = ((untouched ? 2.4 : 3.2) / safeZoom).clamp(0.7, 4.5);
+
+      canvas.drawRect(
+        rect,
+        Paint()..color = fillTintColor.withOpacity(0.55),
+      );
       canvas.drawRect(
         rect,
         Paint()
           ..color = borderColor
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.3 / safeZoom,
+          ..strokeWidth = strokeW,
       );
 
       if (isLast) {
         canvas.drawRect(
-          rect.inflate(1.4 / safeZoom),
+          rect.inflate(2.2 / safeZoom),
           Paint()
-            ..color = Colors.cyan
+            ..color = const Color(0xFF00B8D4)
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.6 / safeZoom,
+            ..strokeWidth = (3.2 / safeZoom).clamp(1.0, 4.5),
         );
       }
 
       if (showLabelsOnZoom || hasCustomId || pin.isManualPin || isLast) {
+        final badgeText = _statusBadgeText(
+          pin: pin,
+          st: st,
+          displayId: displayId,
+          hasBattery: hasBattery,
+          hasModule: hasModule,
+          hasCommentOnly: hasCommentOnly,
+        );
         _drawLabelBadge(
           canvas: canvas,
-          text: displayId,
+          text: badgeText,
           center: rect.center,
           box: rect,
           isVertical: isVertical,
           textColor: textColor,
           borderColor: borderColor,
-          withWhiteBg: showWhiteBadgeBg || isLast,
+          fillTintColor: fillTintColor,
           safeZoom: safeZoom,
+          prominent: isLast || hasBattery || hasModule || pin.isManualPin,
         );
       }
     }
