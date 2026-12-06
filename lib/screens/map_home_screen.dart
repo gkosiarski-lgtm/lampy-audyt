@@ -1070,41 +1070,31 @@ class _PinsOverlayPainter extends CustomPainter {
     this.lastHighlightedId,
   });
 
-  double _computeFittedFontSize({
+  double _fittedFontSize({
     required String text,
     required Rect box,
     required bool isVertical,
   }) {
-    final double boxW = box.width.abs();
-    final double boxH = box.height.abs();
-    if (boxW <= 0.5 || boxH <= 0.5) return 0.5;
-
+    final double along = (isVertical ? box.height.abs() : box.width.abs()) * 0.85;
+    final double across = (isVertical ? box.width.abs() : box.height.abs()) * 0.70;
     final int len = text.trim().isEmpty ? 1 : text.trim().length;
-    final double alongSpan = (isVertical ? boxH : boxW) * 0.86;
-    final double acrossSpan = (isVertical ? boxW : boxH) * 0.72;
 
-    final double byAcross = acrossSpan * 0.85;
-    final double byAlong = (alongSpan / len) * 1.55;
-    return (byAcross < byAlong ? byAcross : byAlong).clamp(0.5, 3.6);
+    final double byAcross = across * 0.85;
+    final double byAlong = (along / len) * 1.5;
+    return (byAcross < byAlong ? byAcross : byAlong).clamp(0.5, 3.0);
   }
 
-  void _paintCenteredLabel({
+  void _drawCenteredText({
     required Canvas canvas,
     required String text,
     required Rect box,
     required bool isVertical,
     required Color color,
-    FontWeight fontWeight = FontWeight.w700,
   }) {
-    if (text.trim().isEmpty || box.width.abs() < 1.0 || box.height.abs() < 1.0) return;
+    if (text.trim().isEmpty) return;
 
-    final double fontSize = _computeFittedFontSize(
-      text: text,
-      box: box,
-      isVertical: isVertical,
-    );
-    final double maxTextSpan = ((isVertical ? box.height.abs() : box.width.abs()) * 0.94)
-        .clamp(2.0, 60.0);
+    final double fontSize = _fittedFontSize(text: text, box: box, isVertical: isVertical);
+    final double spanLimit = ((isVertical ? box.height.abs() : box.width.abs()) * 0.92).clamp(2.0, 50.0);
 
     final tp = TextPainter(
       text: TextSpan(
@@ -1112,18 +1102,16 @@ class _PinsOverlayPainter extends CustomPainter {
         style: TextStyle(
           color: color,
           fontSize: fontSize,
-          fontWeight: fontWeight,
+          fontWeight: FontWeight.w700,
           height: 1.0,
         ),
       ),
-      textAlign: TextAlign.center,
       textDirection: ui.TextDirection.ltr,
       maxLines: 1,
       ellipsis: '…',
-    )..layout(minWidth: 0, maxWidth: maxTextSpan);
+    )..layout(maxWidth: spanLimit);
 
-    final Offset center = box.center;
-
+    final center = box.center;
     if (isVertical) {
       canvas.save();
       canvas.translate(center.dx, center.dy);
@@ -1131,20 +1119,14 @@ class _PinsOverlayPainter extends CustomPainter {
       tp.paint(canvas, Offset(-tp.width / 2.0, -tp.height / 2.0));
       canvas.restore();
     } else {
-      tp.paint(
-        canvas,
-        Offset(
-          center.dx - tp.width / 2.0,
-          center.dy - tp.height / 2.0,
-        ),
-      );
+      tp.paint(canvas, Offset(center.dx - tp.width / 2.0, center.dy - tp.height / 2.0));
     }
   }
 
   @override
   void paint(Canvas canvas, Size size) {
     final safeZoom = zoom.clamp(1.0, 24.0);
-    final bool showLabelsOnZoom = safeZoom >= 2.0;
+    final bool showLabelsOnZoom = safeZoom >= 3.2;
 
     for (final pin in pins) {
       final st = statuses[pin.rawId.toLowerCase()] ??
@@ -1172,25 +1154,18 @@ class _PinsOverlayPainter extends CustomPainter {
         final delStroke = Paint()
           ..color = Colors.red
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.5 / safeZoom;
+          ..strokeWidth = 1.4 / safeZoom;
         canvas.drawRect(rect, delStroke);
         canvas.drawLine(rect.topLeft, rect.bottomRight, delStroke);
         canvas.drawLine(rect.bottomLeft, rect.topRight, delStroke);
         continue;
       }
 
+      // Oba: bateria + moduł -> podwójna ramka (fiolet na zewnątrz, czerwień wewnątrz) bez wypełnienia
       if (st != null && st.hasBattery && st.hasModule) {
         final double inset = (1.3 / safeZoom).clamp(0.4, rect.shortestSide * 0.25);
         final innerRect = rect.deflate(inset);
 
-        if (showLabelsOnZoom) {
-          canvas.drawRect(
-            rect,
-            Paint()..color = const Color(0xFF9C27B0).withOpacity(0.12),
-          );
-        }
-
-        // Zewnętrzna ramka: fiolet = bateria
         canvas.drawRect(
           rect,
           Paint()
@@ -1198,8 +1173,6 @@ class _PinsOverlayPainter extends CustomPainter {
             ..style = PaintingStyle.stroke
             ..strokeWidth = 1.2 / safeZoom,
         );
-
-        // Wewnętrzna ramka: czerwień = moduł
         if (!innerRect.isEmpty) {
           canvas.drawRect(
             innerRect,
@@ -1209,7 +1182,6 @@ class _PinsOverlayPainter extends CustomPainter {
               ..strokeWidth = 1.1 / safeZoom,
           );
         }
-
         if (isLast) {
           canvas.drawRect(
             rect.inflate(1.4 / safeZoom),
@@ -1219,15 +1191,13 @@ class _PinsOverlayPainter extends CustomPainter {
               ..strokeWidth = 1.6 / safeZoom,
           );
         }
-
         if (showLabelsOnZoom) {
-          _paintCenteredLabel(
+          _drawCenteredText(
             canvas: canvas,
             text: displayId,
             box: innerRect.isEmpty ? rect : innerRect,
             isVertical: isVertical,
             color: const Color(0xFF4A148C),
-            fontWeight: FontWeight.w700,
           );
         }
         continue;
@@ -1244,62 +1214,53 @@ class _PinsOverlayPainter extends CustomPainter {
           (st != null && (st.hasBattery || st.hasModule || onlyComment));
 
       if (!hasStatusOrHighlight) {
-        // Niewypełniona, delikatna ramka na zwykłych oprawach
+        // Zwykła nieruszana oprawa: tylko niewypełniona ramka, tekst dopiero przy zbliżeniu
         canvas.drawRect(
           rect,
           Paint()
-            ..color = Colors.red.withOpacity(0.45)
+            ..color = Colors.red.withOpacity(0.5)
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 0.7 / safeZoom,
+            ..strokeWidth = 0.75 / safeZoom,
         );
-
         if (showLabelsOnZoom) {
-          _paintCenteredLabel(
+          _drawCenteredText(
             canvas: canvas,
             text: displayId,
             box: rect,
             isVertical: isVertical,
-            color: const Color(0xFFB71C1C).withOpacity(0.88),
-            fontWeight: FontWeight.w600,
+            color: const Color(0xFFB71C1C),
           );
         }
         continue;
       }
 
-      Color fillColor;
       Color borderColor;
       Color textColor;
-
       if (st != null && st.hasBattery) {
-        fillColor = showLabelsOnZoom ? const Color(0xFF9C27B0).withOpacity(0.22) : const Color(0xFF9C27B0);
         borderColor = const Color(0xFF9C27B0);
-        textColor = showLabelsOnZoom ? const Color(0xFF4A148C) : Colors.white;
+        textColor = const Color(0xFF6A1B9A);
       } else if (st != null && st.hasModule) {
-        fillColor = showLabelsOnZoom ? const Color(0xFFD32F2F).withOpacity(0.20) : const Color(0xFFD32F2F);
         borderColor = const Color(0xFFD32F2F);
-        textColor = showLabelsOnZoom ? const Color(0xFF8E0000) : Colors.white;
+        textColor = const Color(0xFFB71C1C);
       } else if (onlyComment) {
-        fillColor = Colors.white.withOpacity(0.75);
         borderColor = const Color(0xFF2E7D32);
         textColor = const Color(0xFF1B5E20);
       } else {
-        fillColor = Colors.white.withOpacity(0.75);
         borderColor = isLast ? Colors.cyan : const Color(0xFFD32F2F);
         textColor = const Color(0xFFB71C1C);
       }
 
-      canvas.drawRect(rect, Paint()..color = fillColor);
       canvas.drawRect(
         rect,
         Paint()
           ..color = borderColor
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.0 / safeZoom,
+          ..strokeWidth = 1.1 / safeZoom,
       );
 
       if (isLast) {
         canvas.drawRect(
-          rect.inflate(1.2 / safeZoom),
+          rect.inflate(1.3 / safeZoom),
           Paint()
             ..color = Colors.cyan
             ..style = PaintingStyle.stroke
@@ -1308,13 +1269,12 @@ class _PinsOverlayPainter extends CustomPainter {
       }
 
       if (showLabelsOnZoom || hasCustomId || pin.isManualPin || isLast) {
-        _paintCenteredLabel(
+        _drawCenteredText(
           canvas: canvas,
           text: displayId,
           box: rect,
           isVertical: isVertical,
           color: textColor,
-          fontWeight: FontWeight.w700,
         );
       }
     }
