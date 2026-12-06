@@ -263,17 +263,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final doc = PdfDocument(inputBytes: pdfBytes);
       if (doc.pages.count == 0) {
         doc.dispose();
-        return 150.0;
+        return 130.0;
       }
       final page = doc.pages[0];
       final double maxPts = math.max(page.size.width, page.size.height);
       doc.dispose();
 
-      // Wyższa rozdzielczość pod kafelki 4x3 (około 4600 px na dłuższym boku)
-      final double calculatedDpi = (4600.0 / maxPts) * 72.0;
-      return calculatedDpi.clamp(135.0, 190.0);
+      // Bezpieczny kompromis między ostrością kafelków 4x3 a pamięcią RAM na Androidzie
+      final double calculatedDpi = (3400.0 / maxPts) * 72.0;
+      return calculatedDpi.clamp(110.0, 150.0);
     } catch (_) {
-      return 150.0;
+      return 130.0;
+    }
+  }
+
+double _computeHighDetailDpi(Uint8List pdfBytes) {
+    try {
+      final doc = PdfDocument(inputBytes: pdfBytes);
+      if (doc.pages.count == 0) {
+        doc.dispose();
+        return 130.0;
+      }
+      final page = doc.pages[0];
+      final double maxPts = math.max(page.size.width, page.size.height);
+      doc.dispose();
+
+      // Bezpieczny kompromis między ostrością kafelków 4x3 a pamięcią RAM na Androidzie
+      final double calculatedDpi = (3400.0 / maxPts) * 72.0;
+      return calculatedDpi.clamp(110.0, 150.0);
+    } catch (_) {
+      return 130.0;
     }
   }
 
@@ -303,7 +322,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final int w = ((col + 1) * fullW) ~/ cols - x;
         final int h = ((row + 1) * fullH) ~/ rows - y;
 
-        img.Image? tile = img.copyCrop(fullImage, x: x, y: y, width: w, height: h);
+        img.Image? tile = img.copyCrop(fullImage!, x: x, y: y, width: w, height: h);
 
         img.Image? whiteBg = img.Image(width: w, height: h, numChannels: 3);
         img.fill(whiteBg, color: img.ColorRgb8(255, 255, 255));
@@ -316,10 +335,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final tilePath = p.join(pdfDirPath, '${pdfName}_p0_s4x3_${row}_$col.png');
         await File(tilePath).writeAsBytes(pngBytes, flush: true);
         pngBytes = null;
-        await Future.delayed(const Duration(milliseconds: 40));
+        await Future.delayed(const Duration(milliseconds: 60));
       }
     }
     fullImage = null;
+  }
   }
 
   Future<void> _pickPdfPlans() async {
