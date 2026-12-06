@@ -100,6 +100,3 @@ jobs:
         with:
           name: LampyAudyt-Android-APK
           path: build/app/outputs/flutter-apk/app-release.apk
-```[cite: 9]
-
-Po zapisaniu tego w `.github/workflows/build_apk.yml` puść nowy build, zainstaluj paczkę na telefonie i przetestuj wczytanie `E-02`[cite: 9]. Daj znać, czy Krok 3/3 przeszedł do końca.
