@@ -797,8 +797,8 @@ class GoogleSyncService {
     final activeName = prefs.getString('daily_excel_file_name') ?? '';
     return 'Zsynchronizowano $syncedCount zmian do pliku ${activeName.isNotEmpty ? activeName : "Excel"} na Dysku Google.';
   }
-}
-Future<String> exportAllPinsCoordsToExcel() async {
+
+  Future<String> exportAllPinsCoordsToExcel() async {
     final prefs = await SharedPreferences.getInstance();
     final folderId = prefs.getString('drive_folder_id') ?? '';
     final baseExcelId = prefs.getString('base_excel_id') ?? '';
@@ -874,3 +874,7 @@ Future<String> exportAllPinsCoordsToExcel() async {
 
     return 'Zapisano współrzędne PDF dla $updatedRows opraw w arkuszu Excel.';
   }
+}
+```[cite: 14]
+
+Po zapisaniu pliku uruchom analizę (`flutter analyze`) lub kompilację — błędy składni związane z klamrą poza klasą powinny zniknąć. Jeśli pojawi się jakikolwiek inny komunikat kompilatora, wklej go tutaj.
