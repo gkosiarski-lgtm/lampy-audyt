@@ -67,6 +67,22 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     super.dispose();
   }
 
+  void _stepZoom(double factor) {
+    if (!_pdfController.isReady) return;
+    final current = _pdfController.currentZoom;
+    final target = (current * factor).clamp(0.5, 24.0);
+    final center = _pdfController.center;
+    final m = _pdfController.calcMatrixForRect(
+      Rect.fromCenter(
+        center: Offset(center.x, center.y),
+        width: 200 / target,
+        height: 200 / target,
+      ),
+    );
+    _pdfController.goTo(m);
+    setState(() => _currentZoom = target);
+  }
+
   List<LampPin> _deduplicatePins(List<LampPin> rawPins) {
     final List<LampPin> unique = [];
     final Set<String> seenKeys = {};
@@ -591,6 +607,16 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       appBar: AppBar(
         title: Text('Audyt (${_pagePins.length})'),
         actions: [
+          IconButton(
+            tooltip: 'Przybliż',
+            icon: const Icon(Icons.zoom_in),
+            onPressed: () => _stepZoom(1.5),
+          ),
+          IconButton(
+            tooltip: 'Oddal',
+            icon: const Icon(Icons.zoom_out),
+            onPressed: () => _stepZoom(1 / 1.5),
+          ),
           if (_lastHighlightedId != null)
             IconButton(
               tooltip: 'Wycentruj na: $_lastHighlightedId',
@@ -863,8 +889,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                     key: ValueKey(_selectedPdfFilePath),
                     controller: _pdfController,
                     params: PdfViewerParams(
-                      maxScale: 24.0,
-                      minScale: 0.5,
+                      panEnabled: true,
+                      scaleEnabled: true,
                       backgroundColor: Colors.white,
                       pageOverlaysBuilder: (context, pageRect, page) {
                         if (page.pageNumber != _selectedPage + 1) {
@@ -872,6 +898,19 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                         }
                         final scale = pageRect.width / page.width;
                         return [
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: CustomPaint(
+                                painter: _PinsOverlayPainter(
+                                  pins: _pagePins,
+                                  statuses: _statuses,
+                                  scale: scale,
+                                  zoom: _currentZoom,
+                                  lastHighlightedId: _lastHighlightedId,
+                                ),
+                              ),
+                            ),
+                          ),
                           Positioned.fill(
                             child: GestureDetector(
                               behavior: HitTestBehavior.translucent,
@@ -884,15 +923,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                                 details.localPosition,
                                 pageRect.size,
                                 page,
-                              ),
-                              child: CustomPaint(
-                                painter: _PinsOverlayPainter(
-                                  pins: _pagePins,
-                                  statuses: _statuses,
-                                  scale: scale,
-                                  zoom: _currentZoom,
-                                  lastHighlightedId: _lastHighlightedId,
-                                ),
                               ),
                             ),
                           ),
