@@ -1093,9 +1093,9 @@ class _PinsOverlayPainter extends CustomPainter {
   }) {
     if (text.trim().isEmpty) return;
 
+    final double baseSpan = (isVertical ? box.height.abs() : box.width.abs());
+    final double spanLimit = (baseSpan * 1.4).clamp(24.0, 260.0);
     final double fontSize = _fittedFontSize(text: text, box: box, isVertical: isVertical);
-    final double spanLimit =
-        ((isVertical ? box.height.abs() : box.width.abs()) * 0.96).clamp(4.0, 120.0);
 
     final tp = TextPainter(
       text: TextSpan(
@@ -1108,8 +1108,8 @@ class _PinsOverlayPainter extends CustomPainter {
         ),
       ),
       textDirection: ui.TextDirection.ltr,
+      textAlign: TextAlign.center,
       maxLines: 1,
-      ellipsis: '…',
     )..layout(maxWidth: spanLimit);
 
     final center = box.center;
