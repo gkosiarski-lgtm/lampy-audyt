@@ -51,9 +51,24 @@ class _LampActionSheetState extends State<LampActionSheet> {
   bool _loadingRemotePhoto = false;
   bool _saving = false;
 
-  static const List<String> _batteryCapacities = ['1.5Ah', '3Ah', '4Ah', '4.5Ah'];
+  static const List<String> _batteryCapacities = ['1500mAh', '3000mAh', '4000mAh', '4500mAh'];
   static const List<String> _batteryTechs = ['LiFePO4', 'NiMH', 'NiCd'];
   static const List<String> _modulePowers = ['1W', '2W', '3W', '5W'];
+
+  String _normalizeInitCapToMah(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    final ahMatch = RegExp(r'^(\d+(?:[.,]\d+)?)\s*ah$', caseSensitive: false).firstMatch(trimmed);
+    if (ahMatch != null) {
+      final val = double.tryParse(ahMatch.group(1)!.replaceAll(',', '.'));
+      if (val != null) return '${(val * 1000).round()}mAh';
+    }
+    final mahMatch = RegExp(r'^(\d+)\s*mah$', caseSensitive: false).firstMatch(trimmed);
+    if (mahMatch != null) {
+      return '${mahMatch.group(1)}mAh';
+    }
+    return trimmed;
+  }
 
   @override
   void initState() {
@@ -64,7 +79,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
         ? IdUtils.formatMacId(widget.prefilledScannedId!)
         : (st?.actualId.isNotEmpty == true ? st!.actualId : '');
 
-    final initCap = st?.batteryCapacity ?? '';
+    final initCap = _normalizeInitCapToMah(st?.batteryCapacity ?? '');
     final initTech = st?.batteryTech ?? '';
     final initMod = st?.moduleSpec ?? '';
     final initComment = (widget.initialComment != null && widget.initialComment!.isNotEmpty)
@@ -246,7 +261,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
           ? IdUtils.formatMacId(rawActual)
           : '';
 
-      final batCap = _batteryCapCtrl.text.trim();
+      final batCap = _normalizeInitCapToMah(_batteryCapCtrl.text);
       final batTech = _batteryTechCtrl.text.trim();
       final modSpec = _moduleSpecCtrl.text.trim();
       final comment = _commentCtrl.text.trim();
@@ -286,6 +301,10 @@ class _LampActionSheetState extends State<LampActionSheet> {
         await LocalDb.instance.updatePinCurrentId(baseId, actualId);
       }
 
+      final resolvedFileName = _photoFileName.isNotEmpty
+          ? _photoFileName
+          : (_photoLocalPath.isNotEmpty ? p.basename(_photoLocalPath) : '');
+
       final queueItem = SyncQueueItem(
         baseId: baseId,
         actualId: actualId,
@@ -299,7 +318,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
         comment: comment,
         author: author,
         photoLocalPath: _photoLocalPath,
-        photoFileName: _photoFileName,
+        photoFileName: resolvedFileName,
         photoTakenAt: dateTimeStr,
         isOutOfBase: widget.pin.isManualPin || (widget.existingStatus?.isOutOfBase ?? false),
         pdfName: widget.pin.pdfName,
@@ -499,7 +518,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
               if (_hasBattery) ...[
                 Row(
                   children: [
-                    const Text('Pojemność: ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                    const Text('Pojemność (mAh): ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
                     Expanded(
                       child: Wrap(
                         spacing: 6,
@@ -517,7 +536,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                               },
                             ),
                           IconButton(
-                            tooltip: 'Wpisz ręcznie pojemność',
+                            tooltip: 'Wpisz ręcznie pojemność w mAh',
                             icon: const Icon(Icons.edit, size: 18),
                             onPressed: () => setState(() => _showManualCapField = !_showManualCapField),
                           ),
@@ -531,7 +550,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                   TextField(
                     controller: _batteryCapCtrl,
                     decoration: const InputDecoration(
-                      labelText: 'Pojemność baterii (wpis ręczny)',
+                      labelText: 'Pojemność baterii w mAh (wpis ręczny, np. 2500mAh)',
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
