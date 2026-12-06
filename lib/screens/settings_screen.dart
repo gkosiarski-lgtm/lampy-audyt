@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -33,6 +34,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   List<String> _loadedPdfs = [];
   bool _busy = false;
   String _statusLog = '';
+  String _lastErrorLog = '';
 
   @override
   void initState() {
@@ -49,8 +51,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.dispose();
   }
 
+  Future<void> _recordError(Object error, StackTrace stack) async {
+    final formatted = '$error\n\n--- STACKTRACE ---\n$stack';
+    await GoogleSyncService.saveLastError(formatted);
+    if (mounted) {
+      setState(() => _lastErrorLog = formatted);
+    }
+  }
+
   Future<void> _loadPrefs() async {
     final prefs = await SharedPreferences.getInstance();
+    final savedErr = await GoogleSyncService.getLastError();
     setState(() {
       _authorCtrl.text = prefs.getString('author_name') ?? '';
       _folderIdCtrl.text = prefs.getString('drive_folder_id') ?? '';
@@ -62,6 +73,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _googleEmail = GoogleSyncService.instance.currentUser?.email ??
           (prefs.getString('google_user_email') ?? '');
       _loadedPdfs = prefs.getStringList('loaded_pdfs') ?? [];
+      _lastErrorLog = savedErr;
     });
   }
 
@@ -80,7 +92,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _statusLog = 'Anulowano logowanie Google.';
         }
       });
-    } catch (e) {
+    } catch (e, st) {
+      await _recordError(e, st);
       setState(() => _statusLog = 'Błąd logowania Google: $e');
     } finally {
       setState(() => _busy = false);
@@ -194,7 +207,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         await prefs.setString('photos_folder_id', _photosFolderIdCtrl.text.trim());
         await prefs.setString('photos_folder_name', _photosFolderName);
       }
-    } catch (e) {
+    } catch (e, st) {
+      await _recordError(e, st);
       if (mounted) {
         setState(() {
           _busy = false;
@@ -233,7 +247,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         await prefs.setString('base_excel_id', picked.id);
         await prefs.setString('base_excel_name', picked.name);
       }
-    } catch (e) {
+    } catch (e, st) {
+      await _recordError(e, st);
       if (mounted) {
         setState(() {
           _busy = false;
@@ -248,16 +263,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final doc = PdfDocument(inputBytes: pdfBytes);
       if (doc.pages.count == 0) {
         doc.dispose();
-        return 110.0;
+        return 140.0;
       }
       final page = doc.pages[0];
       final double maxPts = math.max(page.size.width, page.size.height);
       doc.dispose();
 
-      final double calculatedDpi = (3400.0 / maxPts) * 72.0;
-      return calculatedDpi.clamp(90.0, 140.0);
+      // Wyższa rozdzielczość dla ostrości linii CAD i napisów przy dużym zbliżeniu
+      final double calculatedDpi = (4600.0 / maxPts) * 72.0;
+      return calculatedDpi.clamp(110.0, 185.0);
     } catch (_) {
-      return 110.0;
+      return 140.0;
     }
   }
 
@@ -294,7 +310,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         img.compositeImage(whiteBg, tile);
         tile = null;
 
-        Uint8List? pngBytes = img.encodePng(whiteBg, level: 4);
+        Uint8List? pngBytes = img.encodePng(whiteBg, level: 3);
         whiteBg = null;
 
         final tilePath = p.join(pdfDirPath, '${pdfName}_p0_s3x2_${row}_$col.png');
@@ -345,20 +361,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
         setState(() => _statusLog = 'Krok 3/3 (${i + 1}/${res.files.length}): Renderowanie i podział planu ${f.name} na 6 kafelków PNG (3x2)...');
         await Future.delayed(const Duration(milliseconds: 40));
 
-        final oldSingle = File(p.join(pdfDir.path, '${f.name}_p0.png'));
-        if (oldSingle.existsSync()) await oldSingle.delete();
-        for (int r = 0; r < 3; r++) {
-          for (int c = 0; c < 3; c++) {
-            final stale3x3 = File(p.join(pdfDir.path, '${f.name}_p0_t_${r}_$c.png'));
-            if (stale3x3.existsSync()) await stale3x3.delete();
-          }
-        }
-        for (int r = 0; r < 2; r++) {
-          for (int c = 0; c < 2; c++) {
-            final stale2x2 = File(p.join(pdfDir.path, '${f.name}_p0_q_${r}_$c.png'));
-            if (stale2x2.existsSync()) await stale2x2.delete();
-          }
-        }
         for (int r = 0; r < 2; r++) {
           for (int c = 0; c < 3; c++) {
             final staleJpg = File(p.join(pdfDir.path, '${f.name}_p0_s3x2_${r}_$c.jpg'));
@@ -387,23 +389,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setStringList('loaded_pdfs', names);
 
-      String excelDrawingMsg = '';
-      if ((prefs.getString('drive_folder_id') ?? '').isNotEmpty &&
-          (prefs.getString('base_excel_id') ?? '').isNotEmpty) {
-        setState(() => _statusLog = 'Aktualizuję kolumnę "Nazwa rysunku" w Excelu na Dysku Google...');
-        try {
-          excelDrawingMsg = '\n${await GoogleSyncService.instance.updateDrawingNamesInExcel()}';
-        } catch (_) {
-          excelDrawingMsg = '\n(Kolumna "Nazwa rysunku" zaktualizuje się przy kolejnej synchronizacji.)';
-        }
-      }
-
       if (!mounted) return;
       setState(() {
         _loadedPdfs = names;
-        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano 6 bezstratnych kafelków PNG (3x2) na białym tle.$excelDrawingMsg';
+        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw i zapisano 6 kafelków PNG (3x2) na białym tle.';
       });
-    } catch (e) {
+    } catch (e, st) {
+      await _recordError(e, st);
       if (mounted) setState(() => _statusLog = 'Błąd przetwarzania PDF: $e');
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -428,12 +420,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       String drawingSyncInfo = '';
       if (_loadedPdfs.isNotEmpty) {
-        drawingSyncInfo = '${await GoogleSyncService.instance.updateDrawingNamesInExcel()}\n';
+        try {
+          drawingSyncInfo = '${await GoogleSyncService.instance.updateDrawingNamesInExcel()}\n';
+        } catch (_) {}
       }
 
       final syncMsg = await GoogleSyncService.instance.pullExcelStateToLocal();
       setState(() => _statusLog = '$drawingSyncInfo$syncMsg');
-    } catch (e) {
+    } catch (e, st) {
+      await _recordError(e, st);
       setState(() => _statusLog = 'Błąd połączenia z Google Drive: $e');
     } finally {
       setState(() => _busy = false);
@@ -561,10 +556,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               border: Border.all(color: Colors.green.shade200),
             ),
             child: const Text(
-              'Kolumny Excela rozpoznawane są automatycznie po nazwach z 1. wiersza:\n'
-              'Nazwa rysunku, Stary numer (czerwony), Aktualny numer, Ost.Wym. Mod., '
-              'kolumna bieżącego miesiąca (np. XII 26), Uwagi, Weryfikacja zdjęciowa, '
-              'Komentarz, lampy usunięte, Autor, Współrzędne PDF.',
+              'Pliki dzienne tworzone są łańcuchowo według maski Baza_YYYY-MM-DD.xlsx '
+              '(w ramach jednego dnia nadpisujemy ten sam plik, a kolejnego dnia powstaje nowy na bazie poprzedniego).',
               style: TextStyle(fontSize: 12, color: Colors.black87),
             ),
           ),
@@ -586,6 +579,65 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: Text(_statusLog, style: const TextStyle(fontSize: 13)),
             ),
           ],
+
+          const SizedBox(height: 18),
+          ExpansionTile(
+            initiallyExpanded: _lastErrorLog.isNotEmpty,
+            tilePadding: EdgeInsets.zero,
+            title: const Text(
+              'Ostatni błąd i stacktrace (do skopiowania)',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.red),
+            ),
+            children: [
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.red.shade50,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.red.shade200),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SelectableText(
+                      _lastErrorLog.isNotEmpty ? _lastErrorLog : 'Brak zapisanych błędów.',
+                      style: const TextStyle(fontSize: 11, fontFamily: 'monospace'),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        TextButton.icon(
+                          onPressed: _lastErrorLog.isEmpty
+                              ? null
+                              : () async {
+                                  await Clipboard.setData(ClipboardData(text: _lastErrorLog));
+                                  if (!mounted) return;
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(content: Text('Skopiowano log błędu do schowka.')),
+                                  );
+                                },
+                          icon: const Icon(Icons.copy, size: 16),
+                          label: const Text('Kopiuj błąd'),
+                        ),
+                        TextButton.icon(
+                          onPressed: _lastErrorLog.isEmpty
+                              ? null
+                              : () async {
+                                  await GoogleSyncService.clearLastError();
+                                  if (mounted) setState(() => _lastErrorLog = '');
+                                },
+                          icon: const Icon(Icons.delete_outline, size: 16),
+                          label: const Text('Wyczyść'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ],
       ),
     );
