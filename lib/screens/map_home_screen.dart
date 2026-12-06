@@ -130,11 +130,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     const double margin = 60.0;
     final left = (pin.x0 - margin).clamp(0.0, page.width);
     final right = (pin.x1 + margin).clamp(0.0, page.width);
-    final topPdf = (page.height - pin.y0 + margin).clamp(0.0, page.height);
-    final bottomPdf = (page.height - pin.y1 - margin).clamp(0.0, page.height);
+    final top = (pin.y0 - margin).clamp(0.0, page.height);
+    final bottom = (pin.y1 + margin).clamp(0.0, page.height);
 
-    final pdfRect = PdfRect(left, topPdf, right, bottomPdf);
-    final matrix = _pdfController.calcMatrixForRect(pdfRect);
+    final targetRect = Rect.fromLTRB(left, top, right, bottom);
+    final matrix = _pdfController.calcMatrixForRect(targetRect);
     _pdfController.goTo(matrix);
   }
 
