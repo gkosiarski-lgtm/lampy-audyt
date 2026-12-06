@@ -1070,7 +1070,7 @@ class _PinsOverlayPainter extends CustomPainter {
     this.lastHighlightedId,
   });
 
-double _fittedFontSize({
+  double _fittedFontSize({
     required String text,
     required Rect box,
     required bool isVertical,
@@ -1203,7 +1203,6 @@ double _fittedFontSize({
         }
         continue;
       }
-      }
 
       final bool onlyComment = st != null &&
           !st.hasBattery &&
@@ -1270,18 +1269,4 @@ double _fittedFontSize({
         );
       }
 
-      if (showLabelsOnZoom || hasCustomId || pin.isManualPin || isLast) {
-        _drawCenteredText(
-          canvas: canvas,
-          text: displayId,
-          box: rect,
-          isVertical: isVertical,
-          color: textColor,
-        );
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _PinsOverlayPainter oldDelegate) => true;
-}
+      if (show
