@@ -1,10 +1,10 @@
 import 'dart:io';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:pdfrx/pdfrx.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/lamp_record.dart';
 import '../services/google_sync_service.dart';
@@ -24,12 +24,8 @@ class MapHomeScreen extends StatefulWidget {
 class _MapHomeScreenState extends State<MapHomeScreen> {
   List<String> _pdfNames = [];
   String _selectedPdf = '';
+  String? _selectedPdfFilePath;
   int _selectedPage = 0;
-
-  List<List<Uint8List?>> _tileGrid = List.generate(2, (_) => List.filled(3, null));
-  int _gridRows = 2;
-  int _gridCols = 3;
-  Uint8List? _fallbackBytes;
 
   double _pdfPageWidth = 2384.0;
   double _pdfPageHeight = 1684.0;
@@ -49,19 +45,19 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   String? _pendingRelocateBaseId;
   String? _pendingNewLampIdToPlace;
 
-  final TransformationController _transformCtrl = TransformationController();
-  final GlobalKey _mapStackKey = GlobalKey();
+  final PdfViewerController _pdfController = PdfViewerController();
   double _currentZoom = 1.0;
 
   @override
   void initState() {
     super.initState();
-    _transformCtrl.addListener(_onTransformChanged);
+    _pdfController.addListener(_onPdfCameraChanged);
     _reloadAll();
   }
 
-  void _onTransformChanged() {
-    final z = _transformCtrl.value.getMaxScaleOnAxis();
+  void _onPdfCameraChanged() {
+    if (!_pdfController.isReady) return;
+    final z = _pdfController.currentZoom;
     if ((z - _currentZoom).abs() > 0.12 && mounted) {
       setState(() => _currentZoom = z);
     }
@@ -69,8 +65,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   @override
   void dispose() {
-    _transformCtrl.removeListener(_onTransformChanged);
-    _transformCtrl.dispose();
+    _pdfController.removeListener(_onPdfCameraChanged);
     _searchCtrl.dispose();
     super.dispose();
   }
@@ -112,60 +107,15 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     });
 
     if (_selectedPdf.isNotEmpty) {
-      await _loadPdfPageVisuals(_selectedPdf, _selectedPage);
+      await _loadPdfPageData(_selectedPdf, _selectedPage);
     }
   }
 
-  Future<void> _loadPdfPageVisuals(String pdfName, int pageIndex) async {
+  Future<void> _loadPdfPageData(String pdfName, int pageIndex) async {
     final rawPins = await LocalDb.instance.getPinsForPage(pdfName, pageIndex);
     final pins = _deduplicatePins(rawPins);
     final appDir = await getApplicationDocumentsDirectory();
-    final pdfDirPath = p.join(appDir.path, 'rzuty_pdf');
-
-    bool found3x2 = false;
-    final List<List<Uint8List?>> loaded3x2 = List.generate(2, (_) => List.filled(3, null));
-    for (int r = 0; r < 2; r++) {
-      for (int c = 0; c < 3; c++) {
-        final jpgFile = File(p.join(pdfDirPath, '${pdfName}_p${pageIndex}_s3x2_${r}_$c.jpg'));
-        if (jpgFile.existsSync()) {
-          loaded3x2[r][c] = await jpgFile.readAsBytes();
-          found3x2 = true;
-        } else {
-          final pngFile = File(p.join(pdfDirPath, '${pdfName}_p${pageIndex}_s3x2_${r}_$c.png'));
-          if (pngFile.existsSync()) {
-            loaded3x2[r][c] = await pngFile.readAsBytes();
-            found3x2 = true;
-          }
-        }
-      }
-    }
-
-    bool found4x3 = false;
-    final List<List<Uint8List?>> loaded4x3 = List.generate(3, (_) => List.filled(4, null));
-    if (!found3x2) {
-      for (int r = 0; r < 3; r++) {
-        for (int c = 0; c < 4; c++) {
-          final pngFile = File(p.join(pdfDirPath, '${pdfName}_p${pageIndex}_s4x3_${r}_$c.png'));
-          if (pngFile.existsSync()) {
-            loaded4x3[r][c] = await pngFile.readAsBytes();
-            found4x3 = true;
-          }
-        }
-      }
-    }
-
-    Uint8List? fallbackBytes;
-    if (!found3x2 && !found4x3) {
-      final legacy2x2 = File(p.join(pdfDirPath, '${pdfName}_p${pageIndex}_q_0_0.png'));
-      if (legacy2x2.existsSync()) {
-        fallbackBytes = await legacy2x2.readAsBytes();
-      } else {
-        final singleFile = File(p.join(pdfDirPath, '${pdfName}_p$pageIndex.png'));
-        if (singleFile.existsSync()) {
-          fallbackBytes = await singleFile.readAsBytes();
-        }
-      }
-    }
+    final pdfPath = p.join(appDir.path, 'rzuty_pdf', pdfName);
 
     double w = 2384.0;
     double h = 1684.0;
@@ -177,50 +127,32 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     if (!mounted) return;
     setState(() {
       _pagePins = pins;
-      if (found3x2) {
-        _gridRows = 2;
-        _gridCols = 3;
-        _tileGrid = loaded3x2;
-      } else if (found4x3) {
-        _gridRows = 3;
-        _gridCols = 4;
-        _tileGrid = loaded4x3;
-      } else {
-        _gridRows = 0;
-        _gridCols = 0;
-        _tileGrid = [];
-      }
-      _fallbackBytes = fallbackBytes;
+      _selectedPdfFilePath = File(pdfPath).existsSync() ? pdfPath : null;
       _pdfPageWidth = w;
       _pdfPageHeight = h;
     });
   }
 
   void _zoomToPin(LampPin pin) {
-    final renderBox = _mapStackKey.currentContext?.findRenderObject() as RenderBox?;
-    if (renderBox == null) return;
+    if (!_pdfController.isReady) return;
+    final pageNumber = pin.pageIndex + 1;
+    final page = _pdfController.pages.where((pg) => pg.pageNumber == pageNumber).firstOrNull;
+    if (page == null) return;
 
-    final viewW = renderBox.size.width;
-    final viewH = renderBox.size.height;
-    final fitScale = (viewW / _pdfPageWidth) < (viewH / _pdfPageHeight)
-        ? (viewW / _pdfPageWidth)
-        : (viewH / _pdfPageHeight);
-
-    final renderedW = _pdfPageWidth * fitScale;
-    final renderedH = _pdfPageHeight * fitScale;
-    final offsetX = (viewW - renderedW) / 2;
-    final offsetY = (viewH - renderedH) / 2;
-
-    final pinCx = offsetX + ((pin.x0 + pin.x1) / 2) * fitScale;
-    final pinCy = offsetY + ((pin.y0 + pin.y1) / 2) * fitScale;
-
-    const double targetZoom = 5.5;
-    final dx = (viewW / 2) - (pinCx * targetZoom);
-    final dy = (viewH / 2) - (pinCy * targetZoom);
-
-    _transformCtrl.value = Matrix4.identity()
-      ..translate(dx, dy)
-      ..scale(targetZoom);
+    // Syncfusion liczy Y od góry strony w dół; PdfRect w pdfrx ma Y od dołu w górę
+    final pdfRect = PdfRect(
+      pin.x0,
+      page.height - pin.y0,
+      pin.x1,
+      page.height - pin.y1,
+    );
+    final matrix = _pdfController.calcMatrixForRect(
+      pdfRect.inflate(60.0),
+      pageNumber: pageNumber,
+    );
+    if (matrix != null) {
+      _pdfController.goTo(matrix);
+    }
   }
 
   Future<void> _locateIdOnMap(String rawQuery, {bool openSheetAfter = false}) async {
@@ -248,7 +180,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
           _selectedPdf = foundPin!.pdfName;
           _selectedPage = foundPin.pageIndex;
         });
-        await _loadPdfPageVisuals(foundPin.pdfName, foundPin.pageIndex);
+        await _loadPdfPageData(foundPin.pdfName, foundPin.pageIndex);
       }
 
       setState(() {
@@ -332,32 +264,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       }
     }
     return closestPin;
-  }
-
-  Offset? _globalToPdfCoords(Offset globalPosition) {
-    final renderBox = _mapStackKey.currentContext?.findRenderObject() as RenderBox?;
-    if (renderBox == null) return null;
-
-    final local = renderBox.globalToLocal(globalPosition);
-    final inverted = Matrix4.inverted(_transformCtrl.value);
-    final scenePoint = MatrixUtils.transformPoint(inverted, local);
-
-    final viewW = renderBox.size.width;
-    final viewH = renderBox.size.height;
-    final fitScale = (viewW / _pdfPageWidth) < (viewH / _pdfPageHeight)
-        ? (viewW / _pdfPageWidth)
-        : (viewH / _pdfPageHeight);
-
-    final renderedW = _pdfPageWidth * fitScale;
-    final renderedH = _pdfPageHeight * fitScale;
-    final offsetX = (viewW - renderedW) / 2;
-    final offsetY = (viewH - renderedH) / 2;
-
-    final tapX = (scenePoint.dx - offsetX) / fitScale;
-    final tapY = (scenePoint.dy - offsetY) / fitScale;
-
-    if (tapX < 0 || tapY < 0 || tapX > _pdfPageWidth || tapY > _pdfPageHeight) return null;
-    return Offset(tapX, tapY);
   }
 
   Future<void> _markPinDeletedWithTrace(LampPin pin) async {
@@ -444,11 +350,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     GoogleSyncService.instance.flushOfflineQueue().then((_) => _reloadAll()).catchError((_) {});
   }
 
-  Future<void> _handleLongPressOnMap(LongPressStartDetails details) async {
-    final pdfPt = _globalToPdfCoords(details.globalPosition);
-    if (pdfPt == null) return;
+  Future<void> _handleLongPressOnPage(Offset localPosition, Size overlaySize, PdfPage page) async {
+    final scaleX = page.width / overlaySize.width;
+    final scaleY = page.height / overlaySize.height;
+    final tapX = localPosition.dx * scaleX;
+    final tapY = localPosition.dy * scaleY;
 
-    final hitPin = _hitTestPin(pdfPt.dx, pdfPt.dy);
+    final hitPin = _hitTestPin(tapX, tapY);
     if (hitPin == null) return;
 
     if (hitPin.isManualPin) {
@@ -479,11 +387,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     }
   }
 
-  Future<void> _handleTapOnMap(TapUpDetails details) async {
-    final pdfPt = _globalToPdfCoords(details.globalPosition);
-    if (pdfPt == null) return;
-    final tapX = pdfPt.dx;
-    final tapY = pdfPt.dy;
+  Future<void> _handleTapOnPage(Offset localPosition, Size overlaySize, PdfPage page) async {
+    final scaleX = page.width / overlaySize.width;
+    final scaleY = page.height / overlaySize.height;
+    final tapX = localPosition.dx * scaleX;
+    final tapY = localPosition.dy * scaleY;
 
     if (_deleteMode) {
       final targetPin = _hitTestPin(tapX, tapY);
@@ -515,8 +423,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         y0: tapY - halfH,
         x1: tapX + halfW,
         y1: tapY + halfH,
-        pageWidth: _pdfPageWidth,
-        pageHeight: _pdfPageHeight,
+        pageWidth: page.width,
+        pageHeight: page.height,
         isManualPin: true,
       );
 
@@ -553,7 +461,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
           moduleSpec: '',
           isDeleted: true,
           deletedAt: stamp,
-          comment: 'Przeniesiono do ($tapX, $tapY)',
+          comment: 'Przeniesiono do (${tapX.toStringAsFixed(1)}, ${tapY.toStringAsFixed(1)})',
           author: author,
           photoLocalPath: '',
           photoDriveUrl: '',
@@ -602,8 +510,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         y0: tapY - 3.5,
         x1: tapX + 10,
         y1: tapY + 3.5,
-        pageWidth: _pdfPageWidth,
-        pageHeight: _pdfPageHeight,
+        pageWidth: page.width,
+        pageHeight: page.height,
         isManualPin: true,
       );
 
@@ -690,65 +598,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     }
   }
 
-  Widget _buildMapBackground(double offsetX, double offsetY, double renderedW, double renderedH) {
-    final filter = _currentZoom >= 2.2 ? FilterQuality.none : FilterQuality.medium;
-
-    final List<Widget> bgLayers = [
-      Positioned(
-        left: offsetX,
-        top: offsetY,
-        width: renderedW,
-        height: renderedH,
-        child: Container(color: Colors.white),
-      ),
-    ];
-
-    if (_gridRows > 0 && _gridCols > 0 && _tileGrid.length == _gridRows) {
-      final double qW = renderedW / _gridCols;
-      final double qH = renderedH / _gridRows;
-
-      for (int r = 0; r < _gridRows; r++) {
-        for (int c = 0; c < _gridCols; c++) {
-          final bytes = _tileGrid[r][c];
-          if (bytes == null) continue;
-          bgLayers.add(
-            Positioned(
-              left: offsetX + c * qW,
-              top: offsetY + r * qH,
-              width: qW + 0.5,
-              height: qH + 0.5,
-              child: Image.memory(
-                bytes,
-                fit: BoxFit.fill,
-                filterQuality: filter,
-              ),
-            ),
-          );
-        }
-      }
-      return Stack(children: bgLayers);
-    }
-
-    if (_fallbackBytes != null) {
-      bgLayers.add(
-        Positioned(
-          left: offsetX,
-          top: offsetY,
-          width: renderedW,
-          height: renderedH,
-          child: Image.memory(
-            _fallbackBytes!,
-            fit: BoxFit.fill,
-            filterQuality: filter,
-          ),
-        ),
-      );
-      return Stack(children: bgLayers);
-    }
-
-    return Stack(children: bgLayers);
-  }
-
   @override
   Widget build(BuildContext context) {
     final highlightedStatus = _lastHighlightedId != null
@@ -832,8 +681,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                     _selectedPage = 0;
                     _pendingVerifyPin = null;
                   });
-                  _transformCtrl.value = Matrix4.identity();
-                  await _loadPdfPageVisuals(val, 0);
+                  await _loadPdfPageData(val, 0);
                 },
               ),
             ),
@@ -1004,7 +852,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
             ),
 
           Expanded(
-            child: _pdfNames.isEmpty
+            child: _pdfNames.isEmpty || _selectedPdfFilePath == null
                 ? Center(
                     child: Padding(
                       padding: const EdgeInsets.all(24),
@@ -1027,49 +875,46 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                       ),
                     ),
                   )
-                : GestureDetector(
-                    key: _mapStackKey,
-                    onTapUp: _handleTapOnMap,
-                    onLongPressStart: _handleLongPressOnMap,
-                    child: InteractiveViewer(
-                      transformationController: _transformCtrl,
-                      minScale: 0.8,
+                : PdfViewer.file(
+                    _selectedPdfFilePath!,
+                    key: ValueKey(_selectedPdfFilePath),
+                    controller: _pdfController,
+                    params: PdfViewerParams(
                       maxScale: 24.0,
-                      child: LayoutBuilder(
-                        builder: (context, constraints) {
-                          final viewW = constraints.maxWidth;
-                          final viewH = constraints.maxHeight;
-                          final fitScale = (viewW / _pdfPageWidth) < (viewH / _pdfPageHeight)
-                              ? (viewW / _pdfPageWidth)
-                              : (viewH / _pdfPageHeight);
-
-                          final renderedW = _pdfPageWidth * fitScale;
-                          final renderedH = _pdfPageHeight * fitScale;
-                          final offsetX = (viewW - renderedW) / 2;
-                          final offsetY = (viewH - renderedH) / 2;
-
-                          return Stack(
-                            children: [
-                              _buildMapBackground(offsetX, offsetY, renderedW, renderedH),
-                              Positioned(
-                                left: offsetX,
-                                top: offsetY,
-                                width: renderedW,
-                                height: renderedH,
-                                child: CustomPaint(
-                                  painter: _PinsOverlayPainter(
-                                    pins: _pagePins,
-                                    statuses: _statuses,
-                                    scale: fitScale,
-                                    zoom: _currentZoom,
-                                    lastHighlightedId: _lastHighlightedId,
-                                  ),
+                      minScale: 0.5,
+                      backgroundColor: Colors.white,
+                      pageOverlaysBuilder: (context, pageRect, page) {
+                        if (page.pageNumber != _selectedPage + 1) {
+                          return const [];
+                        }
+                        final scale = pageRect.width / page.width;
+                        return [
+                          Positioned.fill(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.translucent,
+                              onTapUp: (details) => _handleTapOnPage(
+                                details.localPosition,
+                                pageRect.size,
+                                page,
+                              ),
+                              onLongPressStart: (details) => _handleLongPressOnPage(
+                                details.localPosition,
+                                pageRect.size,
+                                page,
+                              ),
+                              child: CustomPaint(
+                                painter: _PinsOverlayPainter(
+                                  pins: _pagePins,
+                                  statuses: _statuses,
+                                  scale: scale,
+                                  zoom: _currentZoom,
+                                  lastHighlightedId: _lastHighlightedId,
                                 ),
                               ),
-                            ],
-                          );
-                        },
-                      ),
+                            ),
+                          ),
+                        ];
+                      },
                     ),
                   ),
           ),
