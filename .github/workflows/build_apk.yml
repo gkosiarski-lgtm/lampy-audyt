@@ -100,6 +100,3 @@ jobs:
             build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
             build/app/outputs/flutter-apk/app-release.apk
           retention-days: 30
-```[cite: 15]
-
-Wklej ten plik do `.github/workflows/build_apk.yml` i uruchom workflow w zakładce **Actions**, aby zweryfikować, czy kompilacja przechodzi dalej niż błąd konfiguracji Gradle[cite: 15].
