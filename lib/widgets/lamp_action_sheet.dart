@@ -316,6 +316,11 @@ class _LampActionSheetState extends State<LampActionSheet> {
               : dateTimeStr)
           : '';
 
+      final bool isRelocatedOrManual =
+          widget.pin.isManualPin || (widget.existingStatus?.hasRelocatedCoords ?? false);
+      final bool isOutOfBase =
+          widget.pin.isManualPin || (widget.existingStatus?.isOutOfBase ?? false);
+
       final status = LampStatus(
         baseId: baseId,
         actualId: actualId,
@@ -331,19 +336,26 @@ class _LampActionSheetState extends State<LampActionSheet> {
         photoLocalPath: _photoLocalPath.isNotEmpty
             ? _photoLocalPath
             : (widget.existingStatus?.photoLocalPath ?? ''),
-        photoDriveUrl: widget.existingStatus?.photoDriveUrl ?? '',
-        isOutOfBase: widget.pin.isManualPin || (widget.existingStatus?.isOutOfBase ?? false),
+        photoDriveUrl: _photoLocalPath.isNotEmpty
+            ? ''
+            : (widget.existingStatus?.photoDriveUrl ?? ''),
+        isOutOfBase: isOutOfBase,
+        hasRelocatedCoords: isRelocatedOrManual,
         pdfName: widget.pin.pdfName,
         pageIndex: widget.pin.pageIndex,
-        pinX: (widget.pin.x0 + widget.pin.x1) / 2,
-        pinY: (widget.pin.y0 + widget.pin.y1) / 2,
+        pinX: widget.pin.centerX,
+        pinY: widget.pin.centerY,
         updatedAt: dateTimeStr,
       );
 
       await LocalDb.instance.upsertStatus(status);
 
       if (!_isDeleted && actualId.isNotEmpty && actualId != baseId) {
-        await LocalDb.instance.updatePinCurrentId(baseId, actualId);
+        if (widget.pin.id != null) {
+          await LocalDb.instance.updateSpecificPinCurrentId(widget.pin.id!, actualId);
+        } else {
+          await LocalDb.instance.updatePinCurrentId(baseId, actualId);
+        }
       }
 
       final resolvedFileName = _photoFileName.isNotEmpty
@@ -365,11 +377,12 @@ class _LampActionSheetState extends State<LampActionSheet> {
         photoLocalPath: _photoLocalPath,
         photoFileName: resolvedFileName,
         photoTakenAt: dateTimeStr,
-        isOutOfBase: widget.pin.isManualPin || (widget.existingStatus?.isOutOfBase ?? false),
+        isOutOfBase: isOutOfBase,
+        hasRelocatedCoords: isRelocatedOrManual,
         pdfName: widget.pin.pdfName,
         pageIndex: widget.pin.pageIndex,
-        pinX: (widget.pin.x0 + widget.pin.x1) / 2,
-        pinY: (widget.pin.y0 + widget.pin.y1) / 2,
+        pinX: widget.pin.centerX,
+        pinY: widget.pin.centerY,
         createdAt: isoNow,
         synced: 0,
       );
@@ -435,7 +448,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                       borderRadius: BorderRadius.circular(6),
                     ),
                     child: Text(
-                      widget.pin.rawId,
+                      widget.pin.displayId,
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.bold,
