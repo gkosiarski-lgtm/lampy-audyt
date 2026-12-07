@@ -37,6 +37,3 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
-```[cite: 13, 14]
-
-Po wklejeniu `pubspec.yaml` uruchom ponownie workflow w GitHub Actions — jeśli `photo_service.dart` zgłosi błąd dotyczący `arial24` w `image 4.2.0`, wklej sam komunikat błędu, a poprawię ten fragment w `photo_service.dart`.
