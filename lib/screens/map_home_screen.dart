@@ -61,7 +61,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   void _onPdfCameraChanged() {
     if (!_pdfController.isReady) return;
     final z = _pdfController.currentZoom;
-    if ((z - _currentZoom).abs() > 0.25 && mounted) {
+    if ((z - _currentZoom).abs() > 0.35 && mounted) {
       setState(() => _currentZoom = z);
     }
   }
@@ -1336,6 +1336,22 @@ class _PinsOverlayPainter extends CustomPainter {
           IdUtils.normalizeRaw(resolvedActualId) != IdUtils.normalizeRaw(pin.rawId);
       final String displayId = hasCustomId ? resolvedActualId : pin.rawId;
 
+      final bool hasBattery = st?.hasBattery ?? false;
+      final bool hasModule = st?.hasModule ?? false;
+      final bool hasCommentOnly =
+          st != null && !hasBattery && !hasModule && st.comment.trim().isNotEmpty;
+      final bool hasAnyAction =
+          (st != null && st.isDeleted) || hasBattery || hasModule || hasCommentOnly || hasCustomId || pin.isManualPin;
+
+      // Nie przykrywamy dużych pomarańczowych / nie-czerwonych napisów, jeśli nie mają akcji ani nie są ręcznymi pinami
+      final double rawWidthPt = (pin.x1 - pin.x0).abs();
+      final double rawHeightPt = (pin.y1 - pin.y0).abs();
+      final bool looksLikeLargeOrangeOrOtherText =
+          !hasAnyAction && !isLast && (rawWidthPt > 130.0 || rawHeightPt > 130.0);
+      if (looksLikeLargeOrangeOrOtherText) {
+        continue;
+      }
+
       if (st != null && st.isDeleted) {
         delStroke
           ..color = const Color(0xFFD50000)
@@ -1348,12 +1364,7 @@ class _PinsOverlayPainter extends CustomPainter {
         continue;
       }
 
-      final bool hasBattery = st?.hasBattery ?? false;
-      final bool hasModule = st?.hasModule ?? false;
-      final bool hasCommentOnly =
-          st != null && !hasBattery && !hasModule && st.comment.trim().isNotEmpty;
-      final bool untouched =
-          !hasBattery && !hasModule && !hasCommentOnly && !hasCustomId && !pin.isManualPin;
+      final bool untouched = !hasAnyAction;
 
       Color borderColor;
       Color textColor;
