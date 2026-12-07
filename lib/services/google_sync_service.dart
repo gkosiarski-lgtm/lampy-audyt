@@ -1292,3 +1292,1631 @@ class _LampActionSheetState extends State<LampActionSheet> {
         baseId: baseId,
         actualId: actualId,
         hasBattery: _hasBattery,
+        batteryCapacity: _hasBattery ? batCap : '',
+        batteryTech: _hasBattery ? batTech : '',
+        hasModule: _hasModule,
+        moduleSpec: _hasModule ? modSpec : '',
+        isDeleted: _isDeleted,
+        deletedAt: deletedAtStr,
+        comment: comment,
+        author: author,
+        photoLocalPath: _photoLocalPath,
+        photoFileName: resolvedFileName,
+        photoTakenAt: dateTimeStr,
+        isOutOfBase: widget.pin.isManualPin || (widget.existingStatus?.isOutOfBase ?? false),
+        pdfName: widget.pin.pdfName,
+        pageIndex: widget.pin.pageIndex,
+        pinX: (widget.pin.x0 + widget.pin.x1) / 2,
+        pinY: (widget.pin.y0 + widget.pin.y1) / 2,
+        createdAt: isoNow,
+        synced: 0,
+      );
+
+      await LocalDb.instance.enqueueAction(queueItem);
+
+      if (!mounted) return;
+      Navigator.of(context).pop(true);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final st = widget.existingStatus;
+    final hasLocalPhoto = _photoLocalPath.isNotEmpty && File(_photoLocalPath).existsSync();
+    final hasRemotePhoto = _remotePhotoBytes != null;
+    final hasDriveLink = (st?.photoDriveUrl ?? '').isNotEmpty;
+    final hasAnyPhoto = hasLocalPhoto || hasRemotePhoto || hasDriveLink;
+
+    Color badgeBg = const Color(0xFF1565C0);
+    Color badgeText = Colors.white;
+    if (_isDeleted) {
+      badgeBg = Colors.red.shade900;
+      badgeText = Colors.white;
+    } else if (_hasBattery && _hasModule) {
+      badgeBg = const Color(0xFF9C27B0);
+      badgeText = const Color(0xFFFF1744);
+    } else if (_hasBattery) {
+      badgeBg = const Color(0xFF9C27B0);
+      badgeText = Colors.white;
+    } else if (_hasModule) {
+      badgeBg = const Color(0xFFD32F2F);
+      badgeText = Colors.white;
+    }
+
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.only(
+          left: 16,
+          right: 16,
+          top: 14,
+          bottom: MediaQuery.of(context).viewInsets.bottom + 14,
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  IconButton(
+                    tooltip: 'Powrót do mapy',
+                    icon: const Icon(Icons.arrow_back),
+                    onPressed: () => Navigator.of(context).pop(false),
+                  ),
+                  const Text('Oprawa: ', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: badgeBg,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      widget.pin.rawId,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                        color: badgeText,
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(false),
+                    child: const Text('Wróć'),
+                  ),
+                ],
+              ),
+              Text(
+                'Rysunek: ${widget.pin.pdfName}',
+                style: const TextStyle(fontSize: 12, color: Colors.black54),
+                overflow: TextOverflow.ellipsis,
+              ),
+              const Divider(),
+
+              if (st != null && (st.hasBattery || st.hasModule || st.isDeleted || st.comment.isNotEmpty || hasAnyPhoto))
+                Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.amber.shade400),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (hasAnyPhoto)
+                        GestureDetector(
+                          onTap: _openFullPhotoPreview,
+                          child: Container(
+                            width: 72,
+                            height: 72,
+                            margin: const EdgeInsets.only(right: 10),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: Colors.blueGrey),
+                              color: Colors.grey.shade200,
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: hasLocalPhoto
+                                ? Image.file(File(_photoLocalPath), fit: BoxFit.cover)
+                                : (hasRemotePhoto
+                                    ? Image.memory(_remotePhotoBytes!, fit: BoxFit.cover)
+                                    : (_loadingRemotePhoto
+                                        ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+                                        : const Column(
+                                            mainAxisAlignment: MainAxisAlignment.center,
+                                            children: [
+                                              Icon(Icons.cloud_done, color: Colors.blue),
+                                              Text('Dysk foto', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
+                                            ],
+                                          ))),
+                          ),
+                        ),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Historia oprawy:',
+                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                            ),
+                            if (st.hasBattery)
+                              Text(
+                                '• Bateria: ${st.batteryCapacity.isNotEmpty ? st.batteryCapacity : "wymieniona"}'
+                                '${st.batteryTech.isNotEmpty ? " (${st.batteryTech})" : ""}',
+                                style: const TextStyle(fontSize: 12, color: Color(0xFF6A1B9A), fontWeight: FontWeight.w600),
+                              ),
+                            if (st.hasModule)
+                              Text(
+                                '• Moduł: ${st.moduleSpec.isNotEmpty ? st.moduleSpec : "wymieniony"}',
+                                style: const TextStyle(fontSize: 12, color: Color(0xFFC62828), fontWeight: FontWeight.w600),
+                              ),
+                            if (st.isDeleted)
+                              Text(
+                                '• Usunięta: ${st.deletedAt.isNotEmpty ? GoogleSyncService.extractHumanDateTimeFromText(st.deletedAt) : "tak"}',
+                                style: const TextStyle(fontSize: 12, color: Colors.red, fontWeight: FontWeight.bold),
+                              ),
+                            if (_historyDateLabel.isNotEmpty)
+                              Text(
+                                '• Data / godzina: $_historyDateLabel',
+                                style: const TextStyle(fontSize: 11, color: Colors.black87),
+                              ),
+                            if (hasAnyPhoto)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: InkWell(
+                                  onTap: _openFullPhotoPreview,
+                                  child: const Text(
+                                    'Dotknij miniaturę, aby otworzyć zdjęcie',
+                                    style: TextStyle(fontSize: 11, color: Colors.blue, decoration: TextDecoration.underline),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+              TextField(
+                controller: _actualIdCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Aktualny numer oprawy (opcjonalnie po wymianie)',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 10),
+
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Wymiana baterii'),
+                value: _hasBattery,
+                onChanged: (v) => setState(() => _hasBattery = v ?? false),
+              ),
+              if (_hasBattery) ...[
+                Row(
+                  children: [
+                    const Text('Pojemność (mAh): ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          for (final cap in _batteryCapacities)
+                            ChoiceChip(
+                              label: Text(cap, style: const TextStyle(fontSize: 12)),
+                              selected: _batteryCapCtrl.text == cap && !_showManualCapField,
+                              onSelected: (_) {
+                                setState(() {
+                                  _showManualCapField = false;
+                                  _batteryCapCtrl.text = cap;
+                                });
+                              },
+                            ),
+                          IconButton(
+                            tooltip: 'Wpisz ręcznie pojemność w mAh',
+                            icon: const Icon(Icons.edit, size: 18),
+                            onPressed: () => setState(() => _showManualCapField = !_showManualCapField),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                if (_showManualCapField) ...[
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _batteryCapCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Pojemność baterii w mAh (wpis ręczny, np. 2400mAh)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    const Text('Technologia: ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          for (final tech in _batteryTechs)
+                            ChoiceChip(
+                              label: Text(tech, style: const TextStyle(fontSize: 12)),
+                              selected: _batteryTechCtrl.text == tech && !_showManualTechField,
+                              onSelected: (_) {
+                                setState(() {
+                                  _showManualTechField = false;
+                                  _batteryTechCtrl.text = tech;
+                                });
+                              },
+                            ),
+                          IconButton(
+                            tooltip: 'Wpisz ręcznie technologię',
+                            icon: const Icon(Icons.edit, size: 18),
+                            onPressed: () => setState(() => _showManualTechField = !_showManualTechField),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                if (_showManualTechField) ...[
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _batteryTechCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Technologia baterii (wpis ręczny)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 8),
+              ],
+
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Wymiana modułu'),
+                value: _hasModule,
+                onChanged: (v) => setState(() => _hasModule = v ?? false),
+              ),
+              if (_hasModule) ...[
+                Row(
+                  children: [
+                    const Text('Moc modułu: ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          for (final pow in _modulePowers)
+                            ChoiceChip(
+                              label: Text(pow, style: const TextStyle(fontSize: 12)),
+                              selected: _moduleSpecCtrl.text == pow && !_showManualModField,
+                              onSelected: (_) {
+                                setState(() {
+                                  _showManualModField = false;
+                                  _moduleSpecCtrl.text = pow;
+                                });
+                              },
+                            ),
+                          IconButton(
+                            tooltip: 'Wpisz ręcznie moc / opis modułu',
+                            icon: const Icon(Icons.edit, size: 18),
+                            onPressed: () => setState(() => _showManualModField = !_showManualModField),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                if (_showManualModField) ...[
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _moduleSpecCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Moc / opis modułu (wpis ręczny)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 8),
+              ],
+
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Lampa usunięta z obiektu (skreślenie na planie)'),
+                value: _isDeleted,
+                onChanged: (v) => setState(() => _isDeleted = v ?? false),
+              ),
+              const SizedBox(height: 6),
+
+              TextField(
+                controller: _commentCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Uwagi / komentarz',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _takePhoto,
+                      icon: const Icon(Icons.camera_alt),
+                      label: Text(hasAnyPhoto ? 'Zrób nowe zdjęcie' : 'Zrób zdjęcie'),
+                    ),
+                  ),
+                  if (hasAnyPhoto) ...[
+                    const SizedBox(width: 8),
+                    OutlinedButton.icon(
+                      onPressed: _openFullPhotoPreview,
+                      icon: const Icon(Icons.zoom_in),
+                      label: const Text('Podgląd'),
+                    ),
+                  ],
+                ],
+              ),
+              if (_photoTakenAt.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text('Data i godzina: $_photoTakenAt', style: const TextStyle(fontSize: 11, color: Colors.black54)),
+                ),
+
+              const SizedBox(height: 14),
+              ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 13)),
+                onPressed: _saving ? null : _save,
+                icon: const Icon(Icons.save),
+                label: const Text('ZAPISZ I WRÓĆ DO MAPY'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+```[cite: 11]
+
+---
+
+### 3. `lib/screens/map_home_screen.dart`
+
+```dart
+import 'dart:io';
+import 'dart:ui' as ui;
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:pdfrx/pdfrx.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../models/lamp_record.dart';
+import '../services/google_sync_service.dart';
+import '../services/id_utils.dart';
+import '../services/local_db.dart';
+import '../widgets/lamp_action_sheet.dart';
+import 'scanner_screen.dart';
+import 'settings_screen.dart';
+
+class MapHomeScreen extends StatefulWidget {
+  const MapHomeScreen({super.key});
+
+  @override
+  State<MapHomeScreen> createState() => _MapHomeScreenState();
+}
+
+class _MapHomeScreenState extends State<MapHomeScreen> {
+  List<String> _pdfNames = [];
+  String _selectedPdf = '';
+  String? _selectedPdfFilePath;
+  int _selectedPage = 0;
+
+  List<LampPin> _pagePins = [];
+  LampStatusMap _statuses = {};
+  int _pendingSyncCount = 0;
+  bool _isSyncing = false;
+
+  bool _deleteMode = false;
+  final TextEditingController _searchCtrl = TextEditingController();
+
+  String? _lastHighlightedId;
+  LampPin? _pendingVerifyPin;
+  String? _pendingVerifyScannedId;
+
+  String? _pendingRelocateBaseId;
+  String? _pendingNewLampIdToPlace;
+
+  final PdfViewerController _pdfController = PdfViewerController();
+  double _currentZoom = 1.0;
+
+  @override
+  void initState() {
+    super.initState();
+    _pdfController.addListener(_onPdfCameraChanged);
+    _reloadAll();
+  }
+
+  void _onPdfCameraChanged() {
+    if (!_pdfController.isReady) return;
+    final z = _pdfController.currentZoom;
+    if ((z - _currentZoom).abs() > 0.12 && mounted) {
+      setState(() => _currentZoom = z);
+    }
+  }
+
+  @override
+  void dispose() {
+    _pdfController.removeListener(_onPdfCameraChanged);
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  void _stepZoom(double factor) {
+    if (!_pdfController.isReady) return;
+    final current = _pdfController.currentZoom;
+    final target = (current * factor).clamp(0.5, 24.0);
+    final actualFactor = target / current;
+    if ((actualFactor - 1.0).abs() < 0.001) return;
+
+    final view = _pdfController.viewSize;
+    final pivot = Offset(view.width / 2.0, view.height / 2.0);
+    final nextMatrix = Matrix4.identity()
+      ..translate(pivot.dx, pivot.dy)
+      ..scale(actualFactor)
+      ..translate(-pivot.dx, -pivot.dy)
+      ..multiply(_pdfController.value);
+
+    _pdfController.goTo(nextMatrix);
+    setState(() => _currentZoom = target);
+  }
+
+  List<LampPin> _deduplicatePins(List<LampPin> rawPins) {
+    final List<LampPin> unique = [];
+    final Set<String> seenKeys = {};
+
+    for (final pin in rawPins) {
+      final normId = IdUtils.normalizeRaw(pin.rawId);
+      final cx = (pin.x0 + pin.x1) / 2.0;
+      final cy = (pin.y0 + pin.y1) / 2.0;
+      final bucketX = (cx / 12.0).round();
+      final bucketY = (cy / 12.0).round();
+      final key = '$normId|$bucketX|$bucketY';
+
+      if (!pin.isManualPin && seenKeys.contains(key)) {
+        continue;
+      }
+      seenKeys.add(key);
+      unique.add(pin);
+    }
+    return unique;
+  }
+
+  Future<void> _reloadAll() async {
+    final prefs = await SharedPreferences.getInstance();
+    final pdfs = prefs.getStringList('loaded_pdfs') ?? [];
+    final statuses = await LocalDb.instance.getAllStatusesMap();
+    final pending = await LocalDb.instance.getPendingCount();
+
+    setState(() {
+      _pdfNames = pdfs;
+      if (_selectedPdf.isEmpty && pdfs.isNotEmpty) {
+        _selectedPdf = pdfs.first;
+      }
+      _statuses = statuses;
+      _pendingSyncCount = pending;
+    });
+
+    if (_selectedPdf.isNotEmpty) {
+      await _loadPdfPageData(_selectedPdf, _selectedPage);
+    }
+  }
+
+  Future<void> _loadPdfPageData(String pdfName, int pageIndex) async {
+    final rawPins = await LocalDb.instance.getPinsForPage(pdfName, pageIndex);
+    final pins = _deduplicatePins(rawPins);
+    final appDir = await getApplicationDocumentsDirectory();
+    final pdfPath = p.join(appDir.path, 'rzuty_pdf', pdfName);
+
+    if (!mounted) return;
+    setState(() {
+      _pagePins = pins;
+      _selectedPdfFilePath = File(pdfPath).existsSync() ? pdfPath : null;
+    });
+  }
+
+  void _zoomToPin(LampPin pin) {
+    if (!_pdfController.isReady) return;
+    final pageNumber = pin.pageIndex + 1;
+    final page = _pdfController.pages.where((pg) => pg.pageNumber == pageNumber).firstOrNull;
+    if (page == null) return;
+
+    const double margin = 60.0;
+    final left = (pin.x0 - margin).clamp(0.0, page.width);
+    final right = (pin.x1 + margin).clamp(0.0, page.width);
+    final top = (pin.y0 - margin).clamp(0.0, page.height);
+    final bottom = (pin.y1 + margin).clamp(0.0, page.height);
+
+    final targetRect = Rect.fromLTRB(left, top, right, bottom);
+    final matrix = _pdfController.calcMatrixForRect(targetRect);
+    _pdfController.goTo(matrix);
+  }
+
+  Future<void> _locateIdOnMap(String rawQuery, {bool openSheetAfter = false}) async {
+    final clean = rawQuery.trim();
+    if (clean.isEmpty) return;
+
+    final formattedId = IdUtils.formatMacId(clean);
+    LampPin? foundPin = await LocalDb.instance.findPinByAnyId(formattedId);
+
+    if (foundPin == null) {
+      final qLower = clean.toLowerCase().replaceAll('-', '');
+      for (final p in _pagePins) {
+        final rNorm = p.rawId.toLowerCase().replaceAll('-', '');
+        final cNorm = p.currentId.toLowerCase().replaceAll('-', '');
+        if (rNorm.contains(qLower) || cNorm.contains(qLower)) {
+          foundPin = p;
+          break;
+        }
+      }
+    }
+
+    if (foundPin != null) {
+      if (_selectedPdf != foundPin.pdfName || _selectedPage != foundPin.pageIndex) {
+        setState(() {
+          _selectedPdf = foundPin!.pdfName;
+          _selectedPage = foundPin.pageIndex;
+        });
+        await _loadPdfPageData(foundPin.pdfName, foundPin.pageIndex);
+      }
+
+      setState(() {
+        _lastHighlightedId = foundPin!.rawId;
+        _pendingVerifyPin = openSheetAfter ? null : foundPin;
+        _pendingVerifyScannedId = formattedId;
+      });
+
+      WidgetsBinding.instance.addPostFrameCallback((_) => _zoomToPin(foundPin!));
+
+      if (openSheetAfter) {
+        await _openLampActionSheet(foundPin, prefilledScannedId: formattedId);
+      }
+    } else if (!openSheetAfter) {
+      if (!mounted) return;
+      final choice = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Nie znaleziono na planie: $formattedId'),
+          content: const Text(
+            'Ten numer nie występuje na żadnym załadowanym rysunku PDF.\n\n'
+            '• Wybierz "Dodaj nową oprawę", jeśli to dodatkowa lampa spoza planu.\n'
+            '• Wybierz "Przenieś / podmień oprawę", jeśli oprawa zmieniła miejsce lub numer.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop('cancel'), child: const Text('Anuluj')),
+            OutlinedButton(
+              onPressed: () => Navigator.of(ctx).pop('replace_old'),
+              child: const Text('Przenieś / podmień (wskażę na planie)'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(ctx).pop('new_lamp'),
+              child: const Text('Dodaj nową oprawę'),
+            ),
+          ],
+        ),
+      );
+
+      if (choice == 'new_lamp') {
+        setState(() {
+          _pendingNewLampIdToPlace = formattedId;
+          _pendingRelocateBaseId = null;
+          _pendingVerifyPin = null;
+          _deleteMode = false;
+        });
+      } else if (choice == 'replace_old') {
+        setState(() {
+          _pendingRelocateBaseId = formattedId;
+          _pendingNewLampIdToPlace = null;
+          _pendingVerifyPin = null;
+          _deleteMode = false;
+        });
+      }
+    } else if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Nie znaleziono oprawy pasującej do: $clean')),
+      );
+    }
+  }
+
+  Future<void> _startScanFlow({bool openSheetDirect = false}) async {
+    final scannedId = await Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => const ScannerScreen()),
+    );
+    if (scannedId == null || scannedId.trim().isEmpty) return;
+    _searchCtrl.text = scannedId.trim();
+    await _locateIdOnMap(scannedId.trim(), openSheetAfter: openSheetDirect);
+  }
+
+  LampPin? _hitTestPin(double tapX, double tapY, {bool manualOnly = false}) {
+    final double safeZoom = _currentZoom.clamp(0.5, 24.0);
+    final double pad = (12.0 / safeZoom).clamp(3.0, 22.0);
+    final double maxRadius = (20.0 / safeZoom).clamp(6.0, 28.0);
+    final double maxRadiusSq = maxRadius * maxRadius;
+
+    LampPin? rectHitPin;
+    double bestRectDistSq = double.infinity;
+
+    LampPin? nearestPin;
+    double bestDistSq = maxRadiusSq;
+
+    for (final pin in _pagePins) {
+      if (manualOnly && !pin.isManualPin) continue;
+
+      final left = (pin.x0 < pin.x1 ? pin.x0 : pin.x1) - pad;
+      final right = (pin.x0 > pin.x1 ? pin.x0 : pin.x1) + pad;
+      final top = (pin.y0 < pin.y1 ? pin.y0 : pin.y1) - pad;
+      final bottom = (pin.y0 > pin.y1 ? pin.y0 : pin.y1) + pad;
+
+      final cx = (pin.x0 + pin.x1) / 2.0;
+      final cy = (pin.y0 + pin.y1) / 2.0;
+      final dx = cx - tapX;
+      final dy = cy - tapY;
+      final distSq = dx * dx + dy * dy;
+
+      if (tapX >= left && tapX <= right && tapY >= top && tapY <= bottom) {
+        if (distSq < bestRectDistSq) {
+          bestRectDistSq = distSq;
+          rectHitPin = pin;
+        }
+      } else if (distSq < bestDistSq) {
+        bestDistSq = distSq;
+        nearestPin = pin;
+      }
+    }
+
+    return rectHitPin ?? nearestPin;
+  }
+
+  Future<void> _markPinDeletedWithTrace(LampPin pin) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Skreślić lampę z planu?'),
+        content: Text(
+          'Oprawa ${pin.rawId} zostanie przekreślona na czerwono na planie, '
+          'a jej współrzędne PDF i data usunięcia trafią do arkusza.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Anuluj')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Skreśl oprawę'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    final author = prefs.getString('author_name') ?? '';
+    final now = DateTime.now();
+    final stamp = DateFormat('yyyy-MM-dd HH:mm').format(now);
+    final existing = _statuses[pin.rawId.toLowerCase()];
+
+    final status = LampStatus(
+      baseId: IdUtils.formatMacId(pin.rawId),
+      actualId: existing?.actualId ?? '',
+      hasBattery: existing?.hasBattery ?? false,
+      batteryCapacity: existing?.batteryCapacity ?? '',
+      batteryTech: existing?.batteryTech ?? '',
+      hasModule: existing?.hasModule ?? false,
+      moduleSpec: existing?.moduleSpec ?? '',
+      isDeleted: true,
+      deletedAt: stamp,
+      comment: existing?.comment ?? 'Usunięto z planu',
+      author: author,
+      photoLocalPath: existing?.photoLocalPath ?? '',
+      photoDriveUrl: existing?.photoDriveUrl ?? '',
+      isOutOfBase: pin.isManualPin || (existing?.isOutOfBase ?? false),
+      pdfName: pin.pdfName,
+      pageIndex: pin.pageIndex,
+      pinX: (pin.x0 + pin.x1) / 2,
+      pinY: (pin.y0 + pin.y1) / 2,
+      updatedAt: stamp,
+    );
+
+    await LocalDb.instance.upsertStatus(status);
+    await LocalDb.instance.enqueueAction(
+      SyncQueueItem(
+        baseId: status.baseId,
+        actualId: status.actualId,
+        hasBattery: status.hasBattery,
+        batteryCapacity: status.batteryCapacity,
+        batteryTech: status.batteryTech,
+        hasModule: status.hasModule,
+        moduleSpec: status.moduleSpec,
+        isDeleted: true,
+        deletedAt: stamp,
+        comment: status.comment,
+        author: author,
+        photoLocalPath: '',
+        photoFileName: '',
+        photoTakenAt: stamp,
+        isOutOfBase: status.isOutOfBase,
+        pdfName: pin.pdfName,
+        pageIndex: pin.pageIndex,
+        pinX: (pin.x0 + pin.x1) / 2,
+        pinY: (pin.y0 + pin.y1) / 2,
+        createdAt: now.toIso8601String(),
+        synced: 0,
+      ),
+    );
+
+    setState(() {
+      _deleteMode = false;
+      _lastHighlightedId = pin.rawId;
+    });
+    await _reloadAll();
+    GoogleSyncService.instance.flushOfflineQueue().then((_) => _reloadAll()).catchError((_) {});
+  }
+
+  Future<void> _handleLongPressOnPage(Offset localPosition, Size overlaySize, PdfPage page) async {
+    final scaleX = page.width / overlaySize.width;
+    final scaleY = page.height / overlaySize.height;
+    final tapX = localPosition.dx * scaleX;
+    final tapY = localPosition.dy * scaleY;
+
+    final hitPin = _hitTestPin(tapX, tapY);
+    if (hitPin == null) return;
+
+    if (hitPin.isManualPin) {
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Usunąć ręczny znacznik z mapy?'),
+          content: Text('Czy usunąć z rysunku ręcznie dodaną oprawę ${hitPin.rawId}?'),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Anuluj')),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Usuń znacznik'),
+            ),
+          ],
+        ),
+      );
+      if (confirm == true) {
+        await LocalDb.instance.deleteManualPin(hitPin.rawId, hitPin.pdfName, hitPin.pageIndex);
+        if (_lastHighlightedId?.toLowerCase() == hitPin.rawId.toLowerCase()) {
+          _lastHighlightedId = null;
+        }
+        await _reloadAll();
+      }
+    } else {
+      await _markPinDeletedWithTrace(hitPin);
+    }
+  }
+
+  Future<void> _handleTapOnPage(Offset localPosition, Size overlaySize, PdfPage page) async {
+    final scaleX = page.width / overlaySize.width;
+    final scaleY = page.height / overlaySize.height;
+    final tapX = localPosition.dx * scaleX;
+    final tapY = localPosition.dy * scaleY;
+
+    if (_deleteMode) {
+      final targetPin = _hitTestPin(tapX, tapY);
+      if (targetPin != null) {
+        await _markPinDeletedWithTrace(targetPin);
+      }
+      return;
+    }
+
+    if (_pendingNewLampIdToPlace != null) {
+      final newId = IdUtils.formatMacId(_pendingNewLampIdToPlace!);
+
+      double halfW = 10.0;
+      double halfH = 3.5;
+      final autoPins = _pagePins.where((p) => !p.isManualPin).toList();
+      if (autoPins.isNotEmpty) {
+        final avgW = autoPins.map((p) => (p.x1 - p.x0).abs()).reduce((a, b) => a + b) / autoPins.length;
+        final avgH = autoPins.map((p) => (p.y1 - p.y0).abs()).reduce((a, b) => a + b) / autoPins.length;
+        halfW = (avgW / 2).clamp(6.0, 24.0);
+        halfH = (avgH / 2).clamp(2.5, 9.0);
+      }
+
+      final newPin = LampPin(
+        pdfName: _selectedPdf,
+        pageIndex: _selectedPage,
+        rawId: newId,
+        currentId: newId,
+        x0: tapX - halfW,
+        y0: tapY - halfH,
+        x1: tapX + halfW,
+        y1: tapY + halfH,
+        pageWidth: page.width,
+        pageHeight: page.height,
+        isManualPin: true,
+      );
+
+      await LocalDb.instance.insertOrUpdateManualPin(newPin);
+      final updatedPins = _deduplicatePins(await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage));
+
+      if (!mounted) return;
+      setState(() {
+        _pendingNewLampIdToPlace = null;
+        _pagePins = updatedPins;
+        _lastHighlightedId = newId;
+      });
+
+      await _openLampActionSheet(newPin, prefilledScannedId: newId);
+      return;
+    }
+
+    if (_pendingRelocateBaseId != null) {
+      final targetId = IdUtils.formatMacId(_pendingRelocateBaseId!);
+      final oldPin = await LocalDb.instance.findPinByAnyId(targetId);
+      final now = DateTime.now();
+      final stamp = DateFormat('yyyy-MM-dd HH:mm').format(now);
+      final prefs = await SharedPreferences.getInstance();
+      final author = prefs.getString('author_name') ?? '';
+
+      if (oldPin != null) {
+        final oldStatus = LampStatus(
+          baseId: IdUtils.formatMacId(oldPin.rawId),
+          actualId: _statuses[oldPin.rawId.toLowerCase()]?.actualId ?? '',
+          hasBattery: false,
+          batteryCapacity: '',
+          batteryTech: '',
+          hasModule: false,
+          moduleSpec: '',
+          isDeleted: true,
+          deletedAt: stamp,
+          comment: 'Przeniesiono do (${tapX.toStringAsFixed(1)}, ${tapY.toStringAsFixed(1)})',
+          author: author,
+          photoLocalPath: '',
+          photoDriveUrl: '',
+          isOutOfBase: oldPin.isManualPin,
+          pdfName: oldPin.pdfName,
+          pageIndex: oldPin.pageIndex,
+          pinX: (oldPin.x0 + oldPin.x1) / 2,
+          pinY: (oldPin.y0 + oldPin.y1) / 2,
+          updatedAt: stamp,
+        );
+        await LocalDb.instance.upsertStatus(oldStatus);
+        await LocalDb.instance.enqueueAction(
+          SyncQueueItem(
+            baseId: oldStatus.baseId,
+            actualId: oldStatus.actualId,
+            hasBattery: false,
+            batteryCapacity: '',
+            batteryTech: '',
+            hasModule: false,
+            moduleSpec: '',
+            isDeleted: true,
+            deletedAt: stamp,
+            comment: 'Przeniesiono do (${tapX.toStringAsFixed(1)}, ${tapY.toStringAsFixed(1)})',
+            author: author,
+            photoLocalPath: '',
+            photoFileName: '',
+            photoTakenAt: stamp,
+            isOutOfBase: oldPin.isManualPin,
+            pdfName: oldPin.pdfName,
+            pageIndex: oldPin.pageIndex,
+            pinX: (oldPin.x0 + oldPin.x1) / 2,
+            pinY: (oldPin.y0 + oldPin.y1) / 2,
+            createdAt: now.toIso8601String(),
+            synced: 0,
+          ),
+        );
+      }
+
+      final newId = oldPin != null ? IdUtils.formatMacId(oldPin.rawId) : targetId;
+      final newPin = LampPin(
+        pdfName: _selectedPdf,
+        pageIndex: _selectedPage,
+        rawId: newId,
+        currentId: targetId != newId ? targetId : '',
+        x0: tapX - 10,
+        y0: tapY - 3.5,
+        x1: tapX + 10,
+        y1: tapY + 3.5,
+        pageWidth: page.width,
+        pageHeight: page.height,
+        isManualPin: true,
+      );
+
+      await LocalDb.instance.insertOrUpdateManualPin(newPin);
+      final updatedPins = _deduplicatePins(await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage));
+
+      if (!mounted) return;
+      setState(() {
+        _pendingRelocateBaseId = null;
+        _pagePins = updatedPins;
+        _lastHighlightedId = newPin.rawId;
+      });
+
+      await _openLampActionSheet(
+        newPin,
+        prefilledScannedId: targetId,
+        initialComment: 'Nowe miejsce po przeniesieniu (poprzednie skreślone)',
+      );
+      return;
+    }
+
+    final closestPin = _hitTestPin(tapX, tapY);
+    if (closestPin != null) {
+      setState(() {
+        _lastHighlightedId = closestPin.rawId;
+        _pendingVerifyPin = null;
+      });
+      await _openLampActionSheet(closestPin);
+    }
+  }
+
+  Future<void> _openLampActionSheet(
+    LampPin pin, {
+    String? prefilledScannedId,
+    String? initialComment,
+  }) async {
+    final existing = _statuses[pin.rawId.toLowerCase()] ??
+        (pin.currentId.isNotEmpty ? _statuses[pin.currentId.toLowerCase()] : null);
+
+    final saved = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => LampActionSheet(
+        pin: pin,
+        existingStatus: existing,
+        prefilledScannedId: prefilledScannedId,
+        initialComment: initialComment,
+      ),
+    );
+
+    if (saved == true) {
+      setState(() => _lastHighlightedId = pin.rawId);
+      await _reloadAll();
+      GoogleSyncService.instance.flushOfflineQueue().then((_) => _reloadAll()).catchError((_) {});
+    }
+  }
+
+  Future<void> _triggerManualSync() async {
+    if (_isSyncing) return;
+    setState(() => _isSyncing = true);
+    try {
+      final msg = await GoogleSyncService.instance.flushOfflineQueue();
+      await _reloadAll();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      }
+    } catch (e, st) {
+      await GoogleSyncService.saveLastError('$e\n\n--- STACKTRACE ---\n$st');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Błąd synchronizacji: $e (szczegóły w Ustawieniach)'),
+            action: SnackBarAction(
+              label: 'Ustawienia',
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const SettingsScreen()),
+              ),
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSyncing = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final highlightedStatus = _lastHighlightedId != null
+        ? _statuses[_lastHighlightedId!.toLowerCase()]
+        : null;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('Audyt (${_pagePins.length})'),
+        actions: [
+          IconButton(
+            tooltip: 'Przybliż',
+            icon: const Icon(Icons.zoom_in),
+            onPressed: () => _stepZoom(1.5),
+          ),
+          IconButton(
+            tooltip: 'Oddal',
+            icon: const Icon(Icons.zoom_out),
+            onPressed: () => _stepZoom(1 / 1.5),
+          ),
+          if (_lastHighlightedId != null)
+            IconButton(
+              tooltip: 'Wycentruj na: $_lastHighlightedId',
+              icon: const Icon(Icons.my_location, color: Colors.blue),
+              onPressed: () {
+                final pin = _pagePins.where((p) => p.rawId == _lastHighlightedId).firstOrNull;
+                if (pin != null) _zoomToPin(pin);
+              },
+            ),
+          IconButton(
+            tooltip: _deleteMode ? 'Wyłącz tryb skreślania' : 'Skreśl lampę z planu',
+            icon: Icon(
+              Icons.cancel_presentation,
+              color: _deleteMode ? Colors.red : null,
+            ),
+            onPressed: () {
+              setState(() {
+                _deleteMode = !_deleteMode;
+                _pendingVerifyPin = null;
+                _pendingNewLampIdToPlace = null;
+                _pendingRelocateBaseId = null;
+              });
+            },
+          ),
+          Stack(
+            alignment: Alignment.center,
+            children: [
+              IconButton(
+                tooltip: 'Synchronizuj z Google Drive',
+                icon: _isSyncing
+                    ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.cloud_upload),
+                onPressed: _triggerManualSync,
+              ),
+              if (_pendingSyncCount > 0)
+                Positioned(
+                  right: 6,
+                  top: 6,
+                  child: Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
+                    child: Text('$_pendingSyncCount', style: const TextStyle(color: Colors.white, fontSize: 10)),
+                  ),
+                ),
+            ],
+          ),
+          IconButton(
+            tooltip: 'Ustawienia',
+            icon: const Icon(Icons.settings),
+            onPressed: () async {
+              await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
+              await _reloadAll();
+            },
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          if (_pdfNames.isNotEmpty)
+            Container(
+              color: Colors.grey.shade200,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              child: DropdownButton<String>(
+                isExpanded: true,
+                value: _pdfNames.contains(_selectedPdf) ? _selectedPdf : _pdfNames.first,
+                items: _pdfNames.map((n) => DropdownMenuItem(value: n, child: Text(n, overflow: TextOverflow.ellipsis))).toList(),
+                onChanged: (val) async {
+                  if (val == null) return;
+                  setState(() {
+                    _selectedPdf = val;
+                    _selectedPage = 0;
+                    _pendingVerifyPin = null;
+                  });
+                  await _loadPdfPageData(val, 0);
+                },
+              ),
+            ),
+
+          if (_pdfNames.isNotEmpty)
+            Container(
+              color: Colors.indigo.shade50,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _searchCtrl,
+                      decoration: const InputDecoration(
+                        hintText: 'Wyszukaj kod oprawy (wpisz ręcznie)...',
+                        isDense: true,
+                        filled: true,
+                        fillColor: Colors.white,
+                        border: OutlineInputBorder(),
+                        contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      ),
+                      onSubmitted: (val) => _locateIdOnMap(val, openSheetAfter: false),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  IconButton.filled(
+                    tooltip: 'Szukaj na planie',
+                    onPressed: () => _locateIdOnMap(_searchCtrl.text, openSheetAfter: false),
+                    icon: const Icon(Icons.search),
+                  ),
+                  const SizedBox(width: 4),
+                  IconButton.filledTonal(
+                    tooltip: 'Skanuj kod z oprawy',
+                    onPressed: () => _startScanFlow(openSheetDirect: false),
+                    icon: const Icon(Icons.qr_code_scanner),
+                  ),
+                ],
+              ),
+            ),
+
+          if (_deleteMode)
+            Container(
+              width: double.infinity,
+              color: Colors.red.shade800,
+              padding: const EdgeInsets.all(8),
+              child: Row(
+                children: [
+                  const Icon(Icons.block, color: Colors.white),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Dotknij na planie lampę, którą chcesz skreślić na czerwono',
+                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    onPressed: () => setState(() => _deleteMode = false),
+                  ),
+                ],
+              ),
+            ),
+
+          if (_pendingVerifyPin != null)
+            Container(
+              width: double.infinity,
+              color: Colors.blue.shade900,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Oprawa: ${_pendingVerifyPin!.rawId}'
+                    '${highlightedStatus != null && highlightedStatus.hasBattery ? " • Bateria: ${highlightedStatus.batteryCapacity}" : ""}'
+                    '${highlightedStatus != null && highlightedStatus.hasModule ? " • Moduł: ${highlightedStatus.moduleSpec.isNotEmpty ? highlightedStatus.moduleSpec : "OK"}" : ""}',
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.green,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        ),
+                        icon: const Icon(Icons.check, size: 16),
+                        label: const Text('Szczegóły / Edytuj', style: TextStyle(fontSize: 12)),
+                        onPressed: () async {
+                          final pin = _pendingVerifyPin!;
+                          final scanned = _pendingVerifyScannedId;
+                          setState(() => _pendingVerifyPin = null);
+                          await _openLampActionSheet(pin, prefilledScannedId: scanned);
+                        },
+                      ),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.amberAccent,
+                          side: const BorderSide(color: Colors.amberAccent),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        ),
+                        icon: const Icon(Icons.wrong_location, size: 16),
+                        label: const Text('Złe miejsce / skreśl stare', style: TextStyle(fontSize: 12)),
+                        onPressed: () {
+                          final pin = _pendingVerifyPin!;
+                          setState(() {
+                            _pendingRelocateBaseId = pin.rawId;
+                            _pendingVerifyPin = null;
+                          });
+                        },
+                      ),
+                      TextButton(
+                        onPressed: () => setState(() => _pendingVerifyPin = null),
+                        child: const Text('Ukryj', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+
+          if (_pendingNewLampIdToPlace != null)
+            Container(
+              width: double.infinity,
+              color: Colors.amber.shade800,
+              padding: const EdgeInsets.all(8),
+              child: Row(
+                children: [
+                  const Icon(Icons.touch_app, color: Colors.white),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Dotknij na rzucie miejsce nowej oprawy $_pendingNewLampIdToPlace',
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    onPressed: () => setState(() => _pendingNewLampIdToPlace = null),
+                  ),
+                ],
+              ),
+            ),
+
+          if (_pendingRelocateBaseId != null)
+            Container(
+              width: double.infinity,
+              color: Colors.deepOrange.shade800,
+              padding: const EdgeInsets.all(8),
+              child: Row(
+                children: [
+                  const Icon(Icons.edit_location_alt, color: Colors.white),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Dotknij nowe miejsce dla oprawy $_pendingRelocateBaseId (stare zostanie skreślone)',
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    onPressed: () => setState(() => _pendingRelocateBaseId = null),
+                  ),
+                ],
+              ),
+            ),
+
+          Expanded(
+            child: _pdfNames.isEmpty || _selectedPdfFilePath == null
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.map_outlined, size: 64, color: Colors.grey),
+                          const SizedBox(height: 12),
+                          const Text('Brak wczytanych rzutów PDF.\nWejdź w Ustawienia i dodaj pliki PDF.', textAlign: TextAlign.center),
+                          const SizedBox(height: 16),
+                          ElevatedButton.icon(
+                            onPressed: () async {
+                              await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
+                              await _reloadAll();
+                            },
+                            icon: const Icon(Icons.settings),
+                            label: const Text('Otwórz Ustawienia'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                : PdfViewer.file(
+                    _selectedPdfFilePath!,
+                    key: ValueKey(_selectedPdfFilePath),
+                    controller: _pdfController,
+                    params: PdfViewerParams(
+                      panEnabled: true,
+                      scaleEnabled: true,
+                      backgroundColor: Colors.white,
+                      pageOverlaysBuilder: (context, pageRect, page) {
+                        if (page.pageNumber != _selectedPage + 1) {
+                          return const [];
+                        }
+                        final scale = pageRect.width / page.width;
+                        return [
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: CustomPaint(
+                                painter: _PinsOverlayPainter(
+                                  pins: _pagePins,
+                                  statuses: _statuses,
+                                  scale: scale,
+                                  zoom: _currentZoom,
+                                  lastHighlightedId: _lastHighlightedId,
+                                ),
+                              ),
+                            ),
+                          ),
+                          Positioned.fill(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.translucent,
+                              onTapUp: (details) => _handleTapOnPage(
+                                details.localPosition,
+                                pageRect.size,
+                                page,
+                              ),
+                              onLongPressStart: (details) => _handleLongPressOnPage(
+                                details.localPosition,
+                                pageRect.size,
+                                page,
+                              ),
+                            ),
+                          ),
+                        ];
+                      },
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PinsOverlayPainter extends CustomPainter {
+  final List<LampPin> pins;
+  final LampStatusMap statuses;
+  final double scale;
+  final double zoom;
+  final String? lastHighlightedId;
+
+  _PinsOverlayPainter({
+    required this.pins,
+    required this.statuses,
+    required this.scale,
+    required this.zoom,
+    this.lastHighlightedId,
+  });
+
+  String _statusBadgeText({
+    required LampPin pin,
+    required LampStatus? st,
+    required String displayId,
+    required bool hasBattery,
+    required bool hasModule,
+    required bool hasCommentOnly,
+  }) {
+    final parts = <String>[displayId];
+    if (hasBattery && hasModule) {
+      parts.add('BAT+MOD');
+    } else if (hasModule) {
+      parts.add('MOD');
+    } else if (hasBattery) {
+      parts.add('BAT');
+    } else if (hasCommentOnly) {
+      parts.add('UW');
+    }
+    return parts.join(' • ');
+  }
+
+  double _fittedFontSize({
+    required String text,
+    required double maxTextSpan,
+    required double maxHeightSpan,
+  }) {
+    final int len = text.trim().isEmpty ? 1 : text.trim().length;
+    final double byHeight = maxHeightSpan * 0.86;
+    final double byWidth = (maxTextSpan / (len * 0.56)).clamp(1.5, 16.0);
+    return (byHeight < byWidth ? byHeight : byWidth).clamp(2.2, 13.0);
+  }
+
+  void _drawLabelBadge({
+    required Canvas canvas,
+    required String text,
+    required Offset center,
+    required Rect box,
+    required bool isVertical,
+    required Color textColor,
+    required Color borderColor,
+    required Color fillTintColor,
+    required double safeZoom,
+    required bool prominent,
+  }) {
+    if (text.trim().isEmpty) return;
+
+    final double baseAlong = isVertical ? box.height.abs() : box.width.abs();
+    final double baseAcross = isVertical ? box.width.abs() : box.height.abs();
+
+    final double maxTextSpan = (baseAlong * 1.45).clamp(18.0, 140.0);
+    final double maxHeightSpan = (baseAcross * 1.35).clamp(6.0, 18.0);
+    final double fontSize = _fittedFontSize(
+      text: text,
+      maxTextSpan: maxTextSpan,
+      maxHeightSpan: maxHeightSpan,
+    );
+
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          color: textColor,
+          fontSize: fontSize,
+          fontWeight: FontWeight.w900,
+          height: 1.0,
+          letterSpacing: -0.2,
+        ),
+      ),
+      textDirection: ui.TextDirection.ltr,
+      textAlign: TextAlign.center,
+      maxLines: 1,
+    )..layout(maxWidth: maxTextSpan);
+
+    final double padX = (1.4 / safeZoom).clamp(0.4, 2.8);
+    final double padY = (0.8 / safeZoom).clamp(0.3, 2.0);
+    final double bgW = tp.width + padX * 2;
+    final double bgH = tp.height + padY * 2;
+
+    if (isVertical) {
+      canvas.save();
+      canvas.translate(center.dx, center.dy);
+      canvas.rotate(-1.57079632679);
+      final bgRect = Rect.fromCenter(center: Offset.zero, width: bgW, height: bgH);
+      canvas.drawRect(
+        bgRect,
+        Paint()..color = fillTintColor.withOpacity(prominent ? 0.98 : 0.92),
+      );
+      canvas.drawRect(
+        bgRect,
+        Paint()
+          ..color = borderColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = ((prominent ? 2.2 : 1.5) / safeZoom).clamp(0.4, 2.5),
+      );
+      tp.paint(canvas, Offset(-tp.width / 2.0, -tp.height / 2.0));
+      canvas.restore();
+    } else {
+      final bgRect = Rect.fromCenter(center: center, width: bgW, height: bgH);
+      canvas.drawRect(
+        bgRect,
+        Paint()..color = fillTintColor.withOpacity(prominent ? 0.98 : 0.92),
+      );
+      canvas.drawRect(
+        bgRect,
+        Paint()
+          ..color = borderColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = ((prominent ? 2.2 : 1.5) / safeZoom).clamp(0.4, 2.5),
+      );
+      tp.paint(canvas, Offset(center.dx - tp.width / 2.0, center.dy - tp.height / 2.0));
+    }
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final safeZoom = zoom.clamp(1.0, 24.0);
+    final bool showLabelsOnZoom = safeZoom >= 1.4;
+
+    for (final pin in pins) {
+      final st = statuses[pin.rawId.toLowerCase()] ??
+          (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null);
+
+      final double rawW = (pin.x1 - pin.x0).abs() * scale;
+      final double rawH = (pin.y1 - pin.y0).abs() * scale;
+      final bool isVertical = rawH > (rawW * 1.2);
+
+      final rect = Rect.fromLTRB(
+        pin.x0 * scale - 0.8,
+        pin.y0 * scale - 0.8,
+        pin.x1 * scale + 0.8,
+        pin.y1 * scale + 0.8,
+      );
+
+      final isLast = lastHighlightedId != null &&
+          (pin.rawId.toLowerCase() == lastHighlightedId!.toLowerCase() ||
+              pin.currentId.toLowerCase() == lastHighlightedId!.toLowerCase());
+
+      final bool hasCustomId =
+          st != null && st.actualId.isNotEmpty && st.actualId.toLowerCase() != 'brak';
+      final displayId = hasCustomId ? st.actualId : pin.rawId;
+
+      if (st != null && st.isDeleted) {
+        final delStroke = Paint()
+          ..color = const Color(0xFFD50000)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = (3.0 / safeZoom).clamp(0.8, 4.0);
+        canvas.drawRect(rect.inflate(1.0 / safeZoom), Paint()..color = const Color(0xFFFFEBEE).withOpacity(0.85));
+        canvas.drawRect(rect, delStroke);
+        canvas.drawLine(rect.topLeft, rect.bottomRight, delStroke);
+        canvas.drawLine(rect.bottomLeft, rect.topRight, delStroke);
+        continue;
+      }
+
+      final bool hasBattery = st?.hasBattery ?? false;
+      final bool hasModule = st?.hasModule ?? false;
+      final bool hasCommentOnly =
+          st != null && !hasBattery && !hasModule && st.comment.trim().isNotEmpty;
+      final bool untouched =
+          !hasBattery && !hasModule && !hasCommentOnly && !hasCustomId && !pin.isManualPin;
+
+      Color borderColor;
+      Color textColor;
+      Color fillTintColor;
+
+      if (untouched) {
+        borderColor = const Color(0xFF0D47A1);
+        textColor = const Color(0xFF0A2E6E);
+        fillTintColor = const Color(0xFFE3F2FD);
+      } else if (hasBattery && hasModule) {
+        borderColor = const Color(0xFFB71C1C);
+        textColor = const Color(0xFF4A148C);
+        fillTintColor = const Color(0xFFF3E5F5);
+      } else if (hasModule) {
+        borderColor = const Color(0xFFC62828);
+        textColor = const Color(0xFF7F0000);
+        fillTintColor = const Color(0xFFFFEBEE);
+      } else if (hasBattery) {
+        borderColor = const Color(0xFF6A1B9A);
+        textColor = const Color(0xFF38006B);
+        fillTintColor = const Color(0xFFEDE7F6);
+      } else if (hasCommentOnly) {
+        borderColor = const Color(0xFF1B5E20);
+        textColor = const Color(0xFF0D3B12);
+        fillTintColor = const Color(0xFFE8F5E9);
+      } else {
+        borderColor = const Color(0xFF0D47A1);
+        textColor = const Color(0xFF0A2E6E);
+        fillTintColor = const Color(0xFFE3F2FD);
+      }
+
+      final double strokeW = ((untouched ? 2.4 : 3.2) / safeZoom).clamp(0.7, 4.5);
+
+      canvas.drawRect(
+        rect,
+        Paint()..color = fillTintColor.withOpacity(0.55),
+      );
+      canvas.drawRect(
+        rect,
+        Paint()
+          ..color = borderColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = strokeW,
+      );
+
+      if (isLast) {
+        canvas.drawRect(
+          rect.inflate(2.2 / safeZoom),
+          Paint()
+            ..color = const Color(0xFF00B8D4)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = (3.2 / safeZoom).clamp(1.0, 4.5),
+        );
+      }
+
+      if (showLabelsOnZoom || hasCustomId || pin.isManualPin || isLast) {
+        final badgeText = _statusBadgeText(
+          pin: pin,
+          st: st,
+          displayId: displayId,
+          hasBattery: hasBattery,
+          hasModule: hasModule,
+          hasCommentOnly: hasCommentOnly,
+        );
+        _drawLabelBadge(
+          canvas: canvas,
+          text: badgeText,
+          center: rect.center,
+          box: rect,
+          isVertical: isVertical,
+          textColor: textColor,
+          borderColor: borderColor,
+          fillTintColor: fillTintColor,
+          safeZoom: safeZoom,
+          prominent: isLast || hasBattery || hasModule || pin.isManualPin,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _PinsOverlayPainter oldDelegate) => true;
+}
