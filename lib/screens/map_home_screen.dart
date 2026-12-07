@@ -31,7 +31,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   List<LampPin> _pagePins = [];
   LampStatusMap _statuses = {};
-  List<LampStatus> _allStatuses = [];
+  Map<String, LampStatus> _pinStatusCache = {};
   int _pendingSyncCount = 0;
   bool _isSyncing = false;
 
@@ -61,7 +61,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   void _onPdfCameraChanged() {
     if (!_pdfController.isReady) return;
     final z = _pdfController.currentZoom;
-    if ((z - _currentZoom).abs() > 0.12 && mounted) {
+    if ((z - _currentZoom).abs() > 0.25 && mounted) {
       setState(() => _currentZoom = z);
     }
   }
@@ -73,42 +73,73 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     super.dispose();
   }
 
+  String _pinKey(LampPin pin) {
+    return '${pin.id ?? -1}|${pin.rawId.toLowerCase()}|${pin.centerX.toStringAsFixed(1)}|${pin.centerY.toStringAsFixed(1)}';
+  }
+
+  Map<String, LampStatus> _buildPinStatusCache(List<LampPin> pins, List<LampStatus> allStatuses) {
+    final Map<String, LampStatus> cache = {};
+    if (pins.isEmpty || allStatuses.isEmpty) return cache;
+
+    final Map<String, List<LampStatus>> byNormId = {};
+    for (final st in allStatuses) {
+      final b = IdUtils.normalizeRaw(st.baseId).toLowerCase();
+      if (b.isNotEmpty) {
+        byNormId.putIfAbsent(b, () => []).add(st);
+      }
+      if (st.actualId.trim().isNotEmpty && st.actualId.trim().toLowerCase() != 'brak') {
+        final a = IdUtils.normalizeRaw(st.actualId).toLowerCase();
+        if (a.isNotEmpty && a != b) {
+          byNormId.putIfAbsent(a, () => []).add(st);
+        }
+      }
+    }
+
+    for (final pin in pins) {
+      final normRaw = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
+      final normCur = IdUtils.normalizeRaw(pin.currentId).toLowerCase();
+
+      final List<LampStatus> candidates = [
+        ...?byNormId[normRaw],
+        if (normCur.isNotEmpty && normCur != normRaw) ...?byNormId[normCur],
+      ];
+      if (candidates.isEmpty) continue;
+
+      if (candidates.length == 1) {
+        cache[_pinKey(pin)] = candidates.first;
+        continue;
+      }
+
+      LampStatus? best;
+      double bestScore = double.infinity;
+      for (final st in candidates) {
+        double score = 0.0;
+        if (st.pdfName.isNotEmpty) {
+          score += (st.pdfName.toLowerCase() == pin.pdfName.toLowerCase()) ? 0.0 : 5000.0;
+        }
+        if (st.pinX != null && st.pinY != null) {
+          score += sqrt(pow(st.pinX! - pin.centerX, 2) + pow(st.pinY! - pin.centerY, 2));
+        } else {
+          score += 500.0;
+        }
+        if (score < bestScore) {
+          bestScore = score;
+          best = st;
+        }
+      }
+      if (best != null) {
+        cache[_pinKey(pin)] = best;
+      }
+    }
+
+    return cache;
+  }
+
   LampStatus? _resolveStatusForPin(LampPin pin) {
-    final normRaw = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
-    final normCur = IdUtils.normalizeRaw(pin.currentId).toLowerCase();
-
-    final matching = _allStatuses.where((st) {
-      final stBase = IdUtils.normalizeRaw(st.baseId).toLowerCase();
-      final stAct = IdUtils.normalizeRaw(st.actualId).toLowerCase();
-      return stBase == normRaw ||
-          (normCur.isNotEmpty && stBase == normCur) ||
-          (stAct.isNotEmpty && (stAct == normRaw || (normCur.isNotEmpty && stAct == normCur)));
-    }).toList();
-
-    if (matching.isEmpty) {
-      return _statuses[pin.rawId.toLowerCase()] ??
-          (pin.currentId.isNotEmpty ? _statuses[pin.currentId.toLowerCase()] : null);
-    }
-    if (matching.length == 1) return matching.first;
-
-    LampStatus? best;
-    double bestScore = double.infinity;
-    for (final st in matching) {
-      double score = 0.0;
-      if (st.pdfName.isNotEmpty) {
-        score += (st.pdfName.toLowerCase() == pin.pdfName.toLowerCase()) ? 0.0 : 5000.0;
-      }
-      if (st.pinX != null && st.pinY != null) {
-        score += sqrt(pow(st.pinX! - pin.centerX, 2) + pow(st.pinY! - pin.centerY, 2));
-      } else {
-        score += 500.0;
-      }
-      if (score < bestScore) {
-        bestScore = score;
-        best = st;
-      }
-    }
-    return best;
+    final cached = _pinStatusCache[_pinKey(pin)];
+    if (cached != null) return cached;
+    return _statuses[pin.rawId.toLowerCase()] ??
+        (pin.currentId.isNotEmpty ? _statuses[pin.currentId.toLowerCase()] : null);
   }
 
   String _buildDiagText(LampPin pin) {
@@ -230,37 +261,46 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     }
     final pending = await LocalDb.instance.getPendingCount();
 
+    final selectedPdfNext = pdfs.isEmpty
+        ? ''
+        : (_selectedPdf.isEmpty || !pdfs.contains(_selectedPdf) ? pdfs.first : _selectedPdf);
+
+    List<LampPin> pagePinsNext = [];
+    String? resolvedPathNext;
+    if (selectedPdfNext.isNotEmpty) {
+      final rawPins = await LocalDb.instance.getPinsForPage(selectedPdfNext, _selectedPage);
+      pagePinsNext = _deduplicatePins(rawPins);
+      resolvedPathNext = await _findExistingPdfFile(selectedPdfNext);
+    }
+
+    final pinCacheNext = _buildPinStatusCache(pagePinsNext, uniqueStatuses.values.toList());
+
     if (!mounted) return;
     setState(() {
       _diagEnabled = diagPref;
       if (!_diagEnabled) _diagInfo = null;
       _pdfNames = pdfs;
-      if (pdfs.isEmpty) {
-        _selectedPdf = '';
-        _selectedPdfFilePath = null;
-        _pagePins = [];
-      } else if (_selectedPdf.isEmpty || !pdfs.contains(_selectedPdf)) {
-        _selectedPdf = pdfs.first;
-      }
+      _selectedPdf = selectedPdfNext;
+      _selectedPdfFilePath = resolvedPathNext;
+      _pagePins = pagePinsNext;
       _statuses = statusesMap;
-      _allStatuses = uniqueStatuses.values.toList();
+      _pinStatusCache = pinCacheNext;
       _pendingSyncCount = pending;
     });
-
-    if (_selectedPdf.isNotEmpty) {
-      await _loadPdfPageData(_selectedPdf, _selectedPage);
-    }
   }
 
   Future<void> _loadPdfPageData(String pdfName, int pageIndex) async {
     final rawPins = await LocalDb.instance.getPinsForPage(pdfName, pageIndex);
     final pins = _deduplicatePins(rawPins);
     final resolvedPath = await _findExistingPdfFile(pdfName);
+    final allStatuses = _statuses.values.toList();
+    final pinCache = _buildPinStatusCache(pins, allStatuses);
 
     if (!mounted) return;
     setState(() {
       _pagePins = pins;
       _selectedPdfFilePath = resolvedPath;
+      _pinStatusCache = pinCache;
     });
   }
 
@@ -391,8 +431,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   LampPin? _hitTestPin(double tapX, double tapY, {bool manualOnly = false}) {
     final double safeZoom = _currentZoom.clamp(0.5, 24.0);
-    final double pad = (10.0 / safeZoom).clamp(2.5, 18.0);
-    final double maxRadius = (18.0 / safeZoom).clamp(5.0, 24.0);
+    final double pad = (16.0 / safeZoom).clamp(4.0, 24.0);
+    final double maxRadius = (26.0 / safeZoom).clamp(8.0, 34.0);
     final double maxRadiusSq = maxRadius * maxRadius;
 
     LampPin? rectHitPin;
@@ -601,6 +641,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       setState(() {
         _pendingNewLampIdToPlace = null;
         _pagePins = updatedPins;
+        _pinStatusCache = _buildPinStatusCache(updatedPins, _statuses.values.toList());
         _lastHighlightedId = newId;
         _diagInfo = _diagEnabled ? _buildDiagText(newPin) : null;
       });
@@ -696,6 +737,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       setState(() {
         _pendingRelocateBaseId = null;
         _pagePins = updatedPins;
+        _pinStatusCache = _buildPinStatusCache(updatedPins, _statuses.values.toList());
         _lastHighlightedId = newPin.rawId;
         _diagInfo = _diagEnabled ? _buildDiagText(newPin) : null;
       });
@@ -1121,16 +1163,18 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                         return [
                           Positioned.fill(
                             child: IgnorePointer(
-                              child: CustomPaint(
-                                painter: _PinsOverlayPainter(
-                                  pins: _pagePins,
-                                  allStatuses: _allStatuses,
-                                  statuses: _statuses,
-                                  scale: scale,
-                                  zoom: _currentZoom,
-                                  lastHighlightedPinId: _lastHighlightedPinId,
-                                  lastHighlightedId: _lastHighlightedId,
-                                  diagEnabled: _diagEnabled,
+                              child: RepaintBoundary(
+                                child: CustomPaint(
+                                  painter: _PinsOverlayPainter(
+                                    pins: _pagePins,
+                                    pinStatusCache: _pinStatusCache,
+                                    statuses: _statuses,
+                                    scale: scale,
+                                    zoom: _currentZoom,
+                                    lastHighlightedPinId: _lastHighlightedPinId,
+                                    lastHighlightedId: _lastHighlightedId,
+                                    diagEnabled: _diagEnabled,
+                                  ),
                                 ),
                               ),
                             ),
@@ -1163,7 +1207,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
 class _PinsOverlayPainter extends CustomPainter {
   final List<LampPin> pins;
-  final List<LampStatus> allStatuses;
+  final Map<String, LampStatus> pinStatusCache;
   final LampStatusMap statuses;
   final double scale;
   final double zoom;
@@ -1173,7 +1217,7 @@ class _PinsOverlayPainter extends CustomPainter {
 
   _PinsOverlayPainter({
     required this.pins,
-    required this.allStatuses,
+    required this.pinStatusCache,
     required this.statuses,
     required this.scale,
     required this.zoom,
@@ -1181,44 +1225,6 @@ class _PinsOverlayPainter extends CustomPainter {
     this.lastHighlightedId,
     this.diagEnabled = false,
   });
-
-  LampStatus? _statusFor(LampPin pin) {
-    final normRaw = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
-    final normCur = IdUtils.normalizeRaw(pin.currentId).toLowerCase();
-
-    final matches = allStatuses.where((st) {
-      final stBase = IdUtils.normalizeRaw(st.baseId).toLowerCase();
-      final stAct = IdUtils.normalizeRaw(st.actualId).toLowerCase();
-      return stBase == normRaw ||
-          (normCur.isNotEmpty && stBase == normCur) ||
-          (stAct.isNotEmpty && (stAct == normRaw || (normCur.isNotEmpty && stAct == normCur)));
-    }).toList();
-
-    if (matches.isEmpty) {
-      return statuses[pin.rawId.toLowerCase()] ??
-          (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null);
-    }
-    if (matches.length == 1) return matches.first;
-
-    LampStatus? best;
-    double bestScore = double.infinity;
-    for (final st in matches) {
-      double score = 0.0;
-      if (st.pdfName.isNotEmpty) {
-        score += (st.pdfName.toLowerCase() == pin.pdfName.toLowerCase()) ? 0.0 : 5000.0;
-      }
-      if (st.pinX != null && st.pinY != null) {
-        score += sqrt(pow(st.pinX! - pin.centerX, 2) + pow(st.pinY! - pin.centerY, 2));
-      } else {
-        score += 500.0;
-      }
-      if (score < bestScore) {
-        bestScore = score;
-        best = st;
-      }
-    }
-    return best;
-  }
 
   String _statusBadgeText({
     required String displayId,
@@ -1288,9 +1294,16 @@ class _PinsOverlayPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final safeZoom = zoom.clamp(1.0, 24.0);
+    final Paint fillPaint = Paint();
+    final Paint strokePaint = Paint()..style = PaintingStyle.stroke;
+    final Paint highlightPaint = Paint()..style = PaintingStyle.stroke;
+    final Paint delStroke = Paint()..style = PaintingStyle.stroke;
 
     for (final pin in pins) {
-      final st = _statusFor(pin);
+      final key = '${pin.id ?? -1}|${pin.rawId.toLowerCase()}|${pin.centerX.toStringAsFixed(1)}|${pin.centerY.toStringAsFixed(1)}';
+      final st = pinStatusCache[key] ??
+          statuses[pin.rawId.toLowerCase()] ??
+          (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null);
 
       final double left = (pin.x0 < pin.x1 ? pin.x0 : pin.x1) * scale;
       final double right = (pin.x0 > pin.x1 ? pin.x0 : pin.x1) * scale;
@@ -1324,11 +1337,11 @@ class _PinsOverlayPainter extends CustomPainter {
       final String displayId = hasCustomId ? resolvedActualId : pin.rawId;
 
       if (st != null && st.isDeleted) {
-        final delStroke = Paint()
+        delStroke
           ..color = const Color(0xFFD50000)
-          ..style = PaintingStyle.stroke
           ..strokeWidth = (2.0 / safeZoom).clamp(0.7, 3.0);
-        canvas.drawRect(rect, Paint()..color = const Color(0xFFFFEBEE));
+        fillPaint.color = const Color(0xFFFFEBEE);
+        canvas.drawRect(rect, fillPaint);
         canvas.drawRect(rect, delStroke);
         canvas.drawLine(rect.topLeft, rect.bottomRight, delStroke);
         canvas.drawLine(rect.bottomLeft, rect.topRight, delStroke);
@@ -1339,8 +1352,6 @@ class _PinsOverlayPainter extends CustomPainter {
       final bool hasModule = st?.hasModule ?? false;
       final bool hasCommentOnly =
           st != null && !hasBattery && !hasModule && st.comment.trim().isNotEmpty;
-      final bool isLegacyOrangeMarker =
-          st != null && st.comment.toLowerCase().contains('pomarańcz');
       final bool untouched =
           !hasBattery && !hasModule && !hasCommentOnly && !hasCustomId && !pin.isManualPin;
 
@@ -1348,22 +1359,18 @@ class _PinsOverlayPainter extends CustomPainter {
       Color textColor;
       Color fillTintColor;
 
-      if (isLegacyOrangeMarker) {
-        borderColor = const Color(0xFFC62828);
-        textColor = const Color(0xFF7F0000);
-        fillTintColor = const Color(0xFFFFEBEE);
-      } else if (untouched) {
+      if (untouched) {
         borderColor = const Color(0xFF0D47A1);
         textColor = const Color(0xFF0A2E6E);
         fillTintColor = const Color(0xFFE3F2FD);
       } else if (hasBattery && hasModule) {
-        borderColor = const Color(0xFFB71C1C);
+        borderColor = const Color(0xFF8E24AA);
         textColor = const Color(0xFF4A148C);
         fillTintColor = const Color(0xFFF3E5F5);
       } else if (hasModule) {
-        borderColor = const Color(0xFFC62828);
-        textColor = const Color(0xFF7F0000);
-        fillTintColor = const Color(0xFFFFEBEE);
+        borderColor = const Color(0xFFAD1457);
+        textColor = const Color(0xFF880E4F);
+        fillTintColor = const Color(0xFFFCE4EC);
       } else if (hasBattery) {
         borderColor = const Color(0xFF6A1B9A);
         textColor = const Color(0xFF38006B);
@@ -1384,26 +1391,19 @@ class _PinsOverlayPainter extends CustomPainter {
 
       final double strokeW = ((untouched ? 1.6 : 2.2) / safeZoom).clamp(0.6, 3.0);
 
-      canvas.drawRect(
-        rect,
-        Paint()..color = fillTintColor,
-      );
-      canvas.drawRect(
-        rect,
-        Paint()
-          ..color = borderColor
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = strokeW,
-      );
+      fillPaint.color = fillTintColor;
+      strokePaint
+        ..color = borderColor
+        ..strokeWidth = strokeW;
+
+      canvas.drawRect(rect, fillPaint);
+      canvas.drawRect(rect, strokePaint);
 
       if (isLast) {
-        canvas.drawRect(
-          rect,
-          Paint()
-            ..color = diagEnabled ? const Color(0xFFFFB300) : const Color(0xFF00B8D4)
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = (2.6 / safeZoom).clamp(1.0, 3.8),
-        );
+        highlightPaint
+          ..color = diagEnabled ? const Color(0xFFFFB300) : const Color(0xFF00B8D4)
+          ..strokeWidth = (2.6 / safeZoom).clamp(1.0, 3.8);
+        canvas.drawRect(rect, highlightPaint);
       }
 
       final labelText = _statusBadgeText(
@@ -1424,5 +1424,13 @@ class _PinsOverlayPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _PinsOverlayPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _PinsOverlayPainter oldDelegate) {
+    return oldDelegate.pins != pins ||
+        oldDelegate.pinStatusCache != pinStatusCache ||
+        oldDelegate.scale != scale ||
+        oldDelegate.zoom != zoom ||
+        oldDelegate.lastHighlightedPinId != lastHighlightedPinId ||
+        oldDelegate.lastHighlightedId != lastHighlightedId ||
+        oldDelegate.diagEnabled != diagEnabled;
+  }
 }
