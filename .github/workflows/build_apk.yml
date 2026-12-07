@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Flutter Release APK
 
 on:
   push:
@@ -6,8 +6,10 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
+  build-apk:
+    name: Build Release APK (arm64 + universal)
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -25,78 +27,44 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Generate Flutter Android skeleton if missing
-        run: |
-          if [ ! -d "android" ]; then
-            flutter create --platforms=android --org=pl.loginet.lampy --project-name=lampy_audyt .
-          fi
-
-      - name: Configure Android permissions, Gradle & ProGuard
-        run: |
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-          if ! grep -q "android.permission.CAMERA" "$MANIFEST"; then
-            sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <uses-permission android:name="android.permission.CAMERA"\/>\n    <application/' "$MANIFEST"
-          fi
-          if ! grep -q "android:largeHeap=" "$MANIFEST"; then
-            sed -i 's/<application/<application android:largeHeap="true"/' "$MANIFEST"
-          fi
-
-          BUILD_GRADLE="android/app/build.gradle"
-          if [ -f "$BUILD_GRADLE" ]; then
-            sed -i 's/minSdk = .*/minSdk = 23/' "$BUILD_GRADLE"
-            sed -i 's/minSdkVersion .*/minSdkVersion 23/' "$BUILD_GRADLE"
-            sed -i 's/compileSdk = .*/compileSdk = 35/' "$BUILD_GRADLE"
-            sed -i 's/compileSdkVersion .*/compileSdkVersion 35/' "$BUILD_GRADLE"
-          fi
-
-          PROGUARD="android/app/proguard-rules.pro"
-          cat << 'EOF' >> "$PROGUARD"
-          -dontwarn com.google.mlkit.vision.text.chinese.**
-          -dontwarn com.google.mlkit.vision.text.devanagari.**
-          -dontwarn com.google.mlkit.vision.text.japanese.**
-          -dontwarn com.google.mlkit.vision.text.korean.**
-          EOF
-
-      - name: Restore fixed signing keystore from cache
-        id: cache-keystore
-        uses: actions/cache/restore@v4
+      - name: Restore Android debug keystore cache
+        uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
-          key: fixed-android-signing-keystore-v3
+          key: android-debug-keystore-v3
 
       - name: Create deterministic keystore if not cached
         run: |
           mkdir -p ~/.android
-          if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > ~/.android/debug.keystore
+          RAW_B64="${{ secrets.ANDROID_KEYSTORE_BASE64 }}"
+          CLEAN_B64=$(printf '%s' "$RAW_B64" | tr -d '[:space:]')
+          if [ -n "$CLEAN_B64" ] && printf '%s' "$CLEAN_B64" | base64 -d > ~/.android/debug.keystore 2>/dev/null && [ -s ~/.android/debug.keystore ]; then
+            echo "Użyto debug.keystore z sekretu ANDROID_KEYSTORE_BASE64."
           elif [ ! -f ~/.android/debug.keystore ]; then
+            rm -f ~/.android/debug.keystore
             keytool -genkey -v -keystore ~/.android/debug.keystore \
               -storepass android -alias androiddebugkey -keypass android \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=LampyAudytFixed,O=LoginetIT,C=PL"
           fi
 
-      - name: Save fixed signing keystore to cache
-        if: steps.cache-keystore.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: fixed-android-signing-keystore-v3
+      - name: Install dependencies
+        run: flutter pub get
 
-      - name: Get dependencies & Build APK
-        run: |
-          flutter pub get
-          flutter build apk --release
+      - name: Analyze project
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
-      - name: Verify APK SHA1 (Copy this ONCE to Google Cloud Console)
-        run: |
-          echo "========================================================"
-          echo "4D:52:ED:FE:B2:D2:3E:DE:F0:73:E0:2C:DA:CD:6D:F5:A7:59:D0:CA"
-          keytool -printcert -jarfile build/app/outputs/flutter-apk/app-release.apk | grep "SHA1:"
-          echo "========================================================"
+      - name: Build release APK (split per ABI)
+        run: flutter build apk --release --split-per-abi
 
-      - name: Upload APK Artifact
+      - name: Build universal release APK
+        run: flutter build apk --release
+
+      - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: LampyAudyt-Android-APK
-          path: build/app/outputs/flutter-apk/app-release.apk
+          name: Lampy-Audyt-APK
+          path: |
+            build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+            build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 30
