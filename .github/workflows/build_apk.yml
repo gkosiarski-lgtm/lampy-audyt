@@ -48,7 +48,7 @@ jobs:
               -dname "CN=LampyAudytFixed,O=LoginetIT,C=PL"
           fi
           echo "=== ODCISK KEYSTORE (dodaj SHA1 w Google Cloud OAuth dla pl.loginet.lampy) ==="
-          keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey | grep -E "Alias name:|SHA1:|SHA256:" || true
+          keytool -list -v -keystore ~/.android/debug.keystore -storepass android || true
 
       - name: Generate fresh Flutter Android project
         run: |
