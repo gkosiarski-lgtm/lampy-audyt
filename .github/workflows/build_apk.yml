@@ -40,8 +40,10 @@ jobs:
           CLEAN_B64=$(printf '%s' "$RAW_B64" | tr -d '[:space:]')
           if [ -n "$CLEAN_B64" ] && printf '%s' "$CLEAN_B64" | base64 -d > ~/.android/debug.keystore 2>/dev/null && [ -s ~/.android/debug.keystore ]; then
             echo "Użyto debug.keystore z sekretu ANDROID_KEYSTORE_BASE64."
-          elif [ ! -f ~/.android/debug.keystore ]; then
+          else
             rm -f ~/.android/debug.keystore
+          fi
+          if [ ! -f ~/.android/debug.keystore ]; then
             keytool -genkey -v -keystore ~/.android/debug.keystore \
               -storepass android -alias androiddebugkey -keypass android \
               -keyalg RSA -keysize 2048 -validity 10000 \
