@@ -47,6 +47,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
   String _photoLocalPath = '';
   String _photoFileName = '';
   String _photoTakenAt = '';
+  String _historyDateLabel = '';
   Uint8List? _remotePhotoBytes;
   bool _loadingRemotePhoto = false;
   bool _saving = false;
@@ -82,6 +83,19 @@ class _LampActionSheetState extends State<LampActionSheet> {
     return trimmed;
   }
 
+  String _resolvePhotoDateLabel({
+    required String localPath,
+    required String fileName,
+    required String driveUrl,
+    required String fallbackUpdatedAt,
+  }) {
+    for (final candidate in [fileName, p.basename(localPath), driveUrl]) {
+      final extracted = GoogleSyncService.extractHumanDateTimeFromText(candidate);
+      if (extracted.isNotEmpty) return extracted;
+    }
+    return GoogleSyncService.extractHumanDateTimeFromText(fallbackUpdatedAt);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -108,7 +122,16 @@ class _LampActionSheetState extends State<LampActionSheet> {
     _hasModule = st?.hasModule ?? false;
     _isDeleted = st?.isDeleted ?? false;
     _photoLocalPath = st?.photoLocalPath ?? '';
-    _photoTakenAt = st?.updatedAt ?? '';
+    _photoFileName = _photoLocalPath.isNotEmpty ? p.basename(_photoLocalPath) : '';
+
+    final resolvedPhotoDate = _resolvePhotoDateLabel(
+      localPath: _photoLocalPath,
+      fileName: _photoFileName,
+      driveUrl: st?.photoDriveUrl ?? '',
+      fallbackUpdatedAt: st?.updatedAt ?? '',
+    );
+    _photoTakenAt = resolvedPhotoDate;
+    _historyDateLabel = resolvedPhotoDate;
 
     _showManualCapField = initCap.isNotEmpty && !_batteryCapacities.contains(initCap);
     _showManualTechField = initTech.isNotEmpty && !_batteryTechs.contains(initTech);
@@ -173,6 +196,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
       _photoLocalPath = savedPath;
       _photoFileName = fileName;
       _photoTakenAt = humanDateTime;
+      _historyDateLabel = humanDateTime;
       _remotePhotoBytes = null;
     });
   }
@@ -187,6 +211,13 @@ class _LampActionSheetState extends State<LampActionSheet> {
 
     if (!mounted) return;
     if (!hasLocal && _remotePhotoBytes == null && driveUrl.isEmpty) return;
+
+    final previewDate = _resolvePhotoDateLabel(
+      localPath: _photoLocalPath,
+      fileName: _photoFileName,
+      driveUrl: driveUrl,
+      fallbackUpdatedAt: _photoTakenAt.isNotEmpty ? _photoTakenAt : _historyDateLabel,
+    );
 
     showDialog(
       context: context,
@@ -240,11 +271,11 @@ class _LampActionSheetState extends State<LampActionSheet> {
                           )),
               ),
             ),
-            if (_photoTakenAt.isNotEmpty)
+            if (previewDate.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.all(8),
                 child: Text(
-                  'Data i godzina: $_photoTakenAt',
+                  'Data i godzina: $previewDate',
                   style: const TextStyle(color: Colors.white70, fontSize: 12),
                 ),
               ),
@@ -265,7 +296,9 @@ class _LampActionSheetState extends State<LampActionSheet> {
       final isoNow = now.toIso8601String();
       final dateTimeStr = _photoTakenAt.isNotEmpty
           ? _photoTakenAt
-          : DateFormat('yyyy-MM-dd HH:mm').format(now);
+          : (_historyDateLabel.isNotEmpty
+              ? _historyDateLabel
+              : DateFormat('yyyy-MM-dd HH:mm').format(now));
 
       final baseId = IdUtils.formatMacId(widget.pin.rawId);
       final rawActual = _actualIdCtrl.text.trim();
@@ -485,12 +518,12 @@ class _LampActionSheetState extends State<LampActionSheet> {
                               ),
                             if (st.isDeleted)
                               Text(
-                                '• Usunięta: ${st.deletedAt.isNotEmpty ? st.deletedAt : "tak"}',
+                                '• Usunięta: ${st.deletedAt.isNotEmpty ? GoogleSyncService.extractHumanDateTimeFromText(st.deletedAt) : "tak"}',
                                 style: const TextStyle(fontSize: 12, color: Colors.red, fontWeight: FontWeight.bold),
                               ),
-                            if (st.updatedAt.isNotEmpty)
+                            if (_historyDateLabel.isNotEmpty)
                               Text(
-                                '• Data / godzina: ${st.updatedAt}',
+                                '• Data / godzina: $_historyDateLabel',
                                 style: const TextStyle(fontSize: 11, color: Colors.black87),
                               ),
                             if (hasAnyPhoto)
@@ -719,3 +752,6 @@ class _LampActionSheetState extends State<LampActionSheet> {
     );
   }
 }
+```[cite: 11]
+
+Został jeszcze **`map_home_screen.dart`** — wrzucić go w kolejnej wiadomości?
