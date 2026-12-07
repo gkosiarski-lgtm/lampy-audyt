@@ -252,14 +252,42 @@ class GoogleSyncService {
   }
 
   Future<Uint8List?> downloadPhotoBytesByUrl(String rawUrl) async {
-    final fileId = _extractDriveFileId(rawUrl);
-    if (fileId == null) return null;
+    return downloadPhotoBytesByUrlOrName(rawUrl);
+  }
+
+  Future<Uint8List?> downloadPhotoBytesByUrlOrName(String rawValue) async {
+    final trimmed = rawValue.trim();
+    if (trimmed.isEmpty) return null;
+
+    final fileId = _extractDriveFileId(trimmed);
+    if (fileId != null) {
+      try {
+        final api = await _getDriveApi();
+        return await _downloadDriveFileBytes(api, fileId);
+      } catch (_) {}
+    }
+
+    final fileName = _extractLabelFromCell(trimmed);
+    if (fileName.isEmpty) return null;
+
     try {
       final api = await _getDriveApi();
-      return await _downloadDriveFileBytes(api, fileId);
-    } catch (_) {
-      return null;
-    }
+      final safeName = fileName.replaceAll("'", "\\'");
+      final res = await api.files.list(
+        q: "name = '$safeName' and trashed = false",
+        pageSize: 5,
+        spaces: 'drive',
+        includeItemsFromAllDrives: true,
+        supportsAllDrives: true,
+        $fields: 'files(id, name, webViewLink)',
+      );
+      final foundId = res.files?.firstOrNull?.id;
+      if (foundId != null && foundId.isNotEmpty) {
+        return await _downloadDriveFileBytes(api, foundId);
+      }
+    } catch (_) {}
+
+    return null;
   }
 
   Future<List<DriveItemInfo>> listDriveFolders() async {
@@ -644,7 +672,7 @@ class GoogleSyncService {
         deletedAt: delDate.isNotEmpty ? extractHumanDateTimeFromText(delDate) : '',
         comment: notes,
         author: author,
-        photoDriveUrl: photoUrl,
+        photoDriveUrl: photoUrl.isNotEmpty ? photoUrl : photoLabel,
         isOutOfBase: isNewOutOfBase,
         hasRelocatedCoords: parsedCoords != null,
         pdfName: drawingName,
