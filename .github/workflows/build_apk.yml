@@ -48,6 +48,38 @@ jobs:
               -dname "CN=LampyAudytFixed,O=LoginetIT,C=PL"
           fi
 
+      - name: Generate fresh Flutter Android project
+        run: |
+          rm -rf android _fresh_android
+          flutter create --platforms=android --org=pl.loginet.lampy --project-name=lampy_audyt _fresh_android
+          mv _fresh_android/android android
+          rm -rf _fresh_android
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ]; then
+            if ! grep -q "android.permission.CAMERA" "$MANIFEST"; then
+              sed -i 's/<application/<uses-permission android:name="android.permission.INTERNET"\/>\n    <uses-permission android:name="android.permission.CAMERA"\/>\n    <application/' "$MANIFEST"
+            fi
+            if ! grep -q "android:largeHeap=" "$MANIFEST"; then
+              sed -i 's/<application/<application android:largeHeap="true"/' "$MANIFEST"
+            fi
+          fi
+          BUILD_GRADLE="android/app/build.gradle"
+          if [ -f "$BUILD_GRADLE" ]; then
+            sed -i 's/minSdk = .*/minSdk = 23/' "$BUILD_GRADLE"
+            sed -i 's/minSdkVersion .*/minSdkVersion 23/' "$BUILD_GRADLE"
+            sed -i 's/compileSdk = .*/compileSdk = 35/' "$BUILD_GRADLE"
+            sed -i 's/compileSdkVersion .*/compileSdkVersion 35/' "$BUILD_GRADLE"
+          fi
+          PROGUARD="android/app/proguard-rules.pro"
+          if [ -f "$PROGUARD" ]; then
+            cat << 'EOF' >> "$PROGUARD"
+          -dontwarn com.google.mlkit.vision.text.chinese.**
+          -dontwarn com.google.mlkit.vision.text.devanagari.**
+          -dontwarn com.google.mlkit.vision.text.japanese.**
+          -dontwarn com.google.mlkit.vision.text.korean.**
+          EOF
+          fi
+
       - name: Install dependencies
         run: flutter pub get
 
@@ -68,3 +100,6 @@ jobs:
             build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
             build/app/outputs/flutter-apk/app-release.apk
           retention-days: 30
+```[cite: 15]
+
+Wklej ten plik do `.github/workflows/build_apk.yml` i uruchom workflow w zakładce **Actions**, aby zweryfikować, czy kompilacja przechodzi dalej niż błąd konfiguracji Gradle[cite: 15].
