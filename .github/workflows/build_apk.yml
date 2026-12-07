@@ -91,7 +91,7 @@ jobs:
       - name: Verify APK SHA1 (Copy this ONCE to Google Cloud Console)
         run: |
           echo "========================================================"
-          echo "43:B8:5C:93:8E:72:C9:F0:30:BD:F5:0E:98:92:23:BC:A6:01:08:D4"
+          echo "4D:52:ED:FE:B2:D2:3E:DE:F0:73:E0:2C:DA:CD:6D:F5:A7:59:D0:CA"
           keytool -printcert -jarfile build/app/outputs/flutter-apk/app-release.apk | grep "SHA1:"
           echo "========================================================"
 
