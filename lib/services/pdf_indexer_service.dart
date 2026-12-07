@@ -8,7 +8,15 @@ import 'local_db.dart';
 typedef PinRawMap = Map<String, dynamic>;
 
 class PdfIndexerService {
-  static List<PinRawMap> _extractPinsInBackground(String filePath, String pdfName) {
+  static const double defaultOffsetX = 2.5;
+  static const double defaultOffsetY = -16.0;
+
+  static List<PinRawMap> _extractPinsInBackground({
+    required String filePath,
+    required String pdfName,
+    required double offsetX,
+    required double offsetY,
+  }) {
     final bytes = File(filePath).readAsBytesSync();
     final PdfDocument document = PdfDocument(inputBytes: bytes);
     final PdfTextExtractor extractor = PdfTextExtractor(document);
@@ -32,10 +40,10 @@ class PdfIndexerService {
           final match = idRegex.firstMatch(rawTxt);
           if (match == null) continue;
 
-          final double x0 = word.bounds.left;
-          final double y0 = word.bounds.top;
-          final double x1 = word.bounds.right;
-          final double y1 = word.bounds.bottom;
+          final double x0 = word.bounds.left + offsetX;
+          final double y0 = word.bounds.top + offsetY;
+          final double x1 = word.bounds.right + offsetX;
+          final double y1 = word.bounds.bottom + offsetY;
 
           final double wBox = (x1 - x0).abs();
           final double hBox = (y1 - y0).abs();
@@ -73,8 +81,20 @@ class PdfIndexerService {
     return rawPins;
   }
 
-  static Future<int> indexPdfFile(String filePath, String pdfName) async {
-    final rawMaps = await Isolate.run(() => _extractPinsInBackground(filePath, pdfName));
+  static Future<int> indexPdfFile(
+    String filePath,
+    String pdfName, {
+    double offsetX = defaultOffsetX,
+    double offsetY = defaultOffsetY,
+  }) async {
+    final rawMaps = await Isolate.run(
+      () => _extractPinsInBackground(
+        filePath: filePath,
+        pdfName: pdfName,
+        offsetX: offsetX,
+        offsetY: offsetY,
+      ),
+    );
     final extractedPins = rawMaps.map((m) => LampPin.fromMap(m)).toList();
     await LocalDb.instance.replacePinsForPdf(pdfName, extractedPins);
     return extractedPins.length;
