@@ -752,6 +752,3 @@ class _LampActionSheetState extends State<LampActionSheet> {
     );
   }
 }
-```[cite: 11]
-
-Został jeszcze **`map_home_screen.dart`** — wrzucić go w kolejnej wiadomości?
