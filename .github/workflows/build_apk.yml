@@ -37,8 +37,8 @@ jobs:
         run: |
           mkdir -p ~/.android
           RAW_B64="${{ secrets.ANDROID_KEYSTORE_BASE64 }}"
-          CLEAN_B64=$(printf '%s' "$RAW_B64" | tr -d '[:space:]')
-          if [ -n "$CLEAN_B64" ] && printf '%s' "$CLEAN_B64" | base64 -d > ~/.android/debug.keystore 2>/dev/null && [ -s ~/.android/debug.keystore ]; then
+          CLEAN_B64=$(printf '\%s' "$RAW_B64" | tr -d '[:space:]')
+          if [ -n "$CLEAN_B64" ] && printf '\%s' "$CLEAN_B64" | base64 -d > ~/.android/debug.keystore 2>/dev/null && [ -s ~/.android/debug.keystore ]; then
             echo "Użyto debug.keystore z sekretu ANDROID_KEYSTORE_BASE64."
           else
             rm -f ~/.android/debug.keystore
@@ -73,10 +73,23 @@ jobs:
               sed -i 's/minSdkVersion .*/minSdkVersion 23/' "$GRADLE_FILE"
               sed -i 's/compileSdk = .*/compileSdk = 35/' "$GRADLE_FILE"
               sed -i 's/compileSdkVersion .*/compileSdkVersion 35/' "$GRADLE_FILE"
+              sed -i 's/applicationId = ".*"/applicationId = "pl.loginet.lampy"/' "$GRADLE_FILE"
+              sed -i 's/applicationId ".*"/applicationId "pl.loginet.lampy"/' "$GRADLE_FILE"
               if ! grep -q "proguard-rules.pro" "$GRADLE_FILE"; then
                 sed -i 's/getDefaultProguardFile(\x27proguard-android-optimize.txt\x27)/getDefaultProguardFile(\x27proguard-android-optimize.txt\x27), "proguard-rules.pro"/' "$GRADLE_FILE"
                 sed -i 's/getDefaultProguardFile("proguard-android-optimize.txt")/getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"/' "$GRADLE_FILE"
               fi
+              python3 -c '
+          from pathlib import Path
+          p = Path("'"$GRADLE_FILE"'")
+          txt = p.read_text(encoding="utf-8")
+          if "release {" in txt and "signingConfig = signingConfigs.debug" not in txt and "signingConfig signingConfigs.debug" not in txt:
+              ins = "signingConfig = signingConfigs.debug" if "=" in txt else "signingConfig signingConfigs.debug"
+              txt = txt.replace("release {", f"release {{\n            {ins}", 1)
+              p.write_text(txt, encoding="utf-8")
+          '
+              echo "=== ZAWARTOŚĆ $GRADLE_FILE ==="
+              cat "$GRADLE_FILE"
             fi
           done
           PROGUARD="android/app/proguard-rules.pro"
@@ -96,6 +109,11 @@ jobs:
 
       - name: Build universal release APK
         run: flutter build apk --release
+
+      - name: Verify APK signature SHA1
+        run: |
+          echo "=== ODCISK ZBUDOWANEGO APK (ten SHA1 musi być w Google Cloud OAuth) ==="
+          keytool -printcert -jarfile build/app/outputs/flutter-apk/app-arm64-v8a-release.apk | grep -i -E "Owner:|SHA1:|SHA256:" || true
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
