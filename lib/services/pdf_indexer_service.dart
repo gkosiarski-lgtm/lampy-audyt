@@ -8,8 +8,8 @@ import 'local_db.dart';
 typedef PinRawMap = Map<String, dynamic>;
 
 class PdfIndexerService {
-  static const double defaultOffsetX = 2.5;
-  static const double defaultOffsetY = -16.0;
+  static const double defaultOffsetX = 3.0;
+  static const double defaultOffsetY = -13.0;
 
   static List<PinRawMap> _extractPinsInBackground({
     required String filePath,
