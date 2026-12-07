@@ -684,7 +684,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               keyboardType: const TextInputType.numberWithOptions(signed: true, decimal: true),
                               decoration: const InputDecoration(
                                 labelText: 'X =',
-                                hintText: '2.5',
+                                hintText: '3',
                                 isDense: true,
                                 border: OutlineInputBorder(),
                               ),
@@ -697,7 +697,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               keyboardType: const TextInputType.numberWithOptions(signed: true, decimal: true),
                               decoration: const InputDecoration(
                                 labelText: 'Y =',
-                                hintText: '-16',
+                                hintText: '-13',
                                 isDense: true,
                                 border: OutlineInputBorder(),
                               ),
