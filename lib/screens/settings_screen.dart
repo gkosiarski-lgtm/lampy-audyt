@@ -1,7 +1,9 @@
+import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/google_sync_service.dart';
 import '../services/local_db.dart';
@@ -38,9 +40,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _loadPrefs();
   }
 
+  Future<List<String>> _fetchLoadedPdfNames() async {
+    final pins = await LocalDb.instance.getAllPins();
+    final set = <String>{};
+    for (final pin in pins) {
+      if (pin.pdfName.trim().isNotEmpty) {
+        set.add(pin.pdfName.trim());
+      }
+    }
+    final list = set.toList()..sort();
+    return list;
+  }
+
+  Future<String?> _resolveLocalPdfPath(String pdfNameOrPath) async {
+    if (File(pdfNameOrPath).existsSync()) {
+      return pdfNameOrPath;
+    }
+    final baseName = p.basename(pdfNameOrPath);
+    final docsDir = await getApplicationDocumentsDirectory();
+    final candidate1 = File(p.join(docsDir.path, baseName));
+    if (candidate1.existsSync()) return candidate1.path;
+
+    final candidate2 = File(p.join(docsDir.path, 'pdfs', baseName));
+    if (candidate2.existsSync()) return candidate2.path;
+
+    return null;
+  }
+
   Future<void> _loadPrefs() async {
     final prefs = await SharedPreferences.getInstance();
-    final pdfs = await LocalDb.instance.getLoadedPdfNames();
+    final pdfs = await _fetchLoadedPdfNames();
     final pending = await LocalDb.instance.getPendingQueue();
     final errLog = await GoogleSyncService.getLastError();
     if (!mounted) return;
@@ -53,8 +82,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _baseExcelName = prefs.getString('base_excel_name') ?? '';
       _authorCtrl.text = prefs.getString('author_name') ?? '';
 
-      final ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
-      final oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
+      final double ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
+      final double oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
       _offsetXCtrl.text = _formatOffset(ox);
       _offsetYCtrl.text = _formatOffset(oy);
 
@@ -74,8 +103,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _saveOffsetsToPrefs(SharedPreferences prefs) async {
-    final ox = _parseOffset(_offsetXCtrl.text, PdfIndexerService.defaultOffsetX);
-    final oy = _parseOffset(_offsetYCtrl.text, PdfIndexerService.defaultOffsetY);
+    final double ox = _parseOffset(_offsetXCtrl.text, PdfIndexerService.defaultOffsetX);
+    final double oy = _parseOffset(_offsetYCtrl.text, PdfIndexerService.defaultOffsetY);
     _offsetXCtrl.text = _formatOffset(ox);
     _offsetYCtrl.text = _formatOffset(oy);
     await prefs.setDouble('pdf_offset_x', ox);
@@ -133,8 +162,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       final prefs = await SharedPreferences.getInstance();
       await _saveOffsetsToPrefs(prefs);
-      final ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
-      final oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
+      final double ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
+      final double oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
       if (!mounted) return;
       setState(() {
         _statusLog = _loadedPdfs.isNotEmpty
@@ -379,19 +408,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       final prefs = await SharedPreferences.getInstance();
       await _saveOffsetsToPrefs(prefs);
-      final ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
-      final oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
+      final double ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
+      final double oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
+
+      final docsDir = await getApplicationDocumentsDirectory();
+      final pdfStoreDir = Directory(p.join(docsDir.path, 'pdfs'));
+      if (!pdfStoreDir.existsSync()) {
+        pdfStoreDir.createSync(recursive: true);
+      }
 
       int totalIndexed = 0;
+      int importedFiles = 0;
       for (final f in result.files) {
-        final path = f.path;
-        if (path == null) continue;
-        final count = await PdfIndexerService.instance.importAndIndexPdf(
-          path,
+        final srcPath = f.path;
+        if (srcPath == null) continue;
+        final pdfName = p.basename(srcPath);
+        final storedFile = File(p.join(pdfStoreDir.path, pdfName));
+        if (srcPath != storedFile.path) {
+          await File(srcPath).copy(storedFile.path);
+        }
+        final count = await PdfIndexerService.indexPdfFile(
+          storedFile.path,
+          pdfName,
           offsetX: ox,
           offsetY: oy,
         );
         totalIndexed += count;
+        importedFiles++;
       }
 
       String excelMsg = '';
@@ -407,7 +450,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       await _loadPrefs();
       if (!mounted) return;
       setState(() {
-        _statusLog = 'Zaindeksowano $totalIndexed opraw z ${result.files.length} plików PDF (X=${_formatOffset(ox)}, Y=${_formatOffset(oy)}).$excelMsg';
+        _statusLog =
+            'Zaindeksowano $totalIndexed opraw z $importedFiles plików PDF (X=${_formatOffset(ox)}, Y=${_formatOffset(oy)}).$excelMsg';
       });
     } catch (e, st) {
       await _recordError(e, st);
@@ -426,19 +470,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       final prefs = await SharedPreferences.getInstance();
       await _saveOffsetsToPrefs(prefs);
-      final ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
-      final oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
+      final double ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
+      final double oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
 
-      final totalIndexed = await PdfIndexerService.instance.reindexAllStoredPdfs(
-        offsetX: ox,
-        offsetY: oy,
-      );
+      final pdfNames = await _fetchLoadedPdfNames();
+      int totalIndexed = 0;
+      int reindexedCount = 0;
+      final List<String> missingFiles = [];
+
+      for (final pdfName in pdfNames) {
+        final localPath = await _resolveLocalPdfPath(pdfName);
+        if (localPath == null) {
+          missingFiles.add(pdfName);
+          continue;
+        }
+        final count = await PdfIndexerService.indexPdfFile(
+          localPath,
+          p.basename(pdfName),
+          offsetX: ox,
+          offsetY: oy,
+        );
+        totalIndexed += count;
+        reindexedCount++;
+      }
 
       await _loadPrefs();
       if (!mounted) return;
+      final missingNote = missingFiles.isNotEmpty
+          ? '\nBrak lokalnego pliku PDF dla: ${missingFiles.join(', ')} (wczytaj je ponownie).'
+          : '';
       setState(() {
         _statusLog =
-            'Przeindeksowano $totalIndexed opraw z ${_loadedPdfs.length} planów PDF (X=${_formatOffset(ox)}, Y=${_formatOffset(oy)}).';
+            'Przeindeksowano $totalIndexed opraw z $reindexedCount planów PDF (X=${_formatOffset(ox)}, Y=${_formatOffset(oy)}).$missingNote';
       });
     } catch (e, st) {
       await _recordError(e, st);
