@@ -2403,4 +2403,521 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
               child: DropdownButton<String>(
                 isExpanded: true,
                 value: _pdfNames.contains(_selectedPdf) ? _selectedPdf : _pdfNames.first,
-                items: _pdfNames.map((n) => DropdownMenuItem(value: n, child: Text(n, overflow: Text
+                items: _pdfNames.map((n) => DropdownMenuItem(value: n, child: Text(n, overflow: TextOverflow.ellipsis))).toList(),
+                onChanged: (val) async {
+                  if (val == null) return;
+                  setState(() {
+                    _selectedPdf = val;
+                    _selectedPage = 0;
+                    _pendingVerifyPin = null;
+                  });
+                  await _loadPdfPageData(val, 0);
+                },
+              ),
+            ),
+
+          if (_pdfNames.isNotEmpty)
+            Container(
+              color: Colors.indigo.shade50,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _searchCtrl,
+                      decoration: const InputDecoration(
+                        hintText: 'Wyszukaj kod oprawy (wpisz ręcznie)...',
+                        isDense: true,
+                        filled: true,
+                        fillColor: Colors.white,
+                        border: OutlineInputBorder(),
+                        contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      ),
+                      onSubmitted: (val) => _locateIdOnMap(val, openSheetAfter: false),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  IconButton.filled(
+                    tooltip: 'Szukaj na planie',
+                    onPressed: () => _locateIdOnMap(_searchCtrl.text, openSheetAfter: false),
+                    icon: const Icon(Icons.search),
+                  ),
+                  const SizedBox(width: 4),
+                  IconButton.filledTonal(
+                    tooltip: 'Skanuj kod z oprawy',
+                    onPressed: () => _startScanFlow(openSheetDirect: false),
+                    icon: const Icon(Icons.qr_code_scanner),
+                  ),
+                ],
+              ),
+            ),
+
+          if (_deleteMode)
+            Container(
+              width: double.infinity,
+              color: Colors.red.shade800,
+              padding: const EdgeInsets.all(8),
+              child: Row(
+                children: [
+                  const Icon(Icons.block, color: Colors.white),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Dotknij na planie lampę, którą chcesz skreślić na czerwono',
+                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    onPressed: () => setState(() => _deleteMode = false),
+                  ),
+                ],
+              ),
+            ),
+
+          if (_pendingVerifyPin != null)
+            Container(
+              width: double.infinity,
+              color: Colors.blue.shade900,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Oprawa: ${_pendingVerifyPin!.rawId}'
+                    '${highlightedStatus != null && highlightedStatus.hasBattery ? " • Bateria: ${highlightedStatus.batteryCapacity}" : ""}'
+                    '${highlightedStatus != null && highlightedStatus.hasModule ? " • Moduł: ${highlightedStatus.moduleSpec.isNotEmpty ? highlightedStatus.moduleSpec : "OK"}" : ""}',
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.green,
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        ),
+                        icon: const Icon(Icons.check, size: 16),
+                        label: const Text('Szczegóły / Edytuj', style: TextStyle(fontSize: 12)),
+                        onPressed: () async {
+                          final pin = _pendingVerifyPin!;
+                          final scanned = _pendingVerifyScannedId;
+                          setState(() => _pendingVerifyPin = null);
+                          await _openLampActionSheet(pin, prefilledScannedId: scanned);
+                        },
+                      ),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.amberAccent,
+                          side: const BorderSide(color: Colors.amberAccent),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        ),
+                        icon: const Icon(Icons.wrong_location, size: 16),
+                        label: const Text('Złe miejsce / skreśl stare', style: TextStyle(fontSize: 12)),
+                        onPressed: () {
+                          final pin = _pendingVerifyPin!;
+                          setState(() {
+                            _pendingRelocateBaseId = pin.rawId;
+                            _pendingVerifyPin = null;
+                          });
+                        },
+                      ),
+                      TextButton(
+                        onPressed: () => setState(() => _pendingVerifyPin = null),
+                        child: const Text('Ukryj', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+
+          if (_pendingNewLampIdToPlace != null)
+            Container(
+              width: double.infinity,
+              color: Colors.amber.shade800,
+              padding: const EdgeInsets.all(8),
+              child: Row(
+                children: [
+                  const Icon(Icons.touch_app, color: Colors.white),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Dotknij na rzucie miejsce nowej oprawy $_pendingNewLampIdToPlace',
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    onPressed: () => setState(() => _pendingNewLampIdToPlace = null),
+                  ),
+                ],
+              ),
+            ),
+
+          if (_pendingRelocateBaseId != null)
+            Container(
+              width: double.infinity,
+              color: Colors.deepOrange.shade800,
+              padding: const EdgeInsets.all(8),
+              child: Row(
+                children: [
+                  const Icon(Icons.edit_location_alt, color: Colors.white),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Dotknij nowe miejsce dla oprawy $_pendingRelocateBaseId (stare zostanie skreślone)',
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    onPressed: () => setState(() => _pendingRelocateBaseId = null),
+                  ),
+                ],
+              ),
+            ),
+
+          Expanded(
+            child: _pdfNames.isEmpty || _selectedPdfFilePath == null
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.map_outlined, size: 64, color: Colors.grey),
+                          const SizedBox(height: 12),
+                          const Text('Brak wczytanych rzutów PDF.\nWejdź w Ustawienia i dodaj pliki PDF.', textAlign: TextAlign.center),
+                          const SizedBox(height: 16),
+                          ElevatedButton.icon(
+                            onPressed: () async {
+                              await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
+                              await _reloadAll();
+                            },
+                            icon: const Icon(Icons.settings),
+                            label: const Text('Otwórz Ustawienia'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                : PdfViewer.file(
+                    _selectedPdfFilePath!,
+                    key: ValueKey(_selectedPdfFilePath),
+                    controller: _pdfController,
+                    params: PdfViewerParams(
+                      panEnabled: true,
+                      scaleEnabled: true,
+                      backgroundColor: Colors.white,
+                      pageOverlaysBuilder: (context, pageRect, page) {
+                        if (page.pageNumber != _selectedPage + 1) {
+                          return const [];
+                        }
+                        final scale = pageRect.width / page.width;
+                        return [
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: CustomPaint(
+                                painter: _PinsOverlayPainter(
+                                  pins: _pagePins,
+                                  statuses: _statuses,
+                                  scale: scale,
+                                  zoom: _currentZoom,
+                                  lastHighlightedId: _lastHighlightedId,
+                                ),
+                              ),
+                            ),
+                          ),
+                          Positioned.fill(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.translucent,
+                              onTapUp: (details) => _handleTapOnPage(
+                                details.localPosition,
+                                pageRect.size,
+                                page,
+                              ),
+                              onLongPressStart: (details) => _handleLongPressOnPage(
+                                details.localPosition,
+                                pageRect.size,
+                                page,
+                              ),
+                            ),
+                          ),
+                        ];
+                      },
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PinsOverlayPainter extends CustomPainter {
+  final List<LampPin> pins;
+  final LampStatusMap statuses;
+  final double scale;
+  final double zoom;
+  final String? lastHighlightedId;
+
+  _PinsOverlayPainter({
+    required this.pins,
+    required this.statuses,
+    required this.scale,
+    required this.zoom,
+    this.lastHighlightedId,
+  });
+
+  String _statusBadgeText({
+    required LampPin pin,
+    required LampStatus? st,
+    required String displayId,
+    required bool hasBattery,
+    required bool hasModule,
+    required bool hasCommentOnly,
+  }) {
+    final parts = <String>[displayId];
+    if (hasBattery && hasModule) {
+      parts.add('BAT+MOD');
+    } else if (hasModule) {
+      parts.add('MOD');
+    } else if (hasBattery) {
+      parts.add('BAT');
+    } else if (hasCommentOnly) {
+      parts.add('UW');
+    }
+    return parts.join(' • ');
+  }
+
+  double _fittedFontSize({
+    required String text,
+    required double maxTextSpan,
+    required double maxHeightSpan,
+  }) {
+    final int len = text.trim().isEmpty ? 1 : text.trim().length;
+    final double byHeight = maxHeightSpan * 0.86;
+    final double byWidth = (maxTextSpan / (len * 0.56)).clamp(1.5, 16.0);
+    return (byHeight < byWidth ? byHeight : byWidth).clamp(2.2, 13.0);
+  }
+
+  void _drawLabelBadge({
+    required Canvas canvas,
+    required String text,
+    required Offset center,
+    required Rect box,
+    required bool isVertical,
+    required Color textColor,
+    required Color borderColor,
+    required Color fillTintColor,
+    required double safeZoom,
+    required bool prominent,
+  }) {
+    if (text.trim().isEmpty) return;
+
+    final double baseAlong = isVertical ? box.height.abs() : box.width.abs();
+    final double baseAcross = isVertical ? box.width.abs() : box.height.abs();
+
+    final double maxTextSpan = (baseAlong * 1.45).clamp(18.0, 140.0);
+    final double maxHeightSpan = (baseAcross * 1.35).clamp(6.0, 18.0);
+    final double fontSize = _fittedFontSize(
+      text: text,
+      maxTextSpan: maxTextSpan,
+      maxHeightSpan: maxHeightSpan,
+    );
+
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          color: textColor,
+          fontSize: fontSize,
+          fontWeight: FontWeight.w900,
+          height: 1.0,
+          letterSpacing: -0.2,
+        ),
+      ),
+      textDirection: ui.TextDirection.ltr,
+      textAlign: TextAlign.center,
+      maxLines: 1,
+    )..layout(maxWidth: maxTextSpan);
+
+    final double padX = (1.4 / safeZoom).clamp(0.4, 2.8);
+    final double padY = (0.8 / safeZoom).clamp(0.3, 2.0);
+    final double bgW = (tp.width + padX * 2).clamp(
+      isVertical ? box.height.abs() : box.width.abs(),
+      double.infinity,
+    );
+    final double bgH = (tp.height + padY * 2).clamp(
+      isVertical ? box.width.abs() : box.height.abs(),
+      double.infinity,
+    );
+
+    if (isVertical) {
+      canvas.save();
+      canvas.translate(center.dx, center.dy);
+      canvas.rotate(-1.57079632679);
+      final bgRect = Rect.fromCenter(center: Offset.zero, width: bgW, height: bgH);
+      canvas.drawRect(
+        bgRect,
+        Paint()..color = fillTintColor.withOpacity(1.0),
+      );
+      canvas.drawRect(
+        bgRect,
+        Paint()
+          ..color = borderColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = ((prominent ? 2.2 : 1.5) / safeZoom).clamp(0.4, 2.5),
+      );
+      tp.paint(canvas, Offset(-tp.width / 2.0, -tp.height / 2.0));
+      canvas.restore();
+    } else {
+      final bgRect = Rect.fromCenter(center: center, width: bgW, height: bgH);
+      canvas.drawRect(
+        bgRect,
+        Paint()..color = fillTintColor.withOpacity(1.0),
+      );
+      canvas.drawRect(
+        bgRect,
+        Paint()
+          ..color = borderColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = ((prominent ? 2.2 : 1.5) / safeZoom).clamp(0.4, 2.5),
+      );
+      tp.paint(canvas, Offset(center.dx - tp.width / 2.0, center.dy - tp.height / 2.0));
+    }
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final safeZoom = zoom.clamp(1.0, 24.0);
+    final bool showLabelsOnZoom = safeZoom >= 1.4;
+
+    for (final pin in pins) {
+      final st = statuses[pin.rawId.toLowerCase()] ??
+          (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null);
+
+      final double rawW = (pin.x1 - pin.x0).abs() * scale;
+      final double rawH = (pin.y1 - pin.y0).abs() * scale;
+      final bool isVertical = rawH > (rawW * 1.2);
+
+      final rect = Rect.fromLTRB(
+        pin.x0 * scale - 0.8,
+        pin.y0 * scale - 0.8,
+        pin.x1 * scale + 0.8,
+        pin.y1 * scale + 0.8,
+      );
+
+      final isLast = lastHighlightedId != null &&
+          (pin.rawId.toLowerCase() == lastHighlightedId!.toLowerCase() ||
+              pin.currentId.toLowerCase() == lastHighlightedId!.toLowerCase());
+
+      final bool hasCustomId =
+          st != null && st.actualId.isNotEmpty && st.actualId.toLowerCase() != 'brak';
+      final displayId = hasCustomId ? st.actualId : pin.rawId;
+
+      if (st != null && st.isDeleted) {
+        final delStroke = Paint()
+          ..color = const Color(0xFFD50000)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = (3.0 / safeZoom).clamp(0.8, 4.0);
+        canvas.drawRect(rect.inflate(1.0 / safeZoom), Paint()..color = const Color(0xFFFFEBEE).withOpacity(1.0));
+        canvas.drawRect(rect, delStroke);
+        canvas.drawLine(rect.topLeft, rect.bottomRight, delStroke);
+        canvas.drawLine(rect.bottomLeft, rect.topRight, delStroke);
+        continue;
+      }
+
+      final bool hasBattery = st?.hasBattery ?? false;
+      final bool hasModule = st?.hasModule ?? false;
+      final bool hasCommentOnly =
+          st != null && !hasBattery && !hasModule && st.comment.trim().isNotEmpty;
+      final bool untouched =
+          !hasBattery && !hasModule && !hasCommentOnly && !hasCustomId && !pin.isManualPin;
+
+      Color borderColor;
+      Color textColor;
+      Color fillTintColor;
+
+      if (untouched) {
+        borderColor = const Color(0xFF0D47A1);
+        textColor = const Color(0xFF0A2E6E);
+        fillTintColor = const Color(0xFFE3F2FD);
+      } else if (hasBattery && hasModule) {
+        borderColor = const Color(0xFFB71C1C);
+        textColor = const Color(0xFF4A148C);
+        fillTintColor = const Color(0xFFF3E5F5);
+      } else if (hasModule) {
+        borderColor = const Color(0xFFC62828);
+        textColor = const Color(0xFF7F0000);
+        fillTintColor = const Color(0xFFFFEBEE);
+      } else if (hasBattery) {
+        borderColor = const Color(0xFF6A1B9A);
+        textColor = const Color(0xFF38006B);
+        fillTintColor = const Color(0xFFEDE7F6);
+      } else if (hasCommentOnly) {
+        borderColor = const Color(0xFF1B5E20);
+        textColor = const Color(0xFF0D3B12);
+        fillTintColor = const Color(0xFFE8F5E9);
+      } else {
+        borderColor = const Color(0xFF0D47A1);
+        textColor = const Color(0xFF0A2E6E);
+        fillTintColor = const Color(0xFFE3F2FD);
+      }
+
+      final double strokeW = ((untouched ? 2.4 : 3.2) / safeZoom).clamp(0.7, 4.5);
+
+      canvas.drawRect(
+        rect,
+        Paint()..color = fillTintColor.withOpacity(1.0),
+      );
+      canvas.drawRect(
+        rect,
+        Paint()
+          ..color = borderColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = strokeW,
+      );
+
+      if (isLast) {
+        canvas.drawRect(
+          rect.inflate(2.2 / safeZoom),
+          Paint()
+            ..color = const Color(0xFF00B8D4)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = (3.2 / safeZoom).clamp(1.0, 4.5),
+        );
+      }
+
+      if (showLabelsOnZoom || hasCustomId || pin.isManualPin || isLast) {
+        final badgeText = _statusBadgeText(
+          pin: pin,
+          st: st,
+          displayId: displayId,
+          hasBattery: hasBattery,
+          hasModule: hasModule,
+          hasCommentOnly: hasCommentOnly,
+        );
+        _drawLabelBadge(
+          canvas: canvas,
+          text: badgeText,
+          center: rect.center,
+          box: rect,
+          isVertical: isVertical,
+          textColor: textColor,
+          borderColor: borderColor,
+          fillTintColor: fillTintColor,
+          safeZoom: safeZoom,
+          prominent: isLast || hasBattery || hasModule || pin.isManualPin,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _PinsOverlayPainter oldDelegate) => true;
+}
