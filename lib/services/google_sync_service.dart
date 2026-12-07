@@ -929,6 +929,3 @@ class GoogleSyncService {
     return 'Zapisano współrzędne PDF dla $updatedRows opraw w arkuszu Excel.';
   }
 }
-```[cite: 10]
-
-Który plik podać w kolejnej wiadomości: `lamp_action_sheet.dart` czy `map_home_screen.dart`?
