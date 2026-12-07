@@ -254,8 +254,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   LampPin? _hitTestPin(double tapX, double tapY, {bool manualOnly = false}) {
     final double safeZoom = _currentZoom.clamp(0.5, 24.0);
-    final double pad = (12.0 / safeZoom).clamp(3.0, 22.0);
-    final double maxRadius = (20.0 / safeZoom).clamp(6.0, 28.0);
+    final double pad = (10.0 / safeZoom).clamp(2.5, 18.0);
+    final double maxRadius = (18.0 / safeZoom).clamp(5.0, 24.0);
     final double maxRadiusSq = maxRadius * maxRadius;
 
     LampPin? rectHitPin;
@@ -980,61 +980,35 @@ class _PinsOverlayPainter extends CustomPainter {
   });
 
   String _statusBadgeText({
-    required LampPin pin,
-    required LampStatus? st,
     required String displayId,
     required bool hasBattery,
     required bool hasModule,
     required bool hasCommentOnly,
   }) {
-    final parts = <String>[displayId];
-    if (hasBattery && hasModule) {
-      parts.add('BAT+MOD');
-    } else if (hasModule) {
-      parts.add('MOD');
-    } else if (hasBattery) {
-      parts.add('BAT');
-    } else if (hasCommentOnly) {
-      parts.add('UW');
-    }
-    return parts.join(' • ');
+    if (hasBattery && hasModule) return '$displayId • BAT+MOD';
+    if (hasModule) return '$displayId • MOD';
+    if (hasBattery) return '$displayId • BAT';
+    if (hasCommentOnly) return '$displayId • UW';
+    return displayId;
   }
 
-  double _fittedFontSize({
-    required String text,
-    required double maxTextSpan,
-    required double maxHeightSpan,
-  }) {
-    final int len = text.trim().isEmpty ? 1 : text.trim().length;
-    final double byHeight = maxHeightSpan * 0.86;
-    final double byWidth = (maxTextSpan / (len * 0.56)).clamp(1.5, 16.0);
-    return (byHeight < byWidth ? byHeight : byWidth).clamp(2.2, 13.0);
-  }
-
-  void _drawLabelBadge({
+  void _drawFittedTextInsideBox({
     required Canvas canvas,
     required String text,
-    required Offset center,
     required Rect box,
     required bool isVertical,
     required Color textColor,
-    required Color borderColor,
-    required Color fillTintColor,
-    required double safeZoom,
-    required bool prominent,
   }) {
-    if (text.trim().isEmpty) return;
+    if (text.trim().isEmpty || box.width <= 0 || box.height <= 0) return;
 
-    final double baseAlong = isVertical ? box.height.abs() : box.width.abs();
-    final double baseAcross = isVertical ? box.width.abs() : box.height.abs();
+    final double alongSpan = isVertical ? box.height : box.width;
+    final double acrossSpan = isVertical ? box.width : box.height;
+    if (alongSpan < 4.0 || acrossSpan < 3.0) return;
 
-    final double maxTextSpan = (baseAlong * 1.45).clamp(18.0, 140.0);
-    final double maxHeightSpan = (baseAcross * 1.35).clamp(6.0, 18.0);
-    final double fontSize = _fittedFontSize(
-      text: text,
-      maxTextSpan: maxTextSpan,
-      maxHeightSpan: maxHeightSpan,
-    );
+    final int len = text.trim().length;
+    final double maxByAcross = acrossSpan * 0.82;
+    final double maxByAlong = alongSpan / (len * 0.58);
+    final double fontSize = (maxByAcross < maxByAlong ? maxByAcross : maxByAlong).clamp(2.0, 24.0);
 
     final tp = TextPainter(
       text: TextSpan(
@@ -1042,82 +1016,51 @@ class _PinsOverlayPainter extends CustomPainter {
         style: TextStyle(
           color: textColor,
           fontSize: fontSize,
-          fontWeight: FontWeight.w900,
+          fontWeight: FontWeight.w800,
           height: 1.0,
-          letterSpacing: -0.2,
+          letterSpacing: -0.15,
         ),
       ),
       textDirection: ui.TextDirection.ltr,
       textAlign: TextAlign.center,
       maxLines: 1,
-    )..layout(maxWidth: maxTextSpan);
+    )..layout(maxWidth: alongSpan * 1.15);
 
-    final double padX = (1.4 / safeZoom).clamp(0.4, 2.8);
-    final double padY = (0.8 / safeZoom).clamp(0.3, 2.0);
-    final double bgW = (tp.width + padX * 2).clamp(
-      isVertical ? box.height.abs() : box.width.abs(),
-      double.infinity,
-    );
-    final double bgH = (tp.height + padY * 2).clamp(
-      isVertical ? box.width.abs() : box.height.abs(),
-      double.infinity,
-    );
-
+    canvas.save();
+    canvas.clipRect(box);
     if (isVertical) {
-      canvas.save();
-      canvas.translate(center.dx, center.dy);
+      canvas.translate(box.center.dx, box.center.dy);
       canvas.rotate(-1.57079632679);
-      final bgRect = Rect.fromCenter(center: Offset.zero, width: bgW, height: bgH);
-      canvas.drawRect(
-        bgRect,
-        Paint()..color = fillTintColor.withOpacity(1.0),
-      );
-      canvas.drawRect(
-        bgRect,
-        Paint()
-          ..color = borderColor
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = ((prominent ? 2.2 : 1.5) / safeZoom).clamp(0.4, 2.5),
-      );
       tp.paint(canvas, Offset(-tp.width / 2.0, -tp.height / 2.0));
-      canvas.restore();
     } else {
-      final bgRect = Rect.fromCenter(center: center, width: bgW, height: bgH);
-      canvas.drawRect(
-        bgRect,
-        Paint()..color = fillTintColor.withOpacity(1.0),
+      tp.paint(
+        canvas,
+        Offset(
+          box.center.dx - tp.width / 2.0,
+          box.center.dy - tp.height / 2.0,
+        ),
       );
-      canvas.drawRect(
-        bgRect,
-        Paint()
-          ..color = borderColor
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = ((prominent ? 2.2 : 1.5) / safeZoom).clamp(0.4, 2.5),
-      );
-      tp.paint(canvas, Offset(center.dx - tp.width / 2.0, center.dy - tp.height / 2.0));
     }
+    canvas.restore();
   }
 
   @override
   void paint(Canvas canvas, Size size) {
     final safeZoom = zoom.clamp(1.0, 24.0);
-    final bool showLabelsOnZoom = safeZoom >= 1.4;
 
     for (final pin in pins) {
       final st = statuses[pin.rawId.toLowerCase()] ??
           (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null);
 
-      final double rawW = (pin.x1 - pin.x0).abs() * scale;
-      final double rawH = (pin.y1 - pin.y0).abs() * scale;
-      final bool isVertical = rawH > (rawW * 1.2);
+      final double left = (pin.x0 < pin.x1 ? pin.x0 : pin.x1) * scale;
+      final double right = (pin.x0 > pin.x1 ? pin.x0 : pin.x1) * scale;
+      final double top = (pin.y0 < pin.y1 ? pin.y0 : pin.y1) * scale;
+      final double bottom = (pin.y0 > pin.y1 ? pin.y0 : pin.y1) * scale;
 
-      final rect = Rect.fromLTRB(
-        pin.x0 * scale - 0.8,
-        pin.y0 * scale - 0.8,
-        pin.x1 * scale + 0.8,
-        pin.y1 * scale + 0.8,
-      );
+      final rect = Rect.fromLTRB(left, top, right, bottom);
+      if (rect.width <= 0 || rect.height <= 0) continue;
 
+      final bool isVertical = rect.height > (rect.width * 1.2);
       final isLast = lastHighlightedId != null &&
           (pin.rawId.toLowerCase() == lastHighlightedId!.toLowerCase() ||
               pin.currentId.toLowerCase() == lastHighlightedId!.toLowerCase());
@@ -1130,8 +1073,8 @@ class _PinsOverlayPainter extends CustomPainter {
         final delStroke = Paint()
           ..color = const Color(0xFFD50000)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = (3.0 / safeZoom).clamp(0.8, 4.0);
-        canvas.drawRect(rect.inflate(1.0 / safeZoom), Paint()..color = const Color(0xFFFFEBEE).withOpacity(1.0));
+          ..strokeWidth = (2.0 / safeZoom).clamp(0.7, 3.0);
+        canvas.drawRect(rect, Paint()..color = const Color(0xFFFFEBEE));
         canvas.drawRect(rect, delStroke);
         canvas.drawLine(rect.topLeft, rect.bottomRight, delStroke);
         canvas.drawLine(rect.bottomLeft, rect.topRight, delStroke);
@@ -1175,11 +1118,11 @@ class _PinsOverlayPainter extends CustomPainter {
         fillTintColor = const Color(0xFFE3F2FD);
       }
 
-      final double strokeW = ((untouched ? 2.4 : 3.2) / safeZoom).clamp(0.7, 4.5);
+      final double strokeW = ((untouched ? 1.6 : 2.2) / safeZoom).clamp(0.6, 3.0);
 
       canvas.drawRect(
         rect,
-        Paint()..color = fillTintColor.withOpacity(1.0),
+        Paint()..color = fillTintColor,
       );
       canvas.drawRect(
         rect,
@@ -1191,36 +1134,28 @@ class _PinsOverlayPainter extends CustomPainter {
 
       if (isLast) {
         canvas.drawRect(
-          rect.inflate(2.2 / safeZoom),
+          rect,
           Paint()
             ..color = const Color(0xFF00B8D4)
             ..style = PaintingStyle.stroke
-            ..strokeWidth = (3.2 / safeZoom).clamp(1.0, 4.5),
+            ..strokeWidth = (2.4 / safeZoom).clamp(0.9, 3.5),
         );
       }
 
-      if (showLabelsOnZoom || hasCustomId || pin.isManualPin || isLast) {
-        final badgeText = _statusBadgeText(
-          pin: pin,
-          st: st,
-          displayId: displayId,
-          hasBattery: hasBattery,
-          hasModule: hasModule,
-          hasCommentOnly: hasCommentOnly,
-        );
-        _drawLabelBadge(
-          canvas: canvas,
-          text: badgeText,
-          center: rect.center,
-          box: rect,
-          isVertical: isVertical,
-          textColor: textColor,
-          borderColor: borderColor,
-          fillTintColor: fillTintColor,
-          safeZoom: safeZoom,
-          prominent: isLast || hasBattery || hasModule || pin.isManualPin,
-        );
-      }
+      final labelText = _statusBadgeText(
+        displayId: displayId,
+        hasBattery: hasBattery,
+        hasModule: hasModule,
+        hasCommentOnly: hasCommentOnly,
+      );
+
+      _drawFittedTextInsideBox(
+        canvas: canvas,
+        text: labelText,
+        box: rect,
+        isVertical: isVertical,
+        textColor: textColor,
+      );
     }
   }
 
