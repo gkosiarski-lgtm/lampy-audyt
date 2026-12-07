@@ -180,23 +180,61 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     setState(() => _currentZoom = target);
   }
 
+  double _pinBoxArea(LampPin pin) {
+    final w = (pin.x1 - pin.x0).abs();
+    final h = (pin.y1 - pin.y0).abs();
+    return (w > 0 ? w : 1.0) * (h > 0 ? h : 1.0);
+  }
+
+  bool _shouldKeepCandidatePin(LampPin candidate, LampPin existing) {
+    final candArea = _pinBoxArea(candidate);
+    final existArea = _pinBoxArea(existing);
+    final bool candOversized = candArea > existArea * 2.5;
+    final bool existOversized = existArea > candArea * 2.5;
+
+    if (candOversized && !existOversized) return false;
+    if (existOversized && !candOversized) return true;
+    if (candidate.isManualPin && !existing.isManualPin) return true;
+    if (!candidate.isManualPin && existing.isManualPin) return false;
+    return candArea < existArea;
+  }
+
   List<LampPin> _deduplicatePins(List<LampPin> rawPins) {
-    final List<LampPin> unique = [];
-    final Set<String> seenKeys = {};
+    final List<LampPin> result = [];
 
     for (final pin in rawPins) {
-      final normId = IdUtils.normalizeRaw(pin.rawId);
-      final bucketX = (pin.centerX / 12.0).round();
-      final bucketY = (pin.centerY / 12.0).round();
-      final key = '$normId|$bucketX|$bucketY';
+      final normId = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
+      int? matchedIdx;
 
-      if (!pin.isManualPin && seenKeys.contains(key)) {
-        continue;
+      for (int i = 0; i < result.length; i++) {
+        final existing = result[i];
+        final existingNorm = IdUtils.normalizeRaw(existing.rawId).toLowerCase();
+        final dist = sqrt(
+          pow(pin.centerX - existing.centerX, 2) + pow(pin.centerY - existing.centerY, 2),
+        );
+
+        final bool sameId = normId.isNotEmpty && normId == existingNorm;
+        if (sameId && dist < 45.0) {
+          matchedIdx = i;
+          break;
+        }
+        if (dist < 10.0 && (sameId || normId.isEmpty || existingNorm.isEmpty)) {
+          matchedIdx = i;
+          break;
+        }
       }
-      seenKeys.add(key);
-      unique.add(pin);
+
+      if (matchedIdx == null) {
+        result.add(pin);
+      } else {
+        final existing = result[matchedIdx];
+        if (_shouldKeepCandidatePin(pin, existing)) {
+          result[matchedIdx] = pin;
+        }
+      }
     }
-    return unique;
+
+    return result;
   }
 
   Future<String?> _findExistingPdfFile(String pdfName) async {
@@ -1343,11 +1381,11 @@ class _PinsOverlayPainter extends CustomPainter {
       final bool hasAnyAction =
           (st != null && st.isDeleted) || hasBattery || hasModule || hasCommentOnly || hasCustomId || pin.isManualPin;
 
-      // Nie przykrywamy dużych pomarańczowych / nie-czerwonych napisów, jeśli nie mają akcji ani nie są ręcznymi pinami
+      // Pomijamy duże napisy na planie (np. pomarańczowe / inne opisy), jeśli nie mają akcji ani podświetlenia
       final double rawWidthPt = (pin.x1 - pin.x0).abs();
       final double rawHeightPt = (pin.y1 - pin.y0).abs();
       final bool looksLikeLargeOrangeOrOtherText =
-          !hasAnyAction && !isLast && (rawWidthPt > 130.0 || rawHeightPt > 130.0);
+          !hasAnyAction && !isLast && (rawWidthPt > 75.0 || rawHeightPt > 75.0);
       if (looksLikeLargeOrangeOrOtherText) {
         continue;
       }
