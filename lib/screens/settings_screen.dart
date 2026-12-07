@@ -40,15 +40,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _loadPrefs();
   }
 
-  Future<List<String>> _fetchLoadedPdfNames() async {
-    final pins = await LocalDb.instance.getAllPins();
+  Future<Directory> _getPdfStorageDir() async {
+    final docsDir = await getApplicationDocumentsDirectory();
+    final dir = Directory(p.join(docsDir.path, 'rzuty_pdf'));
+    if (!dir.existsSync()) {
+      dir.createSync(recursive: true);
+    }
+    return dir;
+  }
+
+  Future<List<String>> _fetchAndSyncLoadedPdfNames([SharedPreferences? existingPrefs]) async {
+    final prefs = existingPrefs ?? await SharedPreferences.getInstance();
     final set = <String>{};
+
+    for (final n in prefs.getStringList('loaded_pdfs') ?? const <String>[]) {
+      final clean = p.basename(n.trim());
+      if (clean.isNotEmpty) set.add(clean);
+    }
+
+    final pins = await LocalDb.instance.getAllPins();
     for (final pin in pins) {
-      if (pin.pdfName.trim().isNotEmpty) {
-        set.add(pin.pdfName.trim());
+      final clean = p.basename(pin.pdfName.trim());
+      if (clean.isNotEmpty) set.add(clean);
+    }
+
+    final pdfDir = await _getPdfStorageDir();
+    if (pdfDir.existsSync()) {
+      for (final entity in pdfDir.listSync()) {
+        if (entity is File && entity.path.toLowerCase().endsWith('.pdf')) {
+          set.add(p.basename(entity.path));
+        }
       }
     }
+
     final list = set.toList()..sort();
+    await prefs.setStringList('loaded_pdfs', list);
     return list;
   }
 
@@ -58,18 +84,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
     final baseName = p.basename(pdfNameOrPath);
     final docsDir = await getApplicationDocumentsDirectory();
-    final candidate1 = File(p.join(docsDir.path, baseName));
-    if (candidate1.existsSync()) return candidate1.path;
 
-    final candidate2 = File(p.join(docsDir.path, 'pdfs', baseName));
-    if (candidate2.existsSync()) return candidate2.path;
+    final primary = File(p.join(docsDir.path, 'rzuty_pdf', baseName));
+    if (primary.existsSync()) return primary.path;
+
+    final legacyPdfs = File(p.join(docsDir.path, 'pdfs', baseName));
+    if (legacyPdfs.existsSync()) {
+      final targetDir = await _getPdfStorageDir();
+      final migrated = await legacyPdfs.copy(p.join(targetDir.path, baseName));
+      return migrated.path;
+    }
+
+    final rootCandidate = File(p.join(docsDir.path, baseName));
+    if (rootCandidate.existsSync()) return rootCandidate.path;
 
     return null;
   }
 
   Future<void> _loadPrefs() async {
     final prefs = await SharedPreferences.getInstance();
-    final pdfs = await _fetchLoadedPdfNames();
+    final pdfs = await _fetchAndSyncLoadedPdfNames(prefs);
     final pending = await LocalDb.instance.getPendingQueue();
     final errLog = await GoogleSyncService.getLastError();
     if (!mounted) return;
@@ -411,18 +445,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final double ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
       final double oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
 
-      final docsDir = await getApplicationDocumentsDirectory();
-      final pdfStoreDir = Directory(p.join(docsDir.path, 'pdfs'));
-      if (!pdfStoreDir.existsSync()) {
-        pdfStoreDir.createSync(recursive: true);
-      }
+      final pdfStoreDir = await _getPdfStorageDir();
+      final currentList = (prefs.getStringList('loaded_pdfs') ?? <String>[]).toSet();
 
       int totalIndexed = 0;
       int importedFiles = 0;
       for (final f in result.files) {
         final srcPath = f.path;
         if (srcPath == null) continue;
-        final pdfName = p.basename(srcPath);
+        final pdfName = p.basename(f.name.isNotEmpty ? f.name : srcPath);
         final storedFile = File(p.join(pdfStoreDir.path, pdfName));
         if (srcPath != storedFile.path) {
           await File(srcPath).copy(storedFile.path);
@@ -433,9 +464,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
           offsetX: ox,
           offsetY: oy,
         );
+        currentList.add(pdfName);
         totalIndexed += count;
         importedFiles++;
       }
+
+      final sortedPdfs = currentList.toList()..sort();
+      await prefs.setStringList('loaded_pdfs', sortedPdfs);
 
       String excelMsg = '';
       if (_folderIdCtrl.text.trim().isNotEmpty && _baseExcelIdCtrl.text.trim().isNotEmpty) {
@@ -473,7 +508,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final double ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
       final double oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
 
-      final pdfNames = await _fetchLoadedPdfNames();
+      final pdfNames = await _fetchAndSyncLoadedPdfNames(prefs);
       int totalIndexed = 0;
       int reindexedCount = 0;
       final List<String> missingFiles = [];
