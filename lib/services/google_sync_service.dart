@@ -154,6 +154,35 @@ class GoogleSyncService {
     await prefs.remove(_kLastErrorKey);
   }
 
+  /// Wyciąga czytelny znacznik czasu (YYYY-MM-DD HH:mm lub YYYY-MM-DD)
+  /// z nazwy pliku zdjęcia lub ciągu daty bez surowego ISO "T" i mikrosekund.
+  static String extractHumanDateTimeFromText(String? input) {
+    if (input == null || input.trim().isEmpty) return '';
+    final s = input.trim();
+
+    // Wzorzec YYYY-MM-DD_HHmmss lub YYYY-MM-DD_HH-mm-ss lub YYYY-MM-DD_HHmm
+    final dtUnderscore = RegExp(
+      r'(\d{4}-\d{2}-\d{2})[_\sT](\d{2})[:\-]?(\d{2})(?:[:\-]?\d{2})?',
+    ).firstMatch(s);
+    if (dtUnderscore != null) {
+      return '${dtUnderscore.group(1)} ${dtUnderscore.group(2)}:${dtUnderscore.group(3)}';
+    }
+
+    // Wzorzec ISO YYYY-MM-DDTHH:mm...
+    final isoMatch = RegExp(r'^(\d{4}-\d{2}-\d{2})[T\s](\d{2}:\d{2})').firstMatch(s);
+    if (isoMatch != null) {
+      return '${isoMatch.group(1)} ${isoMatch.group(2)}';
+    }
+
+    // Sam dzień YYYY-MM-DD (np. w nazwie pliku 2026-11-11_00-15-...)
+    final dateOnly = RegExp(r'(?:^|[^0-9])(\d{4}-\d{2}-\d{2})(?:[^0-9]|$)').firstMatch(s);
+    if (dateOnly != null) {
+      return dateOnly.group(1)!;
+    }
+
+    return s.replaceAll('T', ' ').split('.').first.trim();
+  }
+
   final GoogleSignIn _googleSignIn = GoogleSignIn(
     scopes: [
       drive.DriveApi.driveScope,
@@ -201,6 +230,17 @@ class GoogleSyncService {
     final urlMatch = RegExp(r'https?://[^\s")]+').firstMatch(trimmed);
     if (urlMatch != null) {
       return urlMatch.group(0)!.trim();
+    }
+    return trimmed;
+  }
+
+  String _extractLabelFromCell(String rawCell) {
+    final trimmed = rawCell.trim();
+    if (trimmed.isEmpty) return '';
+    final hypLabelMatch =
+        RegExp(r'HYPERLINK\s*\(\s*"[^"]+"\s*,\s*"([^"]+)"', caseSensitive: false).firstMatch(trimmed);
+    if (hypLabelMatch != null) {
+      return hypLabelMatch.group(1)!.trim();
     }
     return trimmed;
   }
@@ -265,10 +305,6 @@ class GoogleSyncService {
         .toList();
   }
 
-  /// Łańcuchowy plik dzienny Baza_YYYY-MM-DD.xlsx:
-  /// - jeśli istnieje już plik na dzisiejszą datę, zwraca go do nadpisania w ramach dnia,
-  /// - jeśli przychodzi nowy dzień, szuka najnowszego Baza_<poprzedni>.xlsx (lub baseExcelId),
-  ///   tworzy na jego bazie Baza_<dzisiaj>.xlsx i zwraca jego ID.
   Future<String> _resolveTargetExcelFileId(
     drive.DriveApi api,
     String folderId,
@@ -298,7 +334,6 @@ class GoogleSyncService {
       return id;
     }
 
-    // Szukamy najnowszego wcześniejszego pliku Baza_YYYY-MM-DD.xlsx
     final chainQuery = await api.files.list(
       q: "name contains 'Baza_' and mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' and trashed = false$folderFilter",
       orderBy: 'name desc',
@@ -537,7 +572,9 @@ class GoogleSyncService {
       }
 
       final notes = cols.notes != -1 ? _cellStr(row, cols.notes) : '';
-      final photoUrl = cols.photoUrl != -1 ? _extractUrlFromCell(_cellStr(row, cols.photoUrl)) : '';
+      final rawPhotoCell = cols.photoUrl != -1 ? _cellStr(row, cols.photoUrl) : '';
+      final photoUrl = _extractUrlFromCell(rawPhotoCell);
+      final photoLabel = _extractLabelFromCell(rawPhotoCell);
       final delDate = cols.deletedLamps != -1 ? _cellStr(row, cols.deletedLamps) : '';
       final author = cols.author != -1 ? _cellStr(row, cols.author) : '';
       final coordsRaw = cols.pdfCoords != -1 ? _cellStr(row, cols.pdfCoords) : '';
@@ -551,6 +588,15 @@ class GoogleSyncService {
       final effectiveBatCap = _normalizeBatteryCapacityToMah(rawEffectiveBat);
       final parsedCoords = _parsePdfCoords(coordsRaw);
 
+      final photoDate = extractHumanDateTimeFromText(photoLabel).isNotEmpty
+          ? extractHumanDateTimeFromText(photoLabel)
+          : extractHumanDateTimeFromText(photoUrl);
+      final resolvedDate = photoDate.isNotEmpty
+          ? photoDate
+          : (delDate.isNotEmpty
+              ? extractHumanDateTimeFromText(delDate)
+              : extractHumanDateTimeFromText(ostBatVal));
+
       final status = LampStatus(
         baseId: extractedBase,
         actualId: extractedActual,
@@ -560,7 +606,7 @@ class GoogleSyncService {
         hasModule: modVal.isNotEmpty,
         moduleSpec: modVal,
         isDeleted: isDeleted,
-        deletedAt: delDate,
+        deletedAt: delDate.isNotEmpty ? extractHumanDateTimeFromText(delDate) : '',
         comment: notes,
         author: author,
         photoDriveUrl: photoUrl,
@@ -569,7 +615,7 @@ class GoogleSyncService {
         pageIndex: parsedCoords?['strona']?.toInt() ?? 0,
         pinX: parsedCoords?['x'],
         pinY: parsedCoords?['y'],
-        updatedAt: ostBatVal.isNotEmpty ? ostBatVal : DateTime.now().toIso8601String(),
+        updatedAt: resolvedDate,
       );
 
       await LocalDb.instance.upsertStatus(status);
@@ -639,9 +685,15 @@ class GoogleSyncService {
           ? IdUtils.formatMacId(item.actualId.trim())
           : '';
       final String localPhotoPath = item.photoLocalPath.trim();
-      final String photoTimestamp = item.photoTakenAt.trim().isNotEmpty
-          ? item.photoTakenAt.trim()
-          : item.createdAt.trim();
+
+      final fromPhotoName = extractHumanDateTimeFromText(
+        item.photoFileName.isNotEmpty ? item.photoFileName : p.basename(localPhotoPath),
+      );
+      final String photoTimestamp = fromPhotoName.isNotEmpty
+          ? fromPhotoName
+          : (extractHumanDateTimeFromText(item.photoTakenAt).isNotEmpty
+              ? extractHumanDateTimeFromText(item.photoTakenAt)
+              : extractHumanDateTimeFromText(item.createdAt));
 
       String uploadedPhotoUrl = '';
       String uploadedPhotoLabel = '';
@@ -744,7 +796,9 @@ class GoogleSyncService {
       }
 
       if (item.isDeleted) {
-        final delTime = item.deletedAt.trim().isNotEmpty ? item.deletedAt.trim() : photoTimestamp;
+        final delTime = item.deletedAt.trim().isNotEmpty
+            ? extractHumanDateTimeFromText(item.deletedAt)
+            : photoTimestamp;
         _setPlainTextCell(sheet, cols.deletedLamps, targetRow, delTime);
       }
 
@@ -874,4 +928,367 @@ class GoogleSyncService {
 
     return 'Zapisano współrzędne PDF dla $updatedRows opraw w arkuszu Excel.';
   }
+}
+```[cite: 10]
+
+---
+
+### 2. `lib/widgets/lamp_action_sheet.dart`
+
+```dart
+import 'dart:io';
+import 'dart:typed_data';
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:intl/intl.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../models/lamp_record.dart';
+import '../services/google_sync_service.dart';
+import '../services/id_utils.dart';
+import '../services/local_db.dart';
+
+class LampActionSheet extends StatefulWidget {
+  final LampPin pin;
+  final LampStatus? existingStatus;
+  final String? prefilledScannedId;
+  final String? initialComment;
+
+  const LampActionSheet({
+    super.key,
+    required this.pin,
+    this.existingStatus,
+    this.prefilledScannedId,
+    this.initialComment,
+  });
+
+  @override
+  State<LampActionSheet> createState() => _LampActionSheetState();
+}
+
+class _LampActionSheetState extends State<LampActionSheet> {
+  late TextEditingController _actualIdCtrl;
+  late TextEditingController _batteryCapCtrl;
+  late TextEditingController _batteryTechCtrl;
+  late TextEditingController _moduleSpecCtrl;
+  late TextEditingController _commentCtrl;
+
+  bool _hasBattery = false;
+  bool _hasModule = false;
+  bool _isDeleted = false;
+
+  bool _showManualCapField = false;
+  bool _showManualTechField = false;
+  bool _showManualModField = false;
+
+  String _photoLocalPath = '';
+  String _photoFileName = '';
+  String _photoTakenAt = '';
+  String _historyDateLabel = '';
+  Uint8List? _remotePhotoBytes;
+  bool _loadingRemotePhoto = false;
+  bool _saving = false;
+
+  static const List<String> _batteryCapacities = [
+    '1500mAh',
+    '1600mAh',
+    '2400mAh',
+    '3000mAh',
+    '4000mAh',
+    '4500mAh',
+    '8000mAh',
+  ];
+  static const List<String> _batteryTechs = ['LiFePO4', 'NiMH', 'NiCd'];
+  static const List<String> _modulePowers = ['1W', '2W', '3W', '5W'];
+
+  String _normalizeInitCapToMah(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    final ahMatch = RegExp(r'^(\d+(?:[.,]\d+)?)\s*ah$', caseSensitive: false).firstMatch(trimmed);
+    if (ahMatch != null) {
+      final val = double.tryParse(ahMatch.group(1)!.replaceAll(',', '.'));
+      if (val != null) return '${(val * 1000).round()}mAh';
     }
+    final numOnly = RegExp(r'^(\d+)$').firstMatch(trimmed);
+    if (numOnly != null) {
+      return '${numOnly.group(1)}mAh';
+    }
+    final mahMatch = RegExp(r'^(\d+)\s*mah$', caseSensitive: false).firstMatch(trimmed);
+    if (mahMatch != null) {
+      return '${mahMatch.group(1)}mAh';
+    }
+    return trimmed;
+  }
+
+  String _resolvePhotoDateLabel({
+    required String localPath,
+    required String fileName,
+    required String driveUrl,
+    required String fallbackUpdatedAt,
+  }) {
+    for (final candidate in [fileName, p.basename(localPath), driveUrl]) {
+      final extracted = GoogleSyncService.extractHumanDateTimeFromText(candidate);
+      if (extracted.isNotEmpty) return extracted;
+    }
+    return GoogleSyncService.extractHumanDateTimeFromText(fallbackUpdatedAt);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    final st = widget.existingStatus;
+
+    final initialActual = (widget.prefilledScannedId != null && widget.prefilledScannedId!.isNotEmpty)
+        ? IdUtils.formatMacId(widget.prefilledScannedId!)
+        : (st?.actualId.isNotEmpty == true ? st!.actualId : '');
+
+    final initCap = _normalizeInitCapToMah(st?.batteryCapacity ?? '');
+    final initTech = st?.batteryTech ?? '';
+    final initMod = st?.moduleSpec ?? '';
+    final initComment = (widget.initialComment != null && widget.initialComment!.isNotEmpty)
+        ? widget.initialComment!
+        : (st?.comment ?? '');
+
+    _actualIdCtrl = TextEditingController(text: initialActual);
+    _batteryCapCtrl = TextEditingController(text: initCap);
+    _batteryTechCtrl = TextEditingController(text: initTech);
+    _moduleSpecCtrl = TextEditingController(text: initMod);
+    _commentCtrl = TextEditingController(text: initComment);
+
+    _hasBattery = st?.hasBattery ?? false;
+    _hasModule = st?.hasModule ?? false;
+    _isDeleted = st?.isDeleted ?? false;
+    _photoLocalPath = st?.photoLocalPath ?? '';
+    _photoFileName = _photoLocalPath.isNotEmpty ? p.basename(_photoLocalPath) : '';
+
+    final resolvedPhotoDate = _resolvePhotoDateLabel(
+      localPath: _photoLocalPath,
+      fileName: _photoFileName,
+      driveUrl: st?.photoDriveUrl ?? '',
+      fallbackUpdatedAt: st?.updatedAt ?? '',
+    );
+    _photoTakenAt = resolvedPhotoDate;
+    _historyDateLabel = resolvedPhotoDate;
+
+    _showManualCapField = initCap.isNotEmpty && !_batteryCapacities.contains(initCap);
+    _showManualTechField = initTech.isNotEmpty && !_batteryTechs.contains(initTech);
+    _showManualModField = initMod.isNotEmpty && !_modulePowers.contains(initMod);
+
+    if ((_photoLocalPath.isEmpty || !File(_photoLocalPath).existsSync()) &&
+        (st?.photoDriveUrl ?? '').isNotEmpty) {
+      _tryLoadDrivePhoto(st!.photoDriveUrl);
+    }
+  }
+
+  Future<void> _tryLoadDrivePhoto(String driveUrl) async {
+    if (_loadingRemotePhoto) return;
+    setState(() => _loadingRemotePhoto = true);
+    try {
+      final bytes = await GoogleSyncService.instance.downloadPhotoBytesByUrl(driveUrl);
+      if (mounted && bytes != null && bytes.isNotEmpty) {
+        setState(() => _remotePhotoBytes = bytes);
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _loadingRemotePhoto = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    _actualIdCtrl.dispose();
+    _batteryCapCtrl.dispose();
+    _batteryTechCtrl.dispose();
+    _moduleSpecCtrl.dispose();
+    _commentCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _takePhoto() async {
+    final picker = ImagePicker();
+    final picked = await picker.pickImage(source: ImageSource.camera, imageQuality: 85);
+    if (picked == null) return;
+
+    final now = DateTime.now();
+    final tsStamp = DateFormat('yyyy-MM-dd_HHmmss').format(now);
+    final humanDateTime = DateFormat('yyyy-MM-dd HH:mm').format(now);
+
+    final rawActual = _actualIdCtrl.text.trim();
+    final idPart = (rawActual.isNotEmpty && rawActual.toLowerCase() != 'brak')
+        ? IdUtils.formatMacId(rawActual).replaceAll(':', '-')
+        : widget.pin.rawId.replaceAll(':', '-');
+
+    final ext = p.extension(picked.path).isNotEmpty ? p.extension(picked.path) : '.jpg';
+    final fileName = '${tsStamp}_$idPart$ext';
+
+    final appDir = await getApplicationDocumentsDirectory();
+    final photosDir = Directory(p.join(appDir.path, 'zdjecia_audyt'));
+    if (!photosDir.existsSync()) photosDir.createSync(recursive: true);
+
+    final savedPath = p.join(photosDir.path, fileName);
+    await File(picked.path).copy(savedPath);
+
+    if (!mounted) return;
+    setState(() {
+      _photoLocalPath = savedPath;
+      _photoFileName = fileName;
+      _photoTakenAt = humanDateTime;
+      _historyDateLabel = humanDateTime;
+      _remotePhotoBytes = null;
+    });
+  }
+
+  Future<void> _openFullPhotoPreview() async {
+    final hasLocal = _photoLocalPath.isNotEmpty && File(_photoLocalPath).existsSync();
+    final driveUrl = widget.existingStatus?.photoDriveUrl ?? '';
+
+    if (!hasLocal && _remotePhotoBytes == null && driveUrl.isNotEmpty) {
+      await _tryLoadDrivePhoto(driveUrl);
+    }
+
+    if (!mounted) return;
+    if (!hasLocal && _remotePhotoBytes == null && driveUrl.isEmpty) return;
+
+    final previewDate = _resolvePhotoDateLabel(
+      localPath: _photoLocalPath,
+      fileName: _photoFileName,
+      driveUrl: driveUrl,
+      fallbackUpdatedAt: _photoTakenAt.isNotEmpty ? _photoTakenAt : _historyDateLabel,
+    );
+
+    showDialog(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.black,
+        insetPadding: const EdgeInsets.all(12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AppBar(
+              backgroundColor: Colors.black87,
+              foregroundColor: Colors.white,
+              automaticallyImplyLeading: false,
+              title: Text(
+                'Zdjęcie: ${widget.pin.rawId}',
+                style: const TextStyle(fontSize: 14),
+              ),
+              actions: [
+                IconButton(
+                  icon: const Icon(Icons.close),
+                  onPressed: () => Navigator.of(ctx).pop(),
+                ),
+              ],
+            ),
+            Flexible(
+              child: InteractiveViewer(
+                minScale: 0.8,
+                maxScale: 5.0,
+                child: hasLocal
+                    ? Image.file(File(_photoLocalPath), fit: BoxFit.contain)
+                    : (_remotePhotoBytes != null
+                        ? Image.memory(_remotePhotoBytes!, fit: BoxFit.contain)
+                        : Padding(
+                            padding: const EdgeInsets.all(20),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.cloud_done, color: Colors.lightBlueAccent, size: 48),
+                                const SizedBox(height: 12),
+                                const Text(
+                                  'Link do zdjęcia w arkuszu:',
+                                  style: TextStyle(color: Colors.white70),
+                                ),
+                                const SizedBox(height: 6),
+                                SelectableText(
+                                  driveUrl,
+                                  style: const TextStyle(color: Colors.lightBlueAccent, fontSize: 12),
+                                ),
+                              ],
+                            ),
+                          )),
+              ),
+            ),
+            if (previewDate.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: Text(
+                  'Data i godzina: $previewDate',
+                  style: const TextStyle(color: Colors.white70, fontSize: 12),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final author = prefs.getString('author_name') ?? '';
+      final now = DateTime.now();
+      final isoNow = now.toIso8601String();
+      final dateTimeStr = _photoTakenAt.isNotEmpty
+          ? _photoTakenAt
+          : (_historyDateLabel.isNotEmpty
+              ? _historyDateLabel
+              : DateFormat('yyyy-MM-dd HH:mm').format(now));
+
+      final baseId = IdUtils.formatMacId(widget.pin.rawId);
+      final rawActual = _actualIdCtrl.text.trim();
+      final actualId = (rawActual.isNotEmpty && rawActual.toLowerCase() != 'brak')
+          ? IdUtils.formatMacId(rawActual)
+          : '';
+
+      final batCap = _normalizeInitCapToMah(_batteryCapCtrl.text);
+      final batTech = _batteryTechCtrl.text.trim();
+      final modSpec = _moduleSpecCtrl.text.trim();
+      final comment = _commentCtrl.text.trim();
+      final deletedAtStr = _isDeleted
+          ? (widget.existingStatus?.deletedAt.isNotEmpty == true
+              ? widget.existingStatus!.deletedAt
+              : dateTimeStr)
+          : '';
+
+      final status = LampStatus(
+        baseId: baseId,
+        actualId: actualId,
+        hasBattery: _hasBattery,
+        batteryCapacity: _hasBattery ? batCap : '',
+        batteryTech: _hasBattery ? batTech : '',
+        hasModule: _hasModule,
+        moduleSpec: _hasModule ? modSpec : '',
+        isDeleted: _isDeleted,
+        deletedAt: deletedAtStr,
+        comment: comment,
+        author: author,
+        photoLocalPath: _photoLocalPath.isNotEmpty
+            ? _photoLocalPath
+            : (widget.existingStatus?.photoLocalPath ?? ''),
+        photoDriveUrl: widget.existingStatus?.photoDriveUrl ?? '',
+        isOutOfBase: widget.pin.isManualPin || (widget.existingStatus?.isOutOfBase ?? false),
+        pdfName: widget.pin.pdfName,
+        pageIndex: widget.pin.pageIndex,
+        pinX: (widget.pin.x0 + widget.pin.x1) / 2,
+        pinY: (widget.pin.y0 + widget.pin.y1) / 2,
+        updatedAt: dateTimeStr,
+      );
+
+      await LocalDb.instance.upsertStatus(status);
+
+      if (!_isDeleted && actualId.isNotEmpty && actualId != baseId) {
+        await LocalDb.instance.updatePinCurrentId(baseId, actualId);
+      }
+
+      final resolvedFileName = _photoFileName.isNotEmpty
+          ? _photoFileName
+          : (_photoLocalPath.isNotEmpty ? p.basename(_photoLocalPath) : '');
+
+      final queueItem = SyncQueueItem(
+        baseId: baseId,
+        actualId: actualId,
+        hasBattery: _hasBattery,
