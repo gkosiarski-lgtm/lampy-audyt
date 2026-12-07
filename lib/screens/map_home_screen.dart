@@ -253,19 +253,43 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   }
 
   LampPin? _hitTestPin(double tapX, double tapY, {bool manualOnly = false}) {
-    LampPin? closestPin;
-    double minDist = 30.0;
+    final double safeZoom = _currentZoom.clamp(0.5, 24.0);
+    final double pad = (12.0 / safeZoom).clamp(3.0, 22.0);
+    final double maxRadius = (20.0 / safeZoom).clamp(6.0, 28.0);
+    final double maxRadiusSq = maxRadius * maxRadius;
+
+    LampPin? rectHitPin;
+    double bestRectDistSq = double.infinity;
+
+    LampPin? nearestPin;
+    double bestDistSq = maxRadiusSq;
+
     for (final pin in _pagePins) {
       if (manualOnly && !pin.isManualPin) continue;
-      final cx = (pin.x0 + pin.x1) / 2;
-      final cy = (pin.y0 + pin.y1) / 2;
-      final dist = ((cx - tapX) * (cx - tapX) + (cy - tapY) * (cy - tapY));
-      if (dist < minDist * minDist) {
-        minDist = dist;
-        closestPin = pin;
+
+      final left = (pin.x0 < pin.x1 ? pin.x0 : pin.x1) - pad;
+      final right = (pin.x0 > pin.x1 ? pin.x0 : pin.x1) + pad;
+      final top = (pin.y0 < pin.y1 ? pin.y0 : pin.y1) - pad;
+      final bottom = (pin.y0 > pin.y1 ? pin.y0 : pin.y1) + pad;
+
+      final cx = (pin.x0 + pin.x1) / 2.0;
+      final cy = (pin.y0 + pin.y1) / 2.0;
+      final dx = cx - tapX;
+      final dy = cy - tapY;
+      final distSq = dx * dx + dy * dy;
+
+      if (tapX >= left && tapX <= right && tapY >= top && tapY <= bottom) {
+        if (distSq < bestRectDistSq) {
+          bestRectDistSq = distSq;
+          rectHitPin = pin;
+        }
+      } else if (distSq < bestDistSq) {
+        bestDistSq = distSq;
+        nearestPin = pin;
       }
     }
-    return closestPin;
+
+    return rectHitPin ?? nearestPin;
   }
 
   Future<void> _markPinDeletedWithTrace(LampPin pin) async {
@@ -1071,7 +1095,7 @@ class _PinsOverlayPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final safeZoom = zoom.clamp(1.0, 24.0);
-    final bool showLabelsOnZoom = safeZoom >= 1.35;
+    final bool showLabelsOnZoom = safeZoom >= 1.4;
 
     for (final pin in pins) {
       final st = statuses[pin.rawId.toLowerCase()] ??
