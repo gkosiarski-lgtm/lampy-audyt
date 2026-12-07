@@ -62,7 +62,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.android/debug.keystore
-          key: fixed-android-signing-keystore-v2
+          key: fixed-android-signing-keystore-v3
 
       - name: Create deterministic keystore if not cached
         run: |
@@ -81,7 +81,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/.android/debug.keystore
-          key: fixed-android-signing-keystore-v2
+          key: fixed-android-signing-keystore-v3
 
       - name: Get dependencies & Build APK
         run: |
