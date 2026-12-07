@@ -125,15 +125,71 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     return unique;
   }
 
+  Future<String?> _findExistingPdfFile(String pdfName) async {
+    final cleanName = p.basename(pdfName.trim());
+    if (cleanName.isEmpty) return null;
+    final appDir = await getApplicationDocumentsDirectory();
+
+    final primary = File(p.join(appDir.path, 'rzuty_pdf', cleanName));
+    if (primary.existsSync()) return primary.path;
+
+    final legacyPdfs = File(p.join(appDir.path, 'pdfs', cleanName));
+    if (legacyPdfs.existsSync()) {
+      final targetDir = Directory(p.join(appDir.path, 'rzuty_pdf'));
+      if (!targetDir.existsSync()) {
+        targetDir.createSync(recursive: true);
+      }
+      final migrated = await legacyPdfs.copy(p.join(targetDir.path, cleanName));
+      return migrated.path;
+    }
+
+    final rootFile = File(p.join(appDir.path, cleanName));
+    if (rootFile.existsSync()) return rootFile.path;
+
+    return null;
+  }
+
   Future<void> _reloadAll() async {
     final prefs = await SharedPreferences.getInstance();
-    final pdfs = prefs.getStringList('loaded_pdfs') ?? [];
+    final appDir = await getApplicationDocumentsDirectory();
+    final combinedSet = <String>{};
+
+    for (final n in prefs.getStringList('loaded_pdfs') ?? const <String>[]) {
+      final clean = p.basename(n.trim());
+      if (clean.isNotEmpty) combinedSet.add(clean);
+    }
+
+    final allPins = await LocalDb.instance.getAllPins();
+    for (final pin in allPins) {
+      final clean = p.basename(pin.pdfName.trim());
+      if (clean.isNotEmpty) combinedSet.add(clean);
+    }
+
+    for (final folder in ['rzuty_pdf', 'pdfs']) {
+      final dir = Directory(p.join(appDir.path, folder));
+      if (dir.existsSync()) {
+        for (final entity in dir.listSync()) {
+          if (entity is File && entity.path.toLowerCase().endsWith('.pdf')) {
+            combinedSet.add(p.basename(entity.path));
+          }
+        }
+      }
+    }
+
+    final pdfs = combinedSet.toList()..sort();
+    await prefs.setStringList('loaded_pdfs', pdfs);
+
     final statuses = await LocalDb.instance.getAllStatusesMap();
     final pending = await LocalDb.instance.getPendingCount();
 
+    if (!mounted) return;
     setState(() {
       _pdfNames = pdfs;
-      if (_selectedPdf.isEmpty && pdfs.isNotEmpty) {
+      if (pdfs.isEmpty) {
+        _selectedPdf = '';
+        _selectedPdfFilePath = null;
+        _pagePins = [];
+      } else if (_selectedPdf.isEmpty || !pdfs.contains(_selectedPdf)) {
         _selectedPdf = pdfs.first;
       }
       _statuses = statuses;
@@ -148,13 +204,12 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   Future<void> _loadPdfPageData(String pdfName, int pageIndex) async {
     final rawPins = await LocalDb.instance.getPinsForPage(pdfName, pageIndex);
     final pins = _deduplicatePins(rawPins);
-    final appDir = await getApplicationDocumentsDirectory();
-    final pdfPath = p.join(appDir.path, 'rzuty_pdf', pdfName);
+    final resolvedPath = await _findExistingPdfFile(pdfName);
 
     if (!mounted) return;
     setState(() {
       _pagePins = pins;
-      _selectedPdfFilePath = File(pdfPath).existsSync() ? pdfPath : null;
+      _selectedPdfFilePath = resolvedPath;
     });
   }
 
