@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -30,12 +31,15 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   List<LampPin> _pagePins = [];
   LampStatusMap _statuses = {};
+  List<LampStatus> _allStatuses = [];
   int _pendingSyncCount = 0;
   bool _isSyncing = false;
 
   bool _deleteMode = false;
+  bool _diagEnabled = false;
   final TextEditingController _searchCtrl = TextEditingController();
 
+  int? _lastHighlightedPinId;
   String? _lastHighlightedId;
   LampPin? _pendingVerifyPin;
   String? _pendingVerifyScannedId;
@@ -69,20 +73,61 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     super.dispose();
   }
 
+  LampStatus? _resolveStatusForPin(LampPin pin) {
+    final normRaw = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
+    final normCur = IdUtils.normalizeRaw(pin.currentId).toLowerCase();
+
+    final matching = _allStatuses.where((st) {
+      final stBase = IdUtils.normalizeRaw(st.baseId).toLowerCase();
+      final stAct = IdUtils.normalizeRaw(st.actualId).toLowerCase();
+      return stBase == normRaw ||
+          (normCur.isNotEmpty && stBase == normCur) ||
+          (stAct.isNotEmpty && (stAct == normRaw || (normCur.isNotEmpty && stAct == normCur)));
+    }).toList();
+
+    if (matching.isEmpty) {
+      return _statuses[pin.rawId.toLowerCase()] ??
+          (pin.currentId.isNotEmpty ? _statuses[pin.currentId.toLowerCase()] : null);
+    }
+    if (matching.length == 1) return matching.first;
+
+    LampStatus? best;
+    double bestScore = double.infinity;
+    for (final st in matching) {
+      double score = 0.0;
+      if (st.pdfName.isNotEmpty) {
+        score += (st.pdfName.toLowerCase() == pin.pdfName.toLowerCase()) ? 0.0 : 5000.0;
+      }
+      if (st.pinX != null && st.pinY != null) {
+        score += sqrt(pow(st.pinX! - pin.centerX, 2) + pow(st.pinY! - pin.centerY, 2));
+      } else {
+        score += 500.0;
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        best = st;
+      }
+    }
+    return best;
+  }
+
   String _buildDiagText(LampPin pin) {
     final page = _pdfController.isReady
         ? _pdfController.pages.where((pg) => pg.pageNumber == pin.pageIndex + 1).firstOrNull
         : null;
     final pdfW = page?.width;
     final pdfH = page?.height;
+    final cx = pin.centerX;
+    final cy = pin.centerY;
     final ratioW = (pdfW != null && pin.pageWidth > 0) ? (pdfW / pin.pageWidth) : null;
     final ratioH = (pdfH != null && pin.pageHeight > 0) ? (pdfH / pin.pageHeight) : null;
 
-    return 'ID=${pin.rawId} (man=${pin.isManualPin}) | '
+    return 'AP=${pin.rawId}${pin.currentId.isNotEmpty ? " -> ${pin.currentId}" : ""} (man=${pin.isManualPin}) | '
+        'środek=(${cx.toStringAsFixed(1)}, ${cy.toStringAsFixed(1)}) | '
         'box=(${pin.x0.toStringAsFixed(1)}, ${pin.y0.toStringAsFixed(1)}, ${pin.x1.toStringAsFixed(1)}, ${pin.y1.toStringAsFixed(1)}) | '
-        'dbPage=${pin.pageWidth.toStringAsFixed(1)}x${pin.pageHeight.toStringAsFixed(1)} | '
-        'pdfrxPage=${pdfW?.toStringAsFixed(1) ?? "?"}x${pdfH?.toStringAsFixed(1) ?? "?"} | '
-        'ratio=${ratioW?.toStringAsFixed(3) ?? "?"}x${ratioH?.toStringAsFixed(3) ?? "?"}';
+        'db=${pin.pageWidth.toStringAsFixed(0)}x${pin.pageHeight.toStringAsFixed(0)} | '
+        'pdf=${pdfW?.toStringAsFixed(0) ?? "?"}x${pdfH?.toStringAsFixed(0) ?? "?"} | '
+        'skala=${ratioW?.toStringAsFixed(3) ?? "?"}x${ratioH?.toStringAsFixed(3) ?? "?"}';
   }
 
   void _stepZoom(double factor) {
@@ -110,10 +155,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
     for (final pin in rawPins) {
       final normId = IdUtils.normalizeRaw(pin.rawId);
-      final cx = (pin.x0 + pin.x1) / 2.0;
-      final cy = (pin.y0 + pin.y1) / 2.0;
-      final bucketX = (cx / 12.0).round();
-      final bucketY = (cy / 12.0).round();
+      final bucketX = (pin.centerX / 12.0).round();
+      final bucketY = (pin.centerY / 12.0).round();
       final key = '$normId|$bucketX|$bucketY';
 
       if (!pin.isManualPin && seenKeys.contains(key)) {
@@ -151,6 +194,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   Future<void> _reloadAll() async {
     final prefs = await SharedPreferences.getInstance();
+    final diagPref = prefs.getBool('diag_coords_enabled') ?? false;
     final appDir = await getApplicationDocumentsDirectory();
     final combinedSet = <String>{};
 
@@ -179,11 +223,17 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     final pdfs = combinedSet.toList()..sort();
     await prefs.setStringList('loaded_pdfs', pdfs);
 
-    final statuses = await LocalDb.instance.getAllStatusesMap();
+    final statusesMap = await LocalDb.instance.getAllStatusesMap();
+    final uniqueStatuses = <String, LampStatus>{};
+    for (final s in statusesMap.values) {
+      uniqueStatuses[s.baseId.toLowerCase()] = s;
+    }
     final pending = await LocalDb.instance.getPendingCount();
 
     if (!mounted) return;
     setState(() {
+      _diagEnabled = diagPref;
+      if (!_diagEnabled) _diagInfo = null;
       _pdfNames = pdfs;
       if (pdfs.isEmpty) {
         _selectedPdf = '';
@@ -192,7 +242,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       } else if (_selectedPdf.isEmpty || !pdfs.contains(_selectedPdf)) {
         _selectedPdf = pdfs.first;
       }
-      _statuses = statuses;
+      _statuses = statusesMap;
+      _allStatuses = uniqueStatuses.values.toList();
       _pendingSyncCount = pending;
     });
 
@@ -235,15 +286,21 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     if (clean.isEmpty) return;
 
     final formattedId = IdUtils.formatMacId(clean);
-    LampPin? foundPin = await LocalDb.instance.findPinByAnyId(formattedId);
+    LampPin? foundPin = await LocalDb.instance.findPinByAnyId(
+      formattedId,
+      preferredPdf: _selectedPdf,
+      preferredPage: _selectedPage,
+    );
 
     if (foundPin == null) {
       final qLower = clean.toLowerCase().replaceAll('-', '');
-      for (final p in _pagePins) {
-        final rNorm = p.rawId.toLowerCase().replaceAll('-', '');
-        final cNorm = p.currentId.toLowerCase().replaceAll('-', '');
-        if (rNorm.contains(qLower) || cNorm.contains(qLower)) {
-          foundPin = p;
+      for (final pin in _pagePins) {
+        final st = _resolveStatusForPin(pin);
+        final rNorm = pin.rawId.toLowerCase().replaceAll('-', '');
+        final cNorm = pin.currentId.toLowerCase().replaceAll('-', '');
+        final sNorm = (st?.actualId ?? '').toLowerCase().replaceAll('-', '');
+        if (rNorm.contains(qLower) || cNorm.contains(qLower) || sNorm.contains(qLower)) {
+          foundPin = pin;
           break;
         }
       }
@@ -259,14 +316,15 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       }
 
       setState(() {
-        _lastHighlightedId = foundPin!.rawId;
+        _lastHighlightedPinId = foundPin!.id;
+        _lastHighlightedId = foundPin.rawId;
         _pendingVerifyPin = openSheetAfter ? null : foundPin;
         _pendingVerifyScannedId = formattedId;
-        _diagInfo = _buildDiagText(foundPin);
+        _diagInfo = _diagEnabled ? _buildDiagText(foundPin) : null;
       });
 
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
+        if (mounted && _diagEnabled) {
           setState(() => _diagInfo = _buildDiagText(foundPin!));
         }
         _zoomToPin(foundPin!);
@@ -351,10 +409,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       final top = (pin.y0 < pin.y1 ? pin.y0 : pin.y1) - pad;
       final bottom = (pin.y0 > pin.y1 ? pin.y0 : pin.y1) + pad;
 
-      final cx = (pin.x0 + pin.x1) / 2.0;
-      final cy = (pin.y0 + pin.y1) / 2.0;
-      final dx = cx - tapX;
-      final dy = cy - tapY;
+      final dx = pin.centerX - tapX;
+      final dy = pin.centerY - tapY;
       final distSq = dx * dx + dy * dy;
 
       if (tapX >= left && tapX <= right && tapY >= top && tapY <= bottom) {
@@ -377,8 +433,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('Skreślić lampę z planu?'),
         content: Text(
-          'Oprawa ${pin.rawId} zostanie przekreślona na czerwono na planie, '
-          'a jej współrzędne PDF i data usunięcia trafią do arkusza.',
+          'Oprawa ${pin.displayId} zostanie przekreślona na czerwono na planie, '
+          'a jej data usunięcia trafi do arkusza.',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Anuluj')),
@@ -396,7 +452,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     final author = prefs.getString('author_name') ?? '';
     final now = DateTime.now();
     final stamp = DateFormat('yyyy-MM-dd HH:mm').format(now);
-    final existing = _statuses[pin.rawId.toLowerCase()];
+    final existing = _resolveStatusForPin(pin);
+    final bool isRelocated = pin.isManualPin || (existing?.hasRelocatedCoords ?? false);
 
     final status = LampStatus(
       baseId: IdUtils.formatMacId(pin.rawId),
@@ -413,10 +470,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       photoLocalPath: existing?.photoLocalPath ?? '',
       photoDriveUrl: existing?.photoDriveUrl ?? '',
       isOutOfBase: pin.isManualPin || (existing?.isOutOfBase ?? false),
+      hasRelocatedCoords: isRelocated,
       pdfName: pin.pdfName,
       pageIndex: pin.pageIndex,
-      pinX: (pin.x0 + pin.x1) / 2,
-      pinY: (pin.y0 + pin.y1) / 2,
+      pinX: pin.centerX,
+      pinY: pin.centerY,
       updatedAt: stamp,
     );
 
@@ -438,10 +496,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         photoFileName: '',
         photoTakenAt: stamp,
         isOutOfBase: status.isOutOfBase,
+        hasRelocatedCoords: isRelocated,
         pdfName: pin.pdfName,
         pageIndex: pin.pageIndex,
-        pinX: (pin.x0 + pin.x1) / 2,
-        pinY: (pin.y0 + pin.y1) / 2,
+        pinX: pin.centerX,
+        pinY: pin.centerY,
         createdAt: now.toIso8601String(),
         synced: 0,
       ),
@@ -449,6 +508,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
     setState(() {
       _deleteMode = false;
+      _lastHighlightedPinId = pin.id;
       _lastHighlightedId = pin.rawId;
     });
     await _reloadAll();
@@ -469,7 +529,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('Usunąć ręczny znacznik z mapy?'),
-          content: Text('Czy usunąć z rysunku ręcznie dodaną oprawę ${hitPin.rawId}?'),
+          content: Text('Czy usunąć z rysunku ręcznie dodaną oprawę ${hitPin.displayId}?'),
           actions: [
             TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Anuluj')),
             ElevatedButton(
@@ -482,7 +542,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       );
       if (confirm == true) {
         await LocalDb.instance.deleteManualPin(hitPin.rawId, hitPin.pdfName, hitPin.pageIndex);
-        if (_lastHighlightedId?.toLowerCase() == hitPin.rawId.toLowerCase()) {
+        if (_lastHighlightedPinId == hitPin.id) {
+          _lastHighlightedPinId = null;
           _lastHighlightedId = null;
         }
         await _reloadAll();
@@ -541,7 +602,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         _pendingNewLampIdToPlace = null;
         _pagePins = updatedPins;
         _lastHighlightedId = newId;
-        _diagInfo = _buildDiagText(newPin);
+        _diagInfo = _diagEnabled ? _buildDiagText(newPin) : null;
       });
 
       await _openLampActionSheet(newPin, prefilledScannedId: newId);
@@ -550,16 +611,21 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
     if (_pendingRelocateBaseId != null) {
       final targetId = IdUtils.formatMacId(_pendingRelocateBaseId!);
-      final oldPin = await LocalDb.instance.findPinByAnyId(targetId);
+      final oldPin = await LocalDb.instance.findPinByAnyId(
+        targetId,
+        preferredPdf: _selectedPdf,
+        preferredPage: _selectedPage,
+      );
       final now = DateTime.now();
       final stamp = DateFormat('yyyy-MM-dd HH:mm').format(now);
       final prefs = await SharedPreferences.getInstance();
       final author = prefs.getString('author_name') ?? '';
 
       if (oldPin != null) {
+        final existingOldSt = _resolveStatusForPin(oldPin);
         final oldStatus = LampStatus(
           baseId: IdUtils.formatMacId(oldPin.rawId),
-          actualId: _statuses[oldPin.rawId.toLowerCase()]?.actualId ?? '',
+          actualId: existingOldSt?.actualId ?? '',
           hasBattery: false,
           batteryCapacity: '',
           batteryTech: '',
@@ -572,10 +638,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
           photoLocalPath: '',
           photoDriveUrl: '',
           isOutOfBase: oldPin.isManualPin,
+          hasRelocatedCoords: false,
           pdfName: oldPin.pdfName,
           pageIndex: oldPin.pageIndex,
-          pinX: (oldPin.x0 + oldPin.x1) / 2,
-          pinY: (oldPin.y0 + oldPin.y1) / 2,
+          pinX: oldPin.centerX,
+          pinY: oldPin.centerY,
           updatedAt: stamp,
         );
         await LocalDb.instance.upsertStatus(oldStatus);
@@ -596,10 +663,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
             photoFileName: '',
             photoTakenAt: stamp,
             isOutOfBase: oldPin.isManualPin,
+            hasRelocatedCoords: false,
             pdfName: oldPin.pdfName,
             pageIndex: oldPin.pageIndex,
-            pinX: (oldPin.x0 + oldPin.x1) / 2,
-            pinY: (oldPin.y0 + oldPin.y1) / 2,
+            pinX: oldPin.centerX,
+            pinY: oldPin.centerY,
             createdAt: now.toIso8601String(),
             synced: 0,
           ),
@@ -629,7 +697,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         _pendingRelocateBaseId = null;
         _pagePins = updatedPins;
         _lastHighlightedId = newPin.rawId;
-        _diagInfo = _buildDiagText(newPin);
+        _diagInfo = _diagEnabled ? _buildDiagText(newPin) : null;
       });
 
       await _openLampActionSheet(
@@ -643,11 +711,17 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     final closestPin = _hitTestPin(tapX, tapY);
     if (closestPin != null) {
       setState(() {
+        _lastHighlightedPinId = closestPin.id;
         _lastHighlightedId = closestPin.rawId;
         _pendingVerifyPin = null;
-        _diagInfo = _buildDiagText(closestPin);
+        _diagInfo = _diagEnabled ? _buildDiagText(closestPin) : null;
       });
       await _openLampActionSheet(closestPin);
+    } else if (_diagEnabled) {
+      setState(() {
+        _diagInfo = 'Punkt mapy (${tapX.toStringAsFixed(1)}, ${tapY.toStringAsFixed(1)}) pt | '
+            'strona ${page.width.toStringAsFixed(0)}x${page.height.toStringAsFixed(0)} pt';
+      });
     }
   }
 
@@ -656,8 +730,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     String? prefilledScannedId,
     String? initialComment,
   }) async {
-    final existing = _statuses[pin.rawId.toLowerCase()] ??
-        (pin.currentId.isNotEmpty ? _statuses[pin.currentId.toLowerCase()] : null);
+    final existing = _resolveStatusForPin(pin);
 
     final saved = await showModalBottomSheet<bool>(
       context: context,
@@ -671,7 +744,10 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     );
 
     if (saved == true) {
-      setState(() => _lastHighlightedId = pin.rawId);
+      setState(() {
+        _lastHighlightedPinId = pin.id;
+        _lastHighlightedId = pin.rawId;
+      });
       await _reloadAll();
       GoogleSyncService.instance.flushOfflineQueue().then((_) => _reloadAll()).catchError((_) {});
     }
@@ -708,9 +784,14 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final highlightedStatus = _lastHighlightedId != null
-        ? _statuses[_lastHighlightedId!.toLowerCase()]
-        : null;
+    final highlightedPin = _pendingVerifyPin ??
+        _pagePins.where((p) {
+          if (_lastHighlightedPinId != null && p.id == _lastHighlightedPinId) return true;
+          return _lastHighlightedId != null &&
+              p.rawId.toLowerCase() == _lastHighlightedId!.toLowerCase();
+        }).firstOrNull;
+    final highlightedStatus =
+        highlightedPin != null ? _resolveStatusForPin(highlightedPin) : null;
 
     return Scaffold(
       appBar: AppBar(
@@ -726,15 +807,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
             icon: const Icon(Icons.zoom_out),
             onPressed: () => _stepZoom(1 / 1.5),
           ),
-          if (_lastHighlightedId != null)
-            IconButton(
-              tooltip: 'Wycentruj na: $_lastHighlightedId',
-              icon: const Icon(Icons.my_location, color: Colors.blue),
-              onPressed: () {
-                final pin = _pagePins.where((p) => p.rawId == _lastHighlightedId).firstOrNull;
-                if (pin != null) _zoomToPin(pin);
-              },
-            ),
           IconButton(
             tooltip: _deleteMode ? 'Wyłącz tryb skreślania' : 'Skreśl lampę z planu',
             icon: Icon(
@@ -840,13 +912,18 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
               ),
             ),
 
-          if (_diagInfo != null)
+          if (_diagEnabled && _diagInfo != null)
             Container(
               width: double.infinity,
-              color: Colors.amber.shade100,
+              decoration: BoxDecoration(
+                color: Colors.amber.shade100,
+                border: Border.all(color: Colors.amber.shade700, width: 1.5),
+              ),
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               child: Row(
                 children: [
+                  Icon(Icons.gps_fixed, size: 15, color: Colors.amber.shade900),
+                  const SizedBox(width: 6),
                   Expanded(
                     child: SelectableText(
                       _diagInfo!,
@@ -867,7 +944,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                   ),
                   IconButton(
                     visualDensity: VisualDensity.compact,
-                    tooltip: 'Ukryj pasek',
+                    tooltip: 'Ukryj pasek diagnostyczny',
                     icon: const Icon(Icons.close, size: 15),
                     onPressed: () => setState(() => _diagInfo = null),
                   ),
@@ -907,7 +984,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Oprawa: ${_pendingVerifyPin!.rawId}'
+                    'Oprawa: ${_pendingVerifyPin!.displayId}'
                     '${highlightedStatus != null && highlightedStatus.hasBattery ? " • Bateria: ${highlightedStatus.batteryCapacity}" : ""}'
                     '${highlightedStatus != null && highlightedStatus.hasModule ? " • Moduł: ${highlightedStatus.moduleSpec.isNotEmpty ? highlightedStatus.moduleSpec : "OK"}" : ""}',
                     style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
@@ -1047,10 +1124,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                               child: CustomPaint(
                                 painter: _PinsOverlayPainter(
                                   pins: _pagePins,
+                                  allStatuses: _allStatuses,
                                   statuses: _statuses,
                                   scale: scale,
                                   zoom: _currentZoom,
+                                  lastHighlightedPinId: _lastHighlightedPinId,
                                   lastHighlightedId: _lastHighlightedId,
+                                  diagEnabled: _diagEnabled,
                                 ),
                               ),
                             ),
@@ -1083,18 +1163,62 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
 class _PinsOverlayPainter extends CustomPainter {
   final List<LampPin> pins;
+  final List<LampStatus> allStatuses;
   final LampStatusMap statuses;
   final double scale;
   final double zoom;
+  final int? lastHighlightedPinId;
   final String? lastHighlightedId;
+  final bool diagEnabled;
 
   _PinsOverlayPainter({
     required this.pins,
+    required this.allStatuses,
     required this.statuses,
     required this.scale,
     required this.zoom,
+    this.lastHighlightedPinId,
     this.lastHighlightedId,
+    this.diagEnabled = false,
   });
+
+  LampStatus? _statusFor(LampPin pin) {
+    final normRaw = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
+    final normCur = IdUtils.normalizeRaw(pin.currentId).toLowerCase();
+
+    final matches = allStatuses.where((st) {
+      final stBase = IdUtils.normalizeRaw(st.baseId).toLowerCase();
+      final stAct = IdUtils.normalizeRaw(st.actualId).toLowerCase();
+      return stBase == normRaw ||
+          (normCur.isNotEmpty && stBase == normCur) ||
+          (stAct.isNotEmpty && (stAct == normRaw || (normCur.isNotEmpty && stAct == normCur)));
+    }).toList();
+
+    if (matches.isEmpty) {
+      return statuses[pin.rawId.toLowerCase()] ??
+          (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null);
+    }
+    if (matches.length == 1) return matches.first;
+
+    LampStatus? best;
+    double bestScore = double.infinity;
+    for (final st in matches) {
+      double score = 0.0;
+      if (st.pdfName.isNotEmpty) {
+        score += (st.pdfName.toLowerCase() == pin.pdfName.toLowerCase()) ? 0.0 : 5000.0;
+      }
+      if (st.pinX != null && st.pinY != null) {
+        score += sqrt(pow(st.pinX! - pin.centerX, 2) + pow(st.pinY! - pin.centerY, 2));
+      } else {
+        score += 500.0;
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        best = st;
+      }
+    }
+    return best;
+  }
 
   String _statusBadgeText({
     required String displayId,
@@ -1166,8 +1290,7 @@ class _PinsOverlayPainter extends CustomPainter {
     final safeZoom = zoom.clamp(1.0, 24.0);
 
     for (final pin in pins) {
-      final st = statuses[pin.rawId.toLowerCase()] ??
-          (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null);
+      final st = _statusFor(pin);
 
       final double left = (pin.x0 < pin.x1 ? pin.x0 : pin.x1) * scale;
       final double right = (pin.x0 > pin.x1 ? pin.x0 : pin.x1) * scale;
@@ -1178,13 +1301,27 @@ class _PinsOverlayPainter extends CustomPainter {
       if (rect.width <= 0 || rect.height <= 0) continue;
 
       final bool isVertical = rect.height > (rect.width * 1.2);
-      final isLast = lastHighlightedId != null &&
-          (pin.rawId.toLowerCase() == lastHighlightedId!.toLowerCase() ||
-              pin.currentId.toLowerCase() == lastHighlightedId!.toLowerCase());
+      final bool isLast = (lastHighlightedPinId != null && pin.id == lastHighlightedPinId) ||
+          (lastHighlightedPinId == null &&
+              lastHighlightedId != null &&
+              (pin.rawId.toLowerCase() == lastHighlightedId!.toLowerCase() ||
+                  pin.currentId.toLowerCase() == lastHighlightedId!.toLowerCase()));
 
-      final bool hasCustomId =
-          st != null && st.actualId.isNotEmpty && st.actualId.toLowerCase() != 'brak';
-      final displayId = hasCustomId ? st.actualId : pin.rawId;
+      String resolvedActualId = '';
+      if (st != null &&
+          st.actualId.trim().isNotEmpty &&
+          st.actualId.trim().toLowerCase() != 'brak' &&
+          !st.actualId.trim().toLowerCase().startsWith('brak-nowa')) {
+        resolvedActualId = st.actualId.trim();
+      } else if (pin.currentId.trim().isNotEmpty &&
+          pin.currentId.trim().toLowerCase() != 'brak' &&
+          !pin.currentId.trim().toLowerCase().startsWith('brak-nowa')) {
+        resolvedActualId = pin.currentId.trim();
+      }
+
+      final bool hasCustomId = resolvedActualId.isNotEmpty &&
+          IdUtils.normalizeRaw(resolvedActualId) != IdUtils.normalizeRaw(pin.rawId);
+      final String displayId = hasCustomId ? resolvedActualId : pin.rawId;
 
       if (st != null && st.isDeleted) {
         final delStroke = Paint()
@@ -1202,6 +1339,8 @@ class _PinsOverlayPainter extends CustomPainter {
       final bool hasModule = st?.hasModule ?? false;
       final bool hasCommentOnly =
           st != null && !hasBattery && !hasModule && st.comment.trim().isNotEmpty;
+      final bool isLegacyOrangeMarker =
+          st != null && st.comment.toLowerCase().contains('pomarańcz');
       final bool untouched =
           !hasBattery && !hasModule && !hasCommentOnly && !hasCustomId && !pin.isManualPin;
 
@@ -1209,7 +1348,11 @@ class _PinsOverlayPainter extends CustomPainter {
       Color textColor;
       Color fillTintColor;
 
-      if (untouched) {
+      if (isLegacyOrangeMarker) {
+        borderColor = const Color(0xFFC62828);
+        textColor = const Color(0xFF7F0000);
+        fillTintColor = const Color(0xFFFFEBEE);
+      } else if (untouched) {
         borderColor = const Color(0xFF0D47A1);
         textColor = const Color(0xFF0A2E6E);
         fillTintColor = const Color(0xFFE3F2FD);
@@ -1229,6 +1372,10 @@ class _PinsOverlayPainter extends CustomPainter {
         borderColor = const Color(0xFF1B5E20);
         textColor = const Color(0xFF0D3B12);
         fillTintColor = const Color(0xFFE8F5E9);
+      } else if (hasCustomId) {
+        borderColor = const Color(0xFF00695C);
+        textColor = const Color(0xFF004D40);
+        fillTintColor = const Color(0xFFE0F2F1);
       } else {
         borderColor = const Color(0xFF0D47A1);
         textColor = const Color(0xFF0A2E6E);
@@ -1253,9 +1400,9 @@ class _PinsOverlayPainter extends CustomPainter {
         canvas.drawRect(
           rect,
           Paint()
-            ..color = const Color(0xFF00B8D4)
+            ..color = diagEnabled ? const Color(0xFFFFB300) : const Color(0xFF00B8D4)
             ..style = PaintingStyle.stroke
-            ..strokeWidth = (2.4 / safeZoom).clamp(0.9, 3.5),
+            ..strokeWidth = (2.6 / safeZoom).clamp(1.0, 3.8),
         );
       }
 
