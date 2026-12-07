@@ -10,7 +10,7 @@ class LampPin {
   final double y1;
   final double pageWidth;
   final double pageHeight;
-  final bool isManualPin; // czy dodane ręcznie palcem na mapie
+  final bool isManualPin; // czy dodane ręcznie palcem lub po przeniesieniu na mapie
 
   LampPin({
     this.id,
@@ -27,8 +27,43 @@ class LampPin {
     this.isManualPin = false,
   });
 
+  double get centerX => (x0 + x1) / 2.0;
+  double get centerY => (y0 + y1) / 2.0;
+
   String get displayId =>
-      (currentId.isNotEmpty && currentId.toLowerCase() != 'brak') ? currentId : rawId;
+      (currentId.trim().isNotEmpty && currentId.trim().toLowerCase() != 'brak')
+          ? currentId.trim()
+          : rawId.trim();
+
+  LampPin copyWith({
+    int? id,
+    String? pdfName,
+    int? pageIndex,
+    String? rawId,
+    String? currentId,
+    double? x0,
+    double? y0,
+    double? x1,
+    double? y1,
+    double? pageWidth,
+    double? pageHeight,
+    bool? isManualPin,
+  }) {
+    return LampPin(
+      id: id ?? this.id,
+      pdfName: pdfName ?? this.pdfName,
+      pageIndex: pageIndex ?? this.pageIndex,
+      rawId: rawId ?? this.rawId,
+      currentId: currentId ?? this.currentId,
+      x0: x0 ?? this.x0,
+      y0: y0 ?? this.y0,
+      x1: x1 ?? this.x1,
+      y1: y1 ?? this.y1,
+      pageWidth: pageWidth ?? this.pageWidth,
+      pageHeight: pageHeight ?? this.pageHeight,
+      isManualPin: isManualPin ?? this.isManualPin,
+    );
+  }
 
   Map<String, dynamic> toMap() => {
         'id': id,
@@ -77,6 +112,7 @@ class LampStatus {
   final String photoDriveUrl; // kolumna Weryfikacja zdjęciowa
   final String updatedAt;
   final bool isOutOfBase;
+  final bool hasRelocatedCoords; // czy współrzędne były dodane ręcznie / przeniesione
   final String pdfName; // kolumna Nazwa rysunku
   final int pageIndex;
   final double? pinX;
@@ -98,18 +134,13 @@ class LampStatus {
     this.photoDriveUrl = '',
     this.updatedAt = '',
     this.isOutOfBase = false,
+    this.hasRelocatedCoords = false,
     this.pdfName = '',
     this.pageIndex = 0,
     this.pinX,
     this.pinY,
   });
 
-  /// DELETED -> przekreślona ramka (oprawa zdemontowana)
-  /// BOTH -> fioletowa ramka + czerwony tekst
-  /// BAT -> fioletowa ramka + biały tekst
-  /// MOD -> czerwona ramka + biały tekst
-  /// COMMENT_ONLY -> żółta/pomarańczowa ramka + czarny tekst
-  /// NONE -> brak ramki
   String get visualType {
     if (isDeleted) return 'DELETED';
     if (hasBattery && hasModule) return 'BOTH';
@@ -135,6 +166,7 @@ class LampStatus {
         'photo_drive_url': photoDriveUrl,
         'updated_at': updatedAt,
         'is_out_of_base': isOutOfBase ? 1 : 0,
+        'has_relocated_coords': hasRelocatedCoords ? 1 : 0,
         'pdf_name': pdfName,
         'page_index': pageIndex,
         'pin_x': pinX,
@@ -157,6 +189,7 @@ class LampStatus {
         photoDriveUrl: (m['photo_drive_url'] as String?) ?? '',
         updatedAt: (m['updated_at'] as String?) ?? '',
         isOutOfBase: (m['is_out_of_base'] as int? ?? 0) == 1,
+        hasRelocatedCoords: (m['has_relocated_coords'] as int? ?? 0) == 1,
         pdfName: (m['pdf_name'] as String?) ?? '',
         pageIndex: (m['page_index'] as int?) ?? 0,
         pinX: (m['pin_x'] as num?)?.toDouble(),
@@ -181,6 +214,7 @@ class SyncQueueItem {
   final String photoFileName;
   final String photoTakenAt; // data i godzina wykonania zdjęcia (YYYY-MM-DD HH:mm)
   final bool isOutOfBase;
+  final bool hasRelocatedCoords; // true tylko gdy dodano ręcznie lub przeniesiono
   final String pdfName;
   final int pageIndex;
   final double? pinX;
@@ -205,6 +239,7 @@ class SyncQueueItem {
     required this.photoFileName,
     this.photoTakenAt = '',
     required this.isOutOfBase,
+    this.hasRelocatedCoords = false,
     required this.pdfName,
     required this.pageIndex,
     this.pinX,
@@ -230,6 +265,7 @@ class SyncQueueItem {
         'photo_file_name': photoFileName,
         'photo_taken_at': photoTakenAt,
         'is_out_of_base': isOutOfBase ? 1 : 0,
+        'has_relocated_coords': hasRelocatedCoords ? 1 : 0,
         'pdf_name': pdfName,
         'page_index': pageIndex,
         'pin_x': pinX,
@@ -255,6 +291,7 @@ class SyncQueueItem {
         photoFileName: (m['photo_file_name'] as String?) ?? '',
         photoTakenAt: (m['photo_taken_at'] as String?) ?? '',
         isOutOfBase: (m['is_out_of_base'] as int? ?? 0) == 1,
+        hasRelocatedCoords: (m['has_relocated_coords'] as int? ?? 0) == 1,
         pdfName: (m['pdf_name'] as String?) ?? '',
         pageIndex: (m['page_index'] as int?) ?? 0,
         pinX: (m['pin_x'] as num?)?.toDouble(),
