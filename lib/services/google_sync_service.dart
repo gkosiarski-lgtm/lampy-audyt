@@ -154,13 +154,10 @@ class GoogleSyncService {
     await prefs.remove(_kLastErrorKey);
   }
 
-  /// Wyciąga czytelny znacznik czasu (YYYY-MM-DD HH:mm lub YYYY-MM-DD)
-  /// z nazwy pliku zdjęcia lub ciągu daty bez surowego ISO "T" i mikrosekund.
   static String extractHumanDateTimeFromText(String? input) {
     if (input == null || input.trim().isEmpty) return '';
     final s = input.trim();
 
-    // Wzorzec YYYY-MM-DD_HHmmss lub YYYY-MM-DD_HH-mm-ss lub YYYY-MM-DD_HHmm
     final dtUnderscore = RegExp(
       r'(\d{4}-\d{2}-\d{2})[_\sT](\d{2})[:\-]?(\d{2})(?:[:\-]?\d{2})?',
     ).firstMatch(s);
@@ -168,13 +165,11 @@ class GoogleSyncService {
       return '${dtUnderscore.group(1)} ${dtUnderscore.group(2)}:${dtUnderscore.group(3)}';
     }
 
-    // Wzorzec ISO YYYY-MM-DDTHH:mm...
     final isoMatch = RegExp(r'^(\d{4}-\d{2}-\d{2})[T\s](\d{2}:\d{2})').firstMatch(s);
     if (isoMatch != null) {
       return '${isoMatch.group(1)} ${isoMatch.group(2)}';
     }
 
-    // Sam dzień YYYY-MM-DD (np. w nazwie pliku 2026-11-11_00-15-...)
     final dateOnly = RegExp(r'(?:^|[^0-9])(\d{4}-\d{2}-\d{2})(?:[^0-9]|$)').firstMatch(s);
     if (dateOnly != null) {
       return dateOnly.group(1)!;
@@ -929,3 +924,4 @@ class GoogleSyncService {
     return 'Zapisano współrzędne PDF dla $updatedRows opraw w arkuszu Excel.';
   }
 }
+```[cite: 10]
