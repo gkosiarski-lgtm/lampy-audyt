@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -38,6 +39,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   String? _lastHighlightedId;
   LampPin? _pendingVerifyPin;
   String? _pendingVerifyScannedId;
+  String? _diagInfo;
 
   String? _pendingRelocateBaseId;
   String? _pendingNewLampIdToPlace;
@@ -65,6 +67,22 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     _pdfController.removeListener(_onPdfCameraChanged);
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  String _buildDiagText(LampPin pin) {
+    final page = _pdfController.isReady
+        ? _pdfController.pages.where((pg) => pg.pageNumber == pin.pageIndex + 1).firstOrNull
+        : null;
+    final pdfW = page?.width;
+    final pdfH = page?.height;
+    final ratioW = (pdfW != null && pin.pageWidth > 0) ? (pdfW / pin.pageWidth) : null;
+    final ratioH = (pdfH != null && pin.pageHeight > 0) ? (pdfH / pin.pageHeight) : null;
+
+    return 'ID=${pin.rawId} (man=${pin.isManualPin}) | '
+        'box=(${pin.x0.toStringAsFixed(1)}, ${pin.y0.toStringAsFixed(1)}, ${pin.x1.toStringAsFixed(1)}, ${pin.y1.toStringAsFixed(1)}) | '
+        'dbPage=${pin.pageWidth.toStringAsFixed(1)}x${pin.pageHeight.toStringAsFixed(1)} | '
+        'pdfrxPage=${pdfW?.toStringAsFixed(1) ?? "?"}x${pdfH?.toStringAsFixed(1) ?? "?"} | '
+        'ratio=${ratioW?.toStringAsFixed(3) ?? "?"}x${ratioH?.toStringAsFixed(3) ?? "?"}';
   }
 
   void _stepZoom(double factor) {
@@ -189,9 +207,15 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         _lastHighlightedId = foundPin!.rawId;
         _pendingVerifyPin = openSheetAfter ? null : foundPin;
         _pendingVerifyScannedId = formattedId;
+        _diagInfo = _buildDiagText(foundPin);
       });
 
-      WidgetsBinding.instance.addPostFrameCallback((_) => _zoomToPin(foundPin!));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          setState(() => _diagInfo = _buildDiagText(foundPin!));
+        }
+        _zoomToPin(foundPin!);
+      });
 
       if (openSheetAfter) {
         await _openLampActionSheet(foundPin, prefilledScannedId: formattedId);
@@ -462,6 +486,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         _pendingNewLampIdToPlace = null;
         _pagePins = updatedPins;
         _lastHighlightedId = newId;
+        _diagInfo = _buildDiagText(newPin);
       });
 
       await _openLampActionSheet(newPin, prefilledScannedId: newId);
@@ -549,6 +574,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         _pendingRelocateBaseId = null;
         _pagePins = updatedPins;
         _lastHighlightedId = newPin.rawId;
+        _diagInfo = _buildDiagText(newPin);
       });
 
       await _openLampActionSheet(
@@ -564,6 +590,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       setState(() {
         _lastHighlightedId = closestPin.rawId;
         _pendingVerifyPin = null;
+        _diagInfo = _buildDiagText(closestPin);
       });
       await _openLampActionSheet(closestPin);
     }
@@ -753,6 +780,41 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                     tooltip: 'Skanuj kod z oprawy',
                     onPressed: () => _startScanFlow(openSheetDirect: false),
                     icon: const Icon(Icons.qr_code_scanner),
+                  ),
+                ],
+              ),
+            ),
+
+          if (_diagInfo != null)
+            Container(
+              width: double.infinity,
+              color: Colors.amber.shade100,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: SelectableText(
+                      _diagInfo!,
+                      style: const TextStyle(fontSize: 10.5, fontFamily: 'monospace', color: Colors.black87),
+                    ),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: 'Kopiuj dane diagnostyczne',
+                    icon: const Icon(Icons.copy, size: 15),
+                    onPressed: () async {
+                      await Clipboard.setData(ClipboardData(text: _diagInfo!));
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Skopiowano dane współrzędnych')),
+                      );
+                    },
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: 'Ukryj pasek',
+                    icon: const Icon(Icons.close, size: 15),
+                    onPressed: () => setState(() => _diagInfo = null),
                   ),
                 ],
               ),
