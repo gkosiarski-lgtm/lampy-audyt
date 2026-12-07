@@ -1054,8 +1054,14 @@ class _PinsOverlayPainter extends CustomPainter {
 
     final double padX = (1.4 / safeZoom).clamp(0.4, 2.8);
     final double padY = (0.8 / safeZoom).clamp(0.3, 2.0);
-    final double bgW = tp.width + padX * 2;
-    final double bgH = tp.height + padY * 2;
+    final double bgW = (tp.width + padX * 2).clamp(
+      isVertical ? box.height.abs() : box.width.abs(),
+      double.infinity,
+    );
+    final double bgH = (tp.height + padY * 2).clamp(
+      isVertical ? box.width.abs() : box.height.abs(),
+      double.infinity,
+    );
 
     if (isVertical) {
       canvas.save();
@@ -1064,7 +1070,7 @@ class _PinsOverlayPainter extends CustomPainter {
       final bgRect = Rect.fromCenter(center: Offset.zero, width: bgW, height: bgH);
       canvas.drawRect(
         bgRect,
-        Paint()..color = fillTintColor.withOpacity(prominent ? 0.98 : 0.92),
+        Paint()..color = fillTintColor.withOpacity(1.0),
       );
       canvas.drawRect(
         bgRect,
@@ -1079,7 +1085,7 @@ class _PinsOverlayPainter extends CustomPainter {
       final bgRect = Rect.fromCenter(center: center, width: bgW, height: bgH);
       canvas.drawRect(
         bgRect,
-        Paint()..color = fillTintColor.withOpacity(prominent ? 0.98 : 0.92),
+        Paint()..color = fillTintColor.withOpacity(1.0),
       );
       canvas.drawRect(
         bgRect,
@@ -1125,7 +1131,7 @@ class _PinsOverlayPainter extends CustomPainter {
           ..color = const Color(0xFFD50000)
           ..style = PaintingStyle.stroke
           ..strokeWidth = (3.0 / safeZoom).clamp(0.8, 4.0);
-        canvas.drawRect(rect.inflate(1.0 / safeZoom), Paint()..color = const Color(0xFFFFEBEE).withOpacity(0.85));
+        canvas.drawRect(rect.inflate(1.0 / safeZoom), Paint()..color = const Color(0xFFFFEBEE).withOpacity(1.0));
         canvas.drawRect(rect, delStroke);
         canvas.drawLine(rect.topLeft, rect.bottomRight, delStroke);
         canvas.drawLine(rect.bottomLeft, rect.topRight, delStroke);
@@ -1173,7 +1179,7 @@ class _PinsOverlayPainter extends CustomPainter {
 
       canvas.drawRect(
         rect,
-        Paint()..color = fillTintColor.withOpacity(0.55),
+        Paint()..color = fillTintColor.withOpacity(1.0),
       );
       canvas.drawRect(
         rect,
