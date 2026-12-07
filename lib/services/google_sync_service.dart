@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 import 'package:excel/excel.dart';
 import 'package:google_sign_in/google_sign_in.dart';
@@ -44,7 +45,7 @@ class _SheetColumns {
   final int lastModDate; // Ost.Wym. Mod.
   final int ostWymBat; // Ost.Wym.Bat.
   final int currentMonthBat; // np. XII 26 / XII 2026
-  final List<int> recentMonthCols; // IX 2026, X 2026, XI 2026, XII 26...
+  final List<int> recentMonthCols;
   final int notes; // Uwagi
   final int photoUrl; // Weryfikacja zdjęciowa
   final int batComment; // Komentarz
@@ -446,6 +447,34 @@ class GoogleSyncService {
     return null;
   }
 
+  String _buildPhotoHyperlinkLabel({
+    required String dateOrTime,
+    required String lampId,
+    required String comment,
+    required String fallbackFileName,
+  }) {
+    final cleanDate = dateOrTime.trim();
+    final cleanId = lampId.trim();
+    final cleanComment = comment.trim();
+    final parts = <String>[
+      if (cleanDate.isNotEmpty) cleanDate,
+      if (cleanId.isNotEmpty) cleanId,
+      if (cleanComment.isNotEmpty) cleanComment,
+    ];
+    final joined = parts.join(' | ');
+    final finalText = joined.isNotEmpty
+        ? joined
+        : (fallbackFileName.trim().isNotEmpty ? fallbackFileName.trim() : 'Zdjęcie');
+    return finalText.replaceAll('"', "'");
+  }
+
+  bool _isValidNewActualId(String raw) {
+    final t = raw.trim();
+    if (t.isEmpty) return false;
+    final low = t.toLowerCase();
+    return low != 'brak' && !low.startsWith('brak-nowa') && low != 'brak nowa';
+  }
+
   Future<String> updateDrawingNamesInExcel() async {
     final prefs = await SharedPreferences.getInstance();
     final folderId = prefs.getString('drive_folder_id') ?? '';
@@ -462,7 +491,7 @@ class GoogleSyncService {
     final Map<String, String> idToPdf = {};
     for (final pin in allPins) {
       idToPdf[IdUtils.normalizeRaw(pin.rawId)] = pin.pdfName;
-      if (pin.currentId.isNotEmpty && pin.currentId.toLowerCase() != 'brak') {
+      if (_isValidNewActualId(pin.currentId)) {
         idToPdf[IdUtils.normalizeRaw(pin.currentId)] = pin.pdfName;
       }
     }
@@ -484,7 +513,7 @@ class GoogleSyncService {
         final actVal = cols.actualNumber != -1 ? _cellStr(row, cols.actualNumber) : '';
 
         String? matchedPdf;
-        if (actVal.isNotEmpty && actVal.toLowerCase() != 'brak') {
+        if (_isValidNewActualId(actVal)) {
           matchedPdf = idToPdf[IdUtils.normalizeRaw(actVal)];
         }
         matchedPdf ??= oldVal.isNotEmpty ? idToPdf[IdUtils.normalizeRaw(oldVal)] : null;
@@ -531,6 +560,17 @@ class GoogleSyncService {
     final sheet = excel.tables[sheetName]!;
     final cols = _SheetColumns.resolve(sheet);
 
+    final allPins = await LocalDb.instance.getAllPins();
+    final Set<String> duplicateNormIds = {};
+    final Map<String, int> normCounts = {};
+    for (final pin in allPins) {
+      final k = IdUtils.normalizeRaw(pin.rawId);
+      normCounts[k] = (normCounts[k] ?? 0) + 1;
+    }
+    for (final entry in normCounts.entries) {
+      if (entry.value > 1) duplicateNormIds.add(entry.key);
+    }
+
     int importedCount = 0;
 
     for (int r = 1; r < sheet.maxRows; r++) {
@@ -546,7 +586,7 @@ class GoogleSyncService {
       final extractedBase = IdUtils.extractLampIdFromText(primaryRaw);
       if (extractedBase == null) continue;
 
-      final extractedActual = (actRaw.isNotEmpty && actRaw.toLowerCase() != 'brak')
+      final extractedActual = _isValidNewActualId(actRaw)
           ? (IdUtils.extractLampIdFromText(actRaw) ?? '')
           : '';
 
@@ -606,6 +646,7 @@ class GoogleSyncService {
         author: author,
         photoDriveUrl: photoUrl,
         isOutOfBase: isNewOutOfBase,
+        hasRelocatedCoords: parsedCoords != null,
         pdfName: drawingName,
         pageIndex: parsedCoords?['strona']?.toInt() ?? 0,
         pinX: parsedCoords?['x'],
@@ -640,7 +681,21 @@ class GoogleSyncService {
       }
 
       if (!isDeleted && extractedActual.isNotEmpty && extractedActual != extractedBase) {
-        await LocalDb.instance.updatePinCurrentId(extractedBase, extractedActual);
+        final normBaseKey = IdUtils.normalizeRaw(extractedBase);
+        if (!duplicateNormIds.contains(normBaseKey)) {
+          await LocalDb.instance.updatePinCurrentId(extractedBase, extractedActual);
+        } else if (parsedCoords != null) {
+          final matched = await LocalDb.instance.findPinByAnyId(
+            extractedBase,
+            preferredPdf: drawingName,
+            preferredPage: parsedCoords['strona']?.toInt(),
+            px: parsedCoords['x'],
+            py: parsedCoords['y'],
+          );
+          if (matched != null && matched.id != null) {
+            await LocalDb.instance.updateSpecificPinCurrentId(matched.id!, extractedActual);
+          }
+        }
       }
       importedCount++;
     }
@@ -676,7 +731,7 @@ class GoogleSyncService {
     for (final item in pending) {
       final int? qId = item.id;
       final String baseId = IdUtils.formatMacId(item.baseId.trim());
-      final String actualId = (item.actualId.trim().isNotEmpty && item.actualId.trim().toLowerCase() != 'brak')
+      final String actualId = _isValidNewActualId(item.actualId)
           ? IdUtils.formatMacId(item.actualId.trim())
           : '';
       final String localPhotoPath = item.photoLocalPath.trim();
@@ -724,31 +779,56 @@ class GoogleSyncService {
             );
           } catch (_) {}
           uploadedPhotoUrl = 'https://drive.google.com/file/d/$fileId/view?usp=sharing';
-          uploadedPhotoLabel = drivePhotoName;
         } else {
           uploadedPhotoUrl = createdPhoto.webViewLink ?? '';
-          uploadedPhotoLabel = drivePhotoName;
         }
+
+        uploadedPhotoLabel = _buildPhotoHyperlinkLabel(
+          dateOrTime: photoTimestamp,
+          lampId: actualId.isNotEmpty ? actualId : baseId,
+          comment: item.comment,
+          fallbackFileName: drivePhotoName,
+        );
       }
 
       int targetRow = -1;
       final normBase = IdUtils.normalizeRaw(baseId);
       final normActual = actualId.isNotEmpty ? IdUtils.normalizeRaw(actualId) : '';
 
+      final List<int> candidateRows = [];
       for (int r = 1; r < sheet.maxRows; r++) {
         final row = sheet.row(r);
         final oldVal = cols.oldNumber != -1 ? _cellStr(row, cols.oldNumber) : '';
         final actVal = cols.actualNumber != -1 ? _cellStr(row, cols.actualNumber) : '';
 
+        bool matches = false;
         if (oldVal.isNotEmpty && !oldVal.toLowerCase().contains('brak-nowa') && IdUtils.normalizeRaw(oldVal) == normBase) {
-          targetRow = r;
-          break;
+          matches = true;
         }
-        if (actVal.isNotEmpty && actVal.toLowerCase() != 'brak') {
+        if (!matches && actVal.isNotEmpty && actVal.toLowerCase() != 'brak') {
           final normRowAct = IdUtils.normalizeRaw(actVal);
           if (normRowAct == normBase || (normActual.isNotEmpty && normRowAct == normActual)) {
-            targetRow = r;
-            break;
+            matches = true;
+          }
+        }
+        if (matches) candidateRows.add(r);
+      }
+
+      if (candidateRows.length == 1) {
+        targetRow = candidateRows.first;
+      } else if (candidateRows.length > 1) {
+        targetRow = candidateRows.first;
+        if (item.pinX != null && item.pinY != null && cols.pdfCoords != -1) {
+          double bestDist = double.infinity;
+          for (final r in candidateRows) {
+            final parsed = _parsePdfCoords(_cellStr(sheet.row(r), cols.pdfCoords));
+            if (parsed != null && parsed['x'] != null && parsed['y'] != null) {
+              final d = sqrt(pow(parsed['x']! - item.pinX!, 2) + pow(parsed['y']! - item.pinY!, 2));
+              if (d < bestDist) {
+                bestDist = d;
+                targetRow = r;
+              }
+            }
           }
         }
       }
@@ -803,7 +883,7 @@ class GoogleSyncService {
 
       if (uploadedPhotoUrl.isNotEmpty && cols.photoUrl != -1) {
         final safeLabel = (uploadedPhotoLabel.isNotEmpty ? uploadedPhotoLabel : uploadedPhotoUrl)
-            .replaceAll('"', '');
+            .replaceAll('"', "'");
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.photoUrl, rowIndex: targetRow)).value =
             FormulaCellValue('=HYPERLINK("$uploadedPhotoUrl", "$safeLabel")');
       }
@@ -812,14 +892,27 @@ class GoogleSyncService {
         _setPlainTextCell(sheet, cols.author, targetRow, item.author.trim());
       }
 
-      final pinOnMap = await LocalDb.instance.findPinByAnyId(actualId.isNotEmpty ? actualId : baseId);
-      if (pinOnMap != null && (pinOnMap.isManualPin || item.pinX != null)) {
-        final cx = ((pinOnMap.x0 + pinOnMap.x1) / 2.0).toStringAsFixed(1);
-        final cy = ((pinOnMap.y0 + pinOnMap.y1) / 2.0).toStringAsFixed(1);
-        final w = (pinOnMap.x1 - pinOnMap.x0).abs().toStringAsFixed(1);
-        final h = (pinOnMap.y1 - pinOnMap.y0).abs().toStringAsFixed(1);
-        final coordsStr = 'strona=${pinOnMap.pageIndex}; x=$cx; y=$cy; w=$w; h=$h';
-        _setPlainTextCell(sheet, cols.pdfCoords, targetRow, coordsStr);
+      // Zapis współrzędnych PDF wyłącznie dla opraw ręcznie dodanych lub przeniesionych
+      final bool shouldSaveCoords = item.hasRelocatedCoords || item.isOutOfBase;
+      if (shouldSaveCoords && cols.pdfCoords != -1) {
+        final pinOnMap = await LocalDb.instance.findPinByAnyId(
+          actualId.isNotEmpty ? actualId : baseId,
+          preferredPdf: item.pdfName,
+          preferredPage: item.pageIndex,
+          px: item.pinX,
+          py: item.pinY,
+        );
+        final double? cxVal = pinOnMap != null ? pinOnMap.centerX : item.pinX;
+        final double? cyVal = pinOnMap != null ? pinOnMap.centerY : item.pinY;
+        final double wVal = pinOnMap != null ? (pinOnMap.x1 - pinOnMap.x0).abs() : 20.0;
+        final double hVal = pinOnMap != null ? (pinOnMap.y1 - pinOnMap.y0).abs() : 7.0;
+        final int pgVal = pinOnMap != null ? pinOnMap.pageIndex : item.pageIndex;
+
+        if (cxVal != null && cyVal != null) {
+          final coordsStr =
+              'strona=$pgVal; x=${cxVal.toStringAsFixed(1)}; y=${cyVal.toStringAsFixed(1)}; w=${wVal.toStringAsFixed(1)}; h=${hVal.toStringAsFixed(1)}';
+          _setPlainTextCell(sheet, cols.pdfCoords, targetRow, coordsStr);
+        }
       }
 
       if (qId != null) {
@@ -845,82 +938,5 @@ class GoogleSyncService {
 
     final activeName = prefs.getString('daily_excel_file_name') ?? '';
     return 'Zsynchronizowano $syncedCount zmian do pliku ${activeName.isNotEmpty ? activeName : "Excel"} na Dysku Google.';
-  }
-
-  Future<String> exportAllPinsCoordsToExcel() async {
-    final prefs = await SharedPreferences.getInstance();
-    final folderId = prefs.getString('drive_folder_id') ?? '';
-    final baseExcelId = prefs.getString('base_excel_id') ?? '';
-    if (folderId.isEmpty || baseExcelId.isEmpty) {
-      throw Exception('Wybierz folder oraz plik Excel na Dysku Google w Ustawieniach.');
-    }
-
-    final allPins = await LocalDb.instance.getAllPins();
-    if (allPins.isEmpty) {
-      return 'Brak zaindeksowanych opraw do wyeksportowania.';
-    }
-
-    final Map<String, LampPin> pinByNormId = {};
-    for (final pin in allPins) {
-      pinByNormId.putIfAbsent(IdUtils.normalizeRaw(pin.rawId), () => pin);
-      if (pin.currentId.isNotEmpty && pin.currentId.toLowerCase() != 'brak') {
-        pinByNormId.putIfAbsent(IdUtils.normalizeRaw(pin.currentId), () => pin);
-      }
-    }
-
-    final api = await _getDriveApi();
-    final targetFileId = await _resolveTargetExcelFileId(api, folderId, baseExcelId);
-    final bytes = await _downloadDriveFileBytes(api, targetFileId);
-
-    final excel = Excel.decodeBytes(bytes);
-    final sheetName = excel.tables.keys.first;
-    final sheet = excel.tables[sheetName]!;
-    final cols = _SheetColumns.resolve(sheet);
-
-    if (cols.pdfCoords == -1) {
-      return 'W arkuszu nie znaleziono kolumny "Współrzędne PDF".';
-    }
-
-    int updatedRows = 0;
-    for (int r = 1; r < sheet.maxRows; r++) {
-      final row = sheet.row(r);
-      final oldVal = cols.oldNumber != -1 ? _cellStr(row, cols.oldNumber) : '';
-      final actVal = cols.actualNumber != -1 ? _cellStr(row, cols.actualNumber) : '';
-
-      LampPin? matchedPin;
-      if (actVal.isNotEmpty && actVal.toLowerCase() != 'brak') {
-        matchedPin = pinByNormId[IdUtils.normalizeRaw(actVal)];
-      }
-      matchedPin ??= oldVal.isNotEmpty ? pinByNormId[IdUtils.normalizeRaw(oldVal)] : null;
-      if (matchedPin == null) continue;
-
-      final cx = ((matchedPin.x0 + matchedPin.x1) / 2.0).toStringAsFixed(1);
-      final cy = ((matchedPin.y0 + matchedPin.y1) / 2.0).toStringAsFixed(1);
-      final w = (matchedPin.x1 - matchedPin.x0).abs().toStringAsFixed(1);
-      final h = (matchedPin.y1 - matchedPin.y0).abs().toStringAsFixed(1);
-      final coordsStr = 'strona=${matchedPin.pageIndex}; x=$cx; y=$cy; w=$w; h=$h';
-
-      if (_cellStr(row, cols.pdfCoords) != coordsStr) {
-        _setPlainTextCell(sheet, cols.pdfCoords, r, coordsStr);
-        updatedRows++;
-      }
-      if (cols.drawingName != -1 && _cellStr(row, cols.drawingName).isEmpty) {
-        _setPlainTextCell(sheet, cols.drawingName, r, matchedPin.pdfName);
-      }
-    }
-
-    if (updatedRows > 0) {
-      final encoded = excel.encode();
-      if (encoded != null) {
-        await api.files.update(
-          drive.File(),
-          targetFileId,
-          uploadMedia: drive.Media(Stream.value(Uint8List.fromList(encoded)), encoded.length),
-          supportsAllDrives: true,
-        );
-      }
-    }
-
-    return 'Zapisano współrzędne PDF dla $updatedRows opraw w arkuszu Excel.';
   }
 }
