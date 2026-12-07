@@ -29,10 +29,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _baseExcelName = '';
 
   bool _busy = false;
+  bool _diagEnabled = false;
   String _statusLog = '';
   String _lastErrorLog = '';
   List<String> _loadedPdfs = [];
-  int _pendingCount = 0;
 
   @override
   void initState() {
@@ -104,7 +104,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _loadPrefs() async {
     final prefs = await SharedPreferences.getInstance();
     final pdfs = await _fetchAndSyncLoadedPdfNames(prefs);
-    final pending = await LocalDb.instance.getPendingQueue();
     final errLog = await GoogleSyncService.getLastError();
     if (!mounted) return;
     setState(() {
@@ -115,6 +114,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _baseExcelIdCtrl.text = prefs.getString('base_excel_id') ?? '';
       _baseExcelName = prefs.getString('base_excel_name') ?? '';
       _authorCtrl.text = prefs.getString('author_name') ?? '';
+      _diagEnabled = prefs.getBool('diag_coords_enabled') ?? false;
 
       final double ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
       final double oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
@@ -122,7 +122,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _offsetYCtrl.text = _formatOffset(oy);
 
       _loadedPdfs = pdfs;
-      _pendingCount = pending.length;
       _lastErrorLog = errLog;
     });
   }
@@ -210,6 +209,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _toggleDiagMode(bool val) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('diag_coords_enabled', val);
+    if (!mounted) return;
+    setState(() {
+      _diagEnabled = val;
+      _statusLog = val
+          ? 'Włączono diagnostykę współrzędnych AP na mapie (żółty pasek).'
+          : 'Wyłączono diagnostykę współrzędnych AP na mapie.';
+    });
   }
 
   Future<void> _recordError(Object error, [StackTrace? st]) async {
@@ -370,6 +381,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final prefs = await SharedPreferences.getInstance();
       await _saveOffsetsToPrefs(prefs);
       await prefs.setString('author_name', _authorCtrl.text.trim());
+      await prefs.setBool('diag_coords_enabled', _diagEnabled);
       await _persistDriveSelection(prefs);
 
       final msg = await GoogleSyncService.instance.pullExcelStateToLocal();
@@ -381,46 +393,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (e, st) {
       await _recordError(e, st);
       setState(() => _statusLog = 'Błąd synchronizacji:\n$e');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _flushOfflineQueue() async {
-    setState(() {
-      _busy = true;
-      _statusLog = 'Wysyłanie zaległych zmian i zdjęć na Dysk Google...';
-    });
-    try {
-      final msg = await GoogleSyncService.instance.flushOfflineQueue();
-      final pending = await LocalDb.instance.getPendingQueue();
-      await _clearErrorLog();
-      if (!mounted) return;
-      setState(() {
-        _pendingCount = pending.length;
-        _statusLog = msg;
-      });
-    } catch (e, st) {
-      await _recordError(e, st);
-      setState(() => _statusLog = 'Błąd wysyłania kolejki:\n$e');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _exportAllCoordsToExcel() async {
-    setState(() {
-      _busy = true;
-      _statusLog = 'Zapisywanie współrzędnych wszystkich opraw z PDF do arkusza Excel...';
-    });
-    try {
-      final msg = await GoogleSyncService.instance.exportAllPinsCoordsToExcel();
-      await _clearErrorLog();
-      if (!mounted) return;
-      setState(() => _statusLog = msg);
-    } catch (e, st) {
-      await _recordError(e, st);
-      setState(() => _statusLog = 'Błąd eksportu współrzędnych:\n$e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -579,59 +551,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     icon: const Icon(Icons.picture_as_pdf),
                     label: const Text('Wczytaj pliki PDF (E-01, E-02, E-03...)'),
                   ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Korekta pozycji napisów na mapie PDF (pt):',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 6),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _offsetXCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(signed: true, decimal: true),
-                          decoration: const InputDecoration(
-                            labelText: 'X =',
-                            hintText: '6',
-                            isDense: true,
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: TextField(
-                          controller: _offsetYCtrl,
-                          keyboardType: const TextInputType.numberWithOptions(signed: true, decimal: true),
-                          decoration: const InputDecoration(
-                            labelText: 'Y =',
-                            hintText: '-12',
-                            isDense: true,
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      OutlinedButton.icon(
-                        onPressed: _busy ? null : _saveOffsetsOnly,
-                        icon: const Icon(Icons.save_outlined),
-                        label: const Text('Zapisz X i Y'),
-                      ),
-                      if (_loadedPdfs.isNotEmpty)
-                        OutlinedButton.icon(
-                          onPressed: _busy ? null : _reindexExistingPdfs,
-                          icon: const Icon(Icons.refresh),
-                          label: const Text('Przeindeksuj wczytane PDF po zmianie X / Y'),
-                        ),
-                    ],
-                  ),
                   if (_loadedPdfs.isNotEmpty) ...[
                     const SizedBox(height: 8),
                     Text('Wczytane rzuty (${_loadedPdfs.length}):', style: const TextStyle(fontWeight: FontWeight.w600)),
@@ -738,9 +657,76 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const SizedBox(height: 8),
                   ExpansionTile(
                     tilePadding: EdgeInsets.zero,
-                    title: const Text('Zaawansowane: ręczne ID z linku Dysku Google', style: TextStyle(fontSize: 13)),
+                    title: const Text('Zaawansowane', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
                     children: [
                       const SizedBox(height: 6),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Diagnostyka współrzędnych AP na mapie', style: TextStyle(fontSize: 13)),
+                        subtitle: const Text('Pokazuje żółtą belkę z koordynatami oprawy na mapie', style: TextStyle(fontSize: 11)),
+                        value: _diagEnabled,
+                        onChanged: _busy ? null : _toggleDiagMode,
+                      ),
+                      const Divider(height: 16),
+                      const Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'Korekta pozycji napisów na mapie PDF (X, Y):',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _offsetXCtrl,
+                              keyboardType: const TextInputType.numberWithOptions(signed: true, decimal: true),
+                              decoration: const InputDecoration(
+                                labelText: 'X =',
+                                hintText: '2.5',
+                                isDense: true,
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: TextField(
+                              controller: _offsetYCtrl,
+                              keyboardType: const TextInputType.numberWithOptions(signed: true, decimal: true),
+                              decoration: const InputDecoration(
+                                labelText: 'Y =',
+                                hintText: '-16',
+                                isDense: true,
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: _busy ? null : _saveOffsetsOnly,
+                              icon: const Icon(Icons.save_outlined),
+                              label: const Text('Zapisz X i Y'),
+                            ),
+                            if (_loadedPdfs.isNotEmpty)
+                              OutlinedButton.icon(
+                                onPressed: _busy ? null : _reindexExistingPdfs,
+                                icon: const Icon(Icons.refresh),
+                                label: const Text('Przeindeksuj wczytane PDF po zmianie X / Y'),
+                              ),
+                          ],
+                        ),
+                      ),
+                      const Divider(height: 20),
                       TextField(
                         controller: _folderIdCtrl,
                         decoration: const InputDecoration(
@@ -774,24 +760,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       onPressed: _busy ? null : _saveAndSync,
                       icon: const Icon(Icons.cloud_download),
                       label: const Text('ZAPISZ USTAWIENIA I POBIERZ STAN Z EXCELA'),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      onPressed: _busy ? null : _flushOfflineQueue,
-                      icon: const Icon(Icons.cloud_upload),
-                      label: Text('WYŚLIJ ZMIANY OFFLINE DO EXCELA ($_pendingCount w kolejce)'),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      onPressed: _busy ? null : _exportAllCoordsToExcel,
-                      icon: const Icon(Icons.pin_drop_outlined),
-                      label: const Text('ZAPISZ WSPÓŁRZĘDNE PDF DO EXCELA'),
                     ),
                   ),
                 ],
