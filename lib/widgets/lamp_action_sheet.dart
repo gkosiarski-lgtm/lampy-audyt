@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
@@ -144,10 +145,10 @@ class _LampActionSheetState extends State<LampActionSheet> {
   }
 
   Future<void> _tryLoadDrivePhoto(String driveUrl) async {
-    if (_loadingRemotePhoto) return;
+    if (_loadingRemotePhoto || driveUrl.trim().isEmpty) return;
     setState(() => _loadingRemotePhoto = true);
     try {
-      final bytes = await GoogleSyncService.instance.downloadPhotoBytesByUrl(driveUrl);
+      final bytes = await GoogleSyncService.instance.downloadPhotoBytesByUrlOrName(driveUrl);
       if (mounted && bytes != null && bytes.isNotEmpty) {
         setState(() => _remotePhotoBytes = bytes);
       }
@@ -264,7 +265,21 @@ class _LampActionSheetState extends State<LampActionSheet> {
                                 const SizedBox(height: 6),
                                 SelectableText(
                                   driveUrl,
+                                  textAlign: TextAlign.center,
                                   style: const TextStyle(color: Colors.lightBlueAccent, fontSize: 12),
+                                ),
+                                const SizedBox(height: 10),
+                                OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(foregroundColor: Colors.white),
+                                  icon: const Icon(Icons.copy, size: 16),
+                                  label: const Text('Kopiuj link / nazwę'),
+                                  onPressed: () async {
+                                    await Clipboard.setData(ClipboardData(text: driveUrl));
+                                    if (!ctx.mounted) return;
+                                    ScaffoldMessenger.of(ctx).showSnackBar(
+                                      const SnackBar(content: Text('Skopiowano do schowka')),
+                                    );
+                                  },
                                 ),
                               ],
                             ),
