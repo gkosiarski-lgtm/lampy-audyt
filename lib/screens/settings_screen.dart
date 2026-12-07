@@ -20,6 +20,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _folderIdCtrl = TextEditingController();
   final _photosFolderIdCtrl = TextEditingController();
   final _baseExcelIdCtrl = TextEditingController();
+  final _offsetXCtrl = TextEditingController();
+  final _offsetYCtrl = TextEditingController();
 
   String _folderName = '';
   String _photosFolderName = '';
@@ -43,7 +45,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _folderIdCtrl.dispose();
     _photosFolderIdCtrl.dispose();
     _baseExcelIdCtrl.dispose();
+    _offsetXCtrl.dispose();
+    _offsetYCtrl.dispose();
     super.dispose();
+  }
+
+  double _parseOffset(String raw, double fallback) {
+    final normalized = raw.trim().replaceAll(',', '.');
+    return double.tryParse(normalized) ?? fallback;
+  }
+
+  String _formatOffset(double value) {
+    return value.toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '');
+  }
+
+  Future<void> _saveOffsetsToPrefs(SharedPreferences prefs) async {
+    final ox = _parseOffset(_offsetXCtrl.text, PdfIndexerService.defaultOffsetX);
+    final oy = _parseOffset(_offsetYCtrl.text, PdfIndexerService.defaultOffsetY);
+    _offsetXCtrl.text = _formatOffset(ox);
+    _offsetYCtrl.text = _formatOffset(oy);
+    await prefs.setDouble('pdf_offset_x', ox);
+    await prefs.setDouble('pdf_offset_y', oy);
   }
 
   Future<void> _recordError(Object error, StackTrace stack) async {
@@ -57,11 +79,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _loadPrefs() async {
     final prefs = await SharedPreferences.getInstance();
     final savedErr = await GoogleSyncService.getLastError();
+    final ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
+    final oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
     setState(() {
       _authorCtrl.text = prefs.getString('author_name') ?? '';
       _folderIdCtrl.text = prefs.getString('drive_folder_id') ?? '';
       _photosFolderIdCtrl.text = prefs.getString('photos_folder_id') ?? '';
       _baseExcelIdCtrl.text = prefs.getString('base_excel_id') ?? '';
+      _offsetXCtrl.text = _formatOffset(ox);
+      _offsetYCtrl.text = _formatOffset(oy);
       _folderName = prefs.getString('drive_folder_name') ?? '';
       _photosFolderName = prefs.getString('photos_folder_name') ?? '';
       _baseExcelName = prefs.getString('base_excel_name') ?? '';
@@ -284,6 +310,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
 
     try {
+      final prefs = await SharedPreferences.getInstance();
+      await _saveOffsetsToPrefs(prefs);
+      final ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
+      final oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
+
       final appDir = await getApplicationDocumentsDirectory();
       final pdfDir = Directory(p.join(appDir.path, 'rzuty_pdf'));
       if (!pdfDir.existsSync()) pdfDir.createSync(recursive: true);
@@ -300,26 +331,82 @@ class _SettingsScreenState extends State<SettingsScreen> {
         await _cleanupLegacyTiles(pdfDir.path, f.name);
 
         if (!mounted) return;
-        setState(() => _statusLog = 'Krok 2/2 (${i + 1}/${res.files.length}): Indeksowanie numerów w ${f.name}...');
+        setState(() => _statusLog = 'Krok 2/2 (${i + 1}/${res.files.length}): Indeksowanie numerów w ${f.name} (X=$ox, Y=$oy)...');
         await Future.delayed(const Duration(milliseconds: 30));
 
-        final int count = await PdfIndexerService.indexPdfFile(destPath, f.name);
+        final int count = await PdfIndexerService.indexPdfFile(
+          destPath,
+          f.name,
+          offsetX: ox,
+          offsetY: oy,
+        );
         totalPins += count;
 
         if (!names.contains(f.name)) names.add(f.name);
       }
 
-      final prefs = await SharedPreferences.getInstance();
       await prefs.setStringList('loaded_pdfs', names);
 
       if (!mounted) return;
       setState(() {
         _loadedPdfs = names;
-        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw. Rzuty będą renderowane natywnie z PDF.';
+        _statusLog = 'Gotowe! Zaindeksowano $totalPins etykiet opraw (X=$ox, Y=$oy).';
       });
     } catch (e, st) {
       await _recordError(e, st);
       if (mounted) setState(() => _statusLog = 'Błąd przetwarzania PDF: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _reindexSavedPdfPlans() async {
+    if (_loadedPdfs.isEmpty) return;
+
+    setState(() {
+      _busy = true;
+      _statusLog = 'Ponowne indeksowanie zapisanych plików PDF...';
+    });
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await _saveOffsetsToPrefs(prefs);
+      final ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
+      final oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
+
+      final appDir = await getApplicationDocumentsDirectory();
+      final pdfDir = Directory(p.join(appDir.path, 'rzuty_pdf'));
+      int totalPins = 0;
+      int reindexedFiles = 0;
+
+      for (int i = 0; i < _loadedPdfs.length; i++) {
+        final name = _loadedPdfs[i];
+        final file = File(p.join(pdfDir.path, name));
+        if (!file.existsSync()) continue;
+
+        if (!mounted) return;
+        setState(() => _statusLog = 'Indeksowanie (${i + 1}/${_loadedPdfs.length}): $name (X=$ox, Y=$oy)...');
+        await Future.delayed(const Duration(milliseconds: 20));
+
+        final int count = await PdfIndexerService.indexPdfFile(
+          file.path,
+          name,
+          offsetX: ox,
+          offsetY: oy,
+        );
+        totalPins += count;
+        reindexedFiles++;
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _statusLog = reindexedFiles > 0
+            ? 'Przeindeksowano $reindexedFiles plików ($totalPins etykiet) z X=$ox, Y=$oy.'
+            : 'Nie znaleziono zapisanych plików PDF — użyj "Dodaj / Przeindeksuj pliki PDF".';
+      });
+    } catch (e, st) {
+      await _recordError(e, st);
+      if (mounted) setState(() => _statusLog = 'Błąd ponownego indeksowania PDF: $e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -333,6 +420,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     try {
       final prefs = await SharedPreferences.getInstance();
+      await _saveOffsetsToPrefs(prefs);
       await prefs.setString('author_name', _authorCtrl.text.trim());
       await prefs.setString('drive_folder_id', _folderIdCtrl.text.trim());
       await prefs.setString(
@@ -383,11 +471,62 @@ class _SettingsScreenState extends State<SettingsScreen> {
             icon: const Icon(Icons.picture_as_pdf),
             label: const Text('Dodaj / Przeindeksuj pliki PDF'),
           ),
-          if (_loadedPdfs.isNotEmpty)
+          if (_loadedPdfs.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _reindexSavedPdfPlans,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Przeindeksuj wczytane PDF po zmianie X / Y'),
+            ),
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Text('Wczytane rzuty: ${_loadedPdfs.join(", ")}', style: const TextStyle(color: Colors.green)),
             ),
+          ],
+          const SizedBox(height: 14),
+
+          const Text('Korekta położenia ramek na PDF (w punktach)', style: TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _offsetXCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(signed: true, decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'X =',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextField(
+                  controller: _offsetYCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(signed: true, decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Y =',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              IconButton(
+                tooltip: 'Przywróć domyślne (X=2.5, Y=-16)',
+                onPressed: _busy
+                    ? null
+                    : () {
+                        setState(() {
+                          _offsetXCtrl.text = _formatOffset(PdfIndexerService.defaultOffsetX);
+                          _offsetYCtrl.text = _formatOffset(PdfIndexerService.defaultOffsetY);
+                        });
+                      },
+                icon: const Icon(Icons.restore),
+              ),
+            ],
+          ),
           const SizedBox(height: 18),
 
           const Text('3. Konto Google Drive (Twoja przestrzeń Google One)', style: TextStyle(fontWeight: FontWeight.bold)),
