@@ -1,6 +1,5 @@
 import 'dart:io';
 import 'dart:math';
-import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -1264,78 +1263,13 @@ class _PinsOverlayPainter extends CustomPainter {
     this.diagEnabled = false,
   });
 
-  String _statusBadgeText({
-    required String displayId,
-    required bool hasBattery,
-    required bool hasModule,
-    required bool hasCommentOnly,
-  }) {
-    if (hasBattery && hasModule) return '$displayId • BAT+MOD';
-    if (hasModule) return '$displayId • MOD';
-    if (hasBattery) return '$displayId • BAT';
-    if (hasCommentOnly) return '$displayId • UW';
-    return displayId;
-  }
-
-  void _drawFittedTextInsideBox({
-    required Canvas canvas,
-    required String text,
-    required Rect box,
-    required bool isVertical,
-    required Color textColor,
-  }) {
-    if (text.trim().isEmpty || box.width <= 0 || box.height <= 0) return;
-
-    final double alongSpan = isVertical ? box.height : box.width;
-    final double acrossSpan = isVertical ? box.width : box.height;
-    if (alongSpan < 4.0 || acrossSpan < 3.0) return;
-
-    final int len = text.trim().length;
-    final double maxByAcross = acrossSpan * 0.82;
-    final double maxByAlong = alongSpan / (len * 0.58);
-    final double fontSize = (maxByAcross < maxByAlong ? maxByAcross : maxByAlong).clamp(2.0, 24.0);
-
-    final tp = TextPainter(
-      text: TextSpan(
-        text: text,
-        style: TextStyle(
-          color: textColor,
-          fontSize: fontSize,
-          fontWeight: FontWeight.w800,
-          height: 1.0,
-          letterSpacing: -0.15,
-        ),
-      ),
-      textDirection: ui.TextDirection.ltr,
-      textAlign: TextAlign.center,
-      maxLines: 1,
-    )..layout(maxWidth: alongSpan * 1.15);
-
-    canvas.save();
-    canvas.clipRect(box);
-    if (isVertical) {
-      canvas.translate(box.center.dx, box.center.dy);
-      canvas.rotate(-1.57079632679);
-      tp.paint(canvas, Offset(-tp.width / 2.0, -tp.height / 2.0));
-    } else {
-      tp.paint(
-        canvas,
-        Offset(
-          box.center.dx - tp.width / 2.0,
-          box.center.dy - tp.height / 2.0,
-        ),
-      );
-    }
-    canvas.restore();
-  }
-
   @override
   void paint(Canvas canvas, Size size) {
     final safeZoom = zoom.clamp(1.0, 24.0);
-    final Paint fillPaint = Paint();
     final Paint strokePaint = Paint()..style = PaintingStyle.stroke;
     final Paint highlightPaint = Paint()..style = PaintingStyle.stroke;
     final Paint delStroke = Paint()..style = PaintingStyle.stroke;
+    final Paint dotPaint = Paint()..style = PaintingStyle.fill;
 
     for (final pin in pins) {
       final key = '${pin.id ?? -1}|${pin.rawId.toLowerCase()}|${pin.centerX.toStringAsFixed(1)}|${pin.centerY.toStringAsFixed(1)}';
@@ -1351,7 +1285,6 @@ class _PinsOverlayPainter extends CustomPainter {
       final rect = Rect.fromLTRB(left, top, right, bottom);
       if (rect.width <= 0 || rect.height <= 0) continue;
 
-      final bool isVertical = rect.height > (rect.width * 1.2);
       final bool isLast = (lastHighlightedPinId != null && pin.id == lastHighlightedPinId) ||
           (lastHighlightedPinId == null &&
               lastHighlightedId != null &&
@@ -1372,8 +1305,6 @@ class _PinsOverlayPainter extends CustomPainter {
 
       final bool hasCustomId = resolvedActualId.isNotEmpty &&
           IdUtils.normalizeRaw(resolvedActualId) != IdUtils.normalizeRaw(pin.rawId);
-      final String displayId = hasCustomId ? resolvedActualId : pin.rawId;
-
       final bool hasBattery = st?.hasBattery ?? false;
       final bool hasModule = st?.hasModule ?? false;
       final bool hasCommentOnly =
@@ -1381,12 +1312,11 @@ class _PinsOverlayPainter extends CustomPainter {
       final bool hasAnyAction =
           (st != null && st.isDeleted) || hasBattery || hasModule || hasCommentOnly || hasCustomId || pin.isManualPin;
 
-      // Pomijamy duże napisy na planie (np. pomarańczowe / inne opisy), jeśli nie mają akcji ani podświetlenia
       final double rawWidthPt = (pin.x1 - pin.x0).abs();
       final double rawHeightPt = (pin.y1 - pin.y0).abs();
-      final bool looksLikeLargeOrangeOrOtherText =
+      final bool isOversizedPlanText =
           !hasAnyAction && !isLast && (rawWidthPt > 75.0 || rawHeightPt > 75.0);
-      if (looksLikeLargeOrangeOrOtherText) {
+      if (isOversizedPlanText) {
         continue;
       }
 
@@ -1394,81 +1324,50 @@ class _PinsOverlayPainter extends CustomPainter {
         delStroke
           ..color = const Color(0xFFD50000)
           ..strokeWidth = (2.0 / safeZoom).clamp(0.7, 3.0);
-        fillPaint.color = const Color(0xFFFFEBEE);
-        canvas.drawRect(rect, fillPaint);
         canvas.drawRect(rect, delStroke);
         canvas.drawLine(rect.topLeft, rect.bottomRight, delStroke);
         canvas.drawLine(rect.bottomLeft, rect.topRight, delStroke);
         continue;
       }
 
-      final bool untouched = !hasAnyAction;
-
-      Color borderColor;
-      Color textColor;
-      Color fillTintColor;
-
-      if (untouched) {
-        borderColor = const Color(0xFF0D47A1);
-        textColor = const Color(0xFF0A2E6E);
-        fillTintColor = const Color(0xFFE3F2FD);
-      } else if (hasBattery && hasModule) {
-        borderColor = const Color(0xFF8E24AA);
-        textColor = const Color(0xFF4A148C);
-        fillTintColor = const Color(0xFFF3E5F5);
-      } else if (hasModule) {
-        borderColor = const Color(0xFFAD1457);
-        textColor = const Color(0xFF880E4F);
-        fillTintColor = const Color(0xFFFCE4EC);
-      } else if (hasBattery) {
-        borderColor = const Color(0xFF6A1B9A);
-        textColor = const Color(0xFF38006B);
-        fillTintColor = const Color(0xFFEDE7F6);
-      } else if (hasCommentOnly) {
-        borderColor = const Color(0xFF1B5E20);
-        textColor = const Color(0xFF0D3B12);
-        fillTintColor = const Color(0xFFE8F5E9);
-      } else if (hasCustomId) {
-        borderColor = const Color(0xFF00695C);
-        textColor = const Color(0xFF004D40);
-        fillTintColor = const Color(0xFFE0F2F1);
-      } else {
-        borderColor = const Color(0xFF0D47A1);
-        textColor = const Color(0xFF0A2E6E);
-        fillTintColor = const Color(0xFFE3F2FD);
+      if (!hasAnyAction && !isLast) {
+        continue;
       }
 
-      final double strokeW = ((untouched ? 1.6 : 2.2) / safeZoom).clamp(0.6, 3.0);
+      Color borderColor;
+      if (hasBattery && hasModule) {
+        borderColor = const Color(0xFF8E24AA);
+      } else if (hasModule) {
+        borderColor = const Color(0xFFD32F2F);
+      } else if (hasBattery) {
+        borderColor = const Color(0xFF6A1B9A);
+      } else if (hasCommentOnly) {
+        borderColor = const Color(0xFF2E7D32);
+      } else if (hasCustomId) {
+        borderColor = const Color(0xFF00796B);
+      } else {
+        borderColor = const Color(0xFF1565C0);
+      }
 
-      fillPaint.color = fillTintColor;
-      strokePaint
-        ..color = borderColor
-        ..strokeWidth = strokeW;
+      if (hasAnyAction) {
+        strokePaint
+          ..color = borderColor
+          ..strokeWidth = (2.0 / safeZoom).clamp(0.7, 3.0);
+        canvas.drawRect(rect, strokePaint);
 
-      canvas.drawRect(rect, fillPaint);
-      canvas.drawRect(rect, strokePaint);
+        if (pin.isManualPin) {
+          dotPaint.color = borderColor;
+          final double r = (2.6 / safeZoom).clamp(1.2, 4.0);
+          canvas.drawCircle(rect.center, r, dotPaint);
+        }
+      }
 
       if (isLast) {
         highlightPaint
           ..color = diagEnabled ? const Color(0xFFFFB300) : const Color(0xFF00B8D4)
           ..strokeWidth = (2.6 / safeZoom).clamp(1.0, 3.8);
-        canvas.drawRect(rect, highlightPaint);
+        canvas.drawRect(rect.inflate((2.0 / safeZoom).clamp(0.8, 3.0)), highlightPaint);
       }
-
-      final labelText = _statusBadgeText(
-        displayId: displayId,
-        hasBattery: hasBattery,
-        hasModule: hasModule,
-        hasCommentOnly: hasCommentOnly,
-      );
-
-      _drawFittedTextInsideBox(
-        canvas: canvas,
-        text: labelText,
-        box: rect,
-        isVertical: isVertical,
-        textColor: textColor,
-      );
     }
   }
 
