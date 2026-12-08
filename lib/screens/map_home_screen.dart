@@ -36,6 +36,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   bool _deleteMode = false;
   bool _diagEnabled = false;
+  String _lampMask = IdUtils.defaultLampMask;
   final TextEditingController _searchCtrl = TextEditingController();
 
   int? _lastHighlightedPinId;
@@ -46,6 +47,16 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   String? _pendingRelocateBaseId;
   String? _pendingNewLampIdToPlace;
+
+  // Stan weryfikacji duplikatów na mapie
+  List<LampPin> _dupQueue = [];
+  int _dupIndex = 0;
+  final List<LampPin> _dupGoodPins = [];
+  final List<LampPin> _dupBadPins = [];
+  bool _dupSummaryOpen = false;
+  bool _awaitingNewLocForRejectedDup = false;
+  String? _dupOriginalBaseId;
+  String? _dupNewActualId;
 
   final PdfViewerController _pdfController = PdfViewerController();
   double _currentZoom = 1.0;
@@ -116,7 +127,15 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         if (st.pdfName.isNotEmpty) {
           score += (st.pdfName.toLowerCase() == pin.pdfName.toLowerCase()) ? 0.0 : 5000.0;
         }
-        if (st.pinX != null && st.pinY != null) {
+        final pts = GoogleSyncService.parseAllPdfCoords(st.coordsRaw);
+        if (pts.isNotEmpty) {
+          double minPtDist = double.infinity;
+          for (final pt in pts) {
+            final d = sqrt(pow(pt.x - pin.centerX, 2) + pow(pt.y - pin.centerY, 2));
+            if (d < minPtDist) minPtDist = d;
+          }
+          score += minPtDist;
+        } else if (st.pinX != null && st.pinY != null) {
           score += sqrt(pow(st.pinX! - pin.centerX, 2) + pow(st.pinY! - pin.centerY, 2));
         } else {
           score += 500.0;
@@ -263,6 +282,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   Future<void> _reloadAll() async {
     final prefs = await SharedPreferences.getInstance();
     final diagPref = prefs.getBool('diag_coords_enabled') ?? false;
+    final maskPref = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
     final appDir = await getApplicationDocumentsDirectory();
     final combinedSet = <String>{};
 
@@ -315,6 +335,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     if (!mounted) return;
     setState(() {
       _diagEnabled = diagPref;
+      _lampMask = maskPref;
       if (!_diagEnabled) _diagInfo = null;
       _pdfNames = pdfs;
       _selectedPdf = selectedPdfNext;
@@ -362,7 +383,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     final clean = rawQuery.trim();
     if (clean.isEmpty) return;
 
-    final formattedId = IdUtils.formatMacId(clean);
+    final formattedId = IdUtils.formatMacId(clean, mask: _lampMask);
     LampPin? foundPin = await LocalDb.instance.findPinByAnyId(
       formattedId,
       preferredPdf: _selectedPdf,
@@ -370,12 +391,12 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     );
 
     if (foundPin == null) {
-      final qLower = clean.toLowerCase().replaceAll('-', '');
+      final qLower = IdUtils.normalizeRaw(clean).toLowerCase();
       for (final pin in _pagePins) {
         final st = _resolveStatusForPin(pin);
-        final rNorm = pin.rawId.toLowerCase().replaceAll('-', '');
-        final cNorm = pin.currentId.toLowerCase().replaceAll('-', '');
-        final sNorm = (st?.actualId ?? '').toLowerCase().replaceAll('-', '');
+        final rNorm = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
+        final cNorm = IdUtils.normalizeRaw(pin.currentId).toLowerCase();
+        final sNorm = IdUtils.normalizeRaw(st?.actualId ?? '').toLowerCase();
         if (rNorm.contains(qLower) || cNorm.contains(qLower) || sNorm.contains(qLower)) {
           foundPin = pin;
           break;
@@ -504,6 +525,143 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     return rectHitPin ?? nearestPin;
   }
 
+  void _startDuplicateVerification(List<LampPin> pins, {String? newActualId}) {
+    if (pins.isEmpty) return;
+    setState(() {
+      _dupQueue = List<LampPin>.from(pins);
+      _dupIndex = 0;
+      _dupGoodPins.clear();
+      _dupBadPins.clear();
+      _dupSummaryOpen = false;
+      _awaitingNewLocForRejectedDup = false;
+      _dupOriginalBaseId = pins.first.rawId;
+      _dupNewActualId = newActualId;
+      _lastHighlightedPinId = pins.first.id;
+      _lastHighlightedId = pins.first.rawId;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _zoomToPin(pins.first));
+  }
+
+  void _cancelDuplicateVerification() {
+    setState(() {
+      _dupQueue = [];
+      _dupIndex = 0;
+      _dupGoodPins.clear();
+      _dupBadPins.clear();
+      _dupSummaryOpen = false;
+      _awaitingNewLocForRejectedDup = false;
+      _dupOriginalBaseId = null;
+      _dupNewActualId = null;
+    });
+  }
+
+  void _recordDupDecision({required bool isGood}) {
+    if (_dupIndex >= _dupQueue.length) return;
+    final current = _dupQueue[_dupIndex];
+    setState(() {
+      if (isGood) {
+        _dupGoodPins.add(current);
+      } else {
+        _dupBadPins.add(current);
+      }
+      if (_dupIndex + 1 < _dupQueue.length) {
+        _dupIndex++;
+        final nextPin = _dupQueue[_dupIndex];
+        _lastHighlightedPinId = nextPin.id;
+        _lastHighlightedId = nextPin.rawId;
+        WidgetsBinding.instance.addPostFrameCallback((_) => _zoomToPin(nextPin));
+      } else {
+        _dupSummaryOpen = true;
+      }
+    });
+  }
+
+  Future<void> _confirmDuplicateVerification() async {
+    if (_dupGoodPins.isEmpty) {
+      // Wszystkie odrzucone -> przejście do wskazania nowej lokalizacji
+      setState(() {
+        _dupSummaryOpen = false;
+        _awaitingNewLocForRejectedDup = true;
+      });
+      return;
+    }
+
+    final prefs = await SharedPreferences.getInstance();
+    final author = prefs.getString('author_name') ?? '';
+    final now = DateTime.now();
+    final stamp = DateFormat('yyyy-MM-dd HH:mm').format(now);
+    final baseId = IdUtils.formatMacId(
+      _dupOriginalBaseId ?? _dupGoodPins.first.rawId,
+      mask: _lampMask,
+    );
+
+    for (int i = 0; i < _dupGoodPins.length; i++) {
+      final gp = _dupGoodPins[i];
+      final existing = _resolveStatusForPin(gp);
+      final entry = GoogleSyncService.formatShortCoordEntry(gp.pdfName, gp.centerX, gp.centerY);
+      final mergedCoords = GoogleSyncService.mergeCoordEntries(existing?.coordsRaw ?? '', entry);
+
+      final st = LampStatus(
+        baseId: baseId,
+        actualId: existing?.actualId ?? '',
+        hasBattery: existing?.hasBattery ?? false,
+        batteryCapacity: existing?.batteryCapacity ?? '',
+        batteryTech: existing?.batteryTech ?? '',
+        hasModule: existing?.hasModule ?? false,
+        moduleSpec: existing?.moduleSpec ?? '',
+        isDeleted: existing?.isDeleted ?? false,
+        deletedAt: existing?.deletedAt ?? '',
+        comment: existing?.comment ?? '',
+        author: author,
+        photoLocalPath: existing?.photoLocalPath ?? '',
+        photoDriveUrl: existing?.photoDriveUrl ?? '',
+        isOutOfBase: existing?.isOutOfBase ?? false,
+        hasRelocatedCoords: true,
+        coordsRaw: mergedCoords,
+        pdfName: gp.pdfName,
+        pageIndex: gp.pageIndex,
+        pinX: gp.centerX,
+        pinY: gp.centerY,
+        updatedAt: stamp,
+      );
+      await LocalDb.instance.upsertStatus(st);
+
+      await LocalDb.instance.enqueueAction(
+        SyncQueueItem(
+          baseId: baseId,
+          actualId: st.actualId,
+          hasBattery: st.hasBattery,
+          batteryCapacity: st.batteryCapacity,
+          batteryTech: st.batteryTech,
+          hasModule: st.hasModule,
+          moduleSpec: st.moduleSpec,
+          isDeleted: st.isDeleted,
+          deletedAt: st.deletedAt,
+          comment: st.comment,
+          author: author,
+          photoLocalPath: '',
+          photoFileName: '',
+          photoTakenAt: stamp,
+          isOutOfBase: st.isOutOfBase,
+          hasRelocatedCoords: true,
+          coordsEntry: entry,
+          appendCoords: i > 0,
+          addNewExcelRow: false,
+          pdfName: gp.pdfName,
+          pageIndex: gp.pageIndex,
+          pinX: gp.centerX,
+          pinY: gp.centerY,
+          createdAt: now.toIso8601String(),
+          synced: 0,
+        ),
+      );
+    }
+
+    _cancelDuplicateVerification();
+    await _reloadAll();
+    GoogleSyncService.instance.flushOfflineQueue().then((_) => _reloadAll()).catchError((_) {});
+  }
+
   Future<void> _markPinDeletedWithTrace(LampPin pin) async {
     final confirm = await showDialog<bool>(
       context: context,
@@ -530,10 +688,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     final now = DateTime.now();
     final stamp = DateFormat('yyyy-MM-dd HH:mm').format(now);
     final existing = _resolveStatusForPin(pin);
-    final bool isRelocated = pin.isManualPin || (existing?.hasRelocatedCoords ?? false);
+    final bool isRelocated = true;
+    final entry = GoogleSyncService.formatShortCoordEntry(pin.pdfName, pin.centerX, pin.centerY);
 
     final status = LampStatus(
-      baseId: IdUtils.formatMacId(pin.rawId),
+      baseId: IdUtils.formatMacId(pin.rawId, mask: _lampMask),
       actualId: existing?.actualId ?? '',
       hasBattery: existing?.hasBattery ?? false,
       batteryCapacity: existing?.batteryCapacity ?? '',
@@ -548,6 +707,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       photoDriveUrl: existing?.photoDriveUrl ?? '',
       isOutOfBase: pin.isManualPin || (existing?.isOutOfBase ?? false),
       hasRelocatedCoords: isRelocated,
+      coordsRaw: GoogleSyncService.mergeCoordEntries(existing?.coordsRaw ?? '', entry),
       pdfName: pin.pdfName,
       pageIndex: pin.pageIndex,
       pinX: pin.centerX,
@@ -574,6 +734,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         photoTakenAt: stamp,
         isOutOfBase: status.isOutOfBase,
         hasRelocatedCoords: isRelocated,
+        coordsEntry: entry,
+        appendCoords: false,
+        addNewExcelRow: false,
         pdfName: pin.pdfName,
         pageIndex: pin.pageIndex,
         pinX: pin.centerX,
@@ -644,8 +807,155 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       return;
     }
 
+    // Tryb aktywnej weryfikacji duplikatów: dotknięcie na planie otwiera menu kontekstowe
+    if (_dupQueue.isNotEmpty && !_dupSummaryOpen && !_awaitingNewLocForRejectedDup) {
+      final activeDup = _dupQueue[_dupIndex];
+      final choice = await showModalBottomSheet<String>(
+        context: context,
+        builder: (ctx) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                title: Text(
+                  'Duplikat ${_dupIndex + 1}/${_dupQueue.length}: ${activeDup.rawId}',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                subtitle: Text('Rysunek: ${activeDup.pdfName}'),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.check_circle, color: Colors.green),
+                title: const Text('Dobra lokalizacja'),
+                subtitle: const Text('Zapisuje koordynaty tego wystąpienia'),
+                onTap: () => Navigator.of(ctx).pop('good'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.help_outline, color: Colors.orange),
+                title: const Text('Błędna lokalizacja'),
+                subtitle: const Text('Nie zapisuje koordynatów ani nie skreśla'),
+                onTap: () => Navigator.of(ctx).pop('bad'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.close),
+                title: const Text('Anuluj weryfikację'),
+                onTap: () => Navigator.of(ctx).pop('cancel'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (choice == 'good') {
+        _recordDupDecision(isGood: true);
+      } else if (choice == 'bad') {
+        _recordDupDecision(isGood: false);
+      } else if (choice == 'cancel') {
+        _cancelDuplicateVerification();
+      }
+      return;
+    }
+
+    // Wskazanie nowej lokalizacji po odrzuceniu wszystkich duplikatów
+    if (_awaitingNewLocForRejectedDup) {
+      final existingUnderTap = _hitTestPin(tapX, tapY);
+      if (existingUnderTap != null) {
+        if (!mounted) return;
+        final editExisting = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Wskazano istniejącą oprawę'),
+            content: Text(
+              'W tym miejscu znajduje się oprawa ${existingUnderTap.displayId}'
+              '${_dupOriginalBaseId != null ? " (pierwotny numer $_dupOriginalBaseId występował jako dubel)" : ""}.\n\n'
+              'Czy chcesz edytować wskazaną oprawę?',
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Nie, wskażę inne miejsce')),
+              ElevatedButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Tak, edytuj')),
+            ],
+          ),
+        );
+        if (editExisting == true) {
+          final origBase = _dupOriginalBaseId;
+          final newAct = _dupNewActualId;
+          _cancelDuplicateVerification();
+          await _openLampActionSheet(
+            existingUnderTap,
+            prefilledScannedId: newAct,
+            initialComment: origBase != null
+                ? 'Dubel pierwotnego numeru $origBase — potwierdzenie nowego numeru'
+                : null,
+            forceSaveCoords: true,
+          );
+        }
+        return;
+      }
+
+      final newId = IdUtils.formatMacId(
+        _dupNewActualId ?? _dupOriginalBaseId ?? '',
+        mask: _lampMask,
+      );
+      final newPin = LampPin(
+        pdfName: _selectedPdf,
+        pageIndex: _selectedPage,
+        rawId: _dupOriginalBaseId ?? newId,
+        currentId: newId,
+        x0: tapX - 10,
+        y0: tapY - 3.5,
+        x1: tapX + 10,
+        y1: tapY + 3.5,
+        pageWidth: page.width,
+        pageHeight: page.height,
+        isManualPin: true,
+      );
+      await LocalDb.instance.insertOrUpdateManualPin(newPin);
+      final updatedPins =
+          _deduplicatePins(await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage));
+      _cancelDuplicateVerification();
+      if (!mounted) return;
+      setState(() {
+        _pagePins = updatedPins;
+        _pinStatusCache = _buildPinStatusCache(updatedPins, _statuses.values.toList());
+        _lastHighlightedId = newPin.rawId;
+      });
+      await _openLampActionSheet(
+        newPin,
+        prefilledScannedId: newId,
+        forceSaveCoords: true,
+        addNewExcelRowMode: true,
+      );
+      return;
+    }
+
     if (_pendingNewLampIdToPlace != null) {
-      final newId = IdUtils.formatMacId(_pendingNewLampIdToPlace!);
+      final newId = IdUtils.formatMacId(_pendingNewLampIdToPlace!, mask: _lampMask);
+      final existingUnderTap = _hitTestPin(tapX, tapY);
+      if (existingUnderTap != null) {
+        if (!mounted) return;
+        final editExisting = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Wskazano istniejącą oprawę'),
+            content: Text(
+              'W tym miejscu znajduje się już oprawa ${existingUnderTap.displayId}. '
+              'Czy chcesz edytować istniejącą oprawę?',
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Nie, wskażę inne miejsce')),
+              ElevatedButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Tak, edytuj')),
+            ],
+          ),
+        );
+        if (editExisting == true) {
+          setState(() => _pendingNewLampIdToPlace = null);
+          await _openLampActionSheet(
+            existingUnderTap,
+            prefilledScannedId: newId,
+            forceSaveCoords: true,
+          );
+        }
+        return;
+      }
 
       double halfW = 10.0;
       double halfH = 3.5;
@@ -683,12 +993,40 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         _diagInfo = _diagEnabled ? _buildDiagText(newPin) : null;
       });
 
-      await _openLampActionSheet(newPin, prefilledScannedId: newId);
+      await _openLampActionSheet(newPin, prefilledScannedId: newId, forceSaveCoords: true);
       return;
     }
 
     if (_pendingRelocateBaseId != null) {
-      final targetId = IdUtils.formatMacId(_pendingRelocateBaseId!);
+      final targetId = IdUtils.formatMacId(_pendingRelocateBaseId!, mask: _lampMask);
+      final existingUnderTap = _hitTestPin(tapX, tapY);
+      if (existingUnderTap != null) {
+        if (!mounted) return;
+        final editExisting = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Wskazano istniejącą oprawę'),
+            content: Text(
+              'W tym miejscu znajduje się już oprawa ${existingUnderTap.displayId}. '
+              'Czy chcesz edytować istniejącą oprawę?',
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Nie, wskażę inne miejsce')),
+              ElevatedButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Tak, edytuj')),
+            ],
+          ),
+        );
+        if (editExisting == true) {
+          setState(() => _pendingRelocateBaseId = null);
+          await _openLampActionSheet(
+            existingUnderTap,
+            prefilledScannedId: targetId,
+            forceSaveCoords: true,
+          );
+        }
+        return;
+      }
+
       final oldPin = await LocalDb.instance.findPinByAnyId(
         targetId,
         preferredPdf: _selectedPdf,
@@ -702,7 +1040,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       if (oldPin != null) {
         final existingOldSt = _resolveStatusForPin(oldPin);
         final oldStatus = LampStatus(
-          baseId: IdUtils.formatMacId(oldPin.rawId),
+          baseId: IdUtils.formatMacId(oldPin.rawId, mask: _lampMask),
           actualId: existingOldSt?.actualId ?? '',
           hasBattery: false,
           batteryCapacity: '',
@@ -711,12 +1049,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
           moduleSpec: '',
           isDeleted: true,
           deletedAt: stamp,
-          comment: 'Przeniesiono do (${tapX.toStringAsFixed(1)}, ${tapY.toStringAsFixed(1)})',
+          comment: 'Przeniesiono do (${tapX.round()}, ${tapY.round()})',
           author: author,
           photoLocalPath: '',
           photoDriveUrl: '',
           isOutOfBase: oldPin.isManualPin,
           hasRelocatedCoords: false,
+          coordsRaw: existingOldSt?.coordsRaw ?? '',
           pdfName: oldPin.pdfName,
           pageIndex: oldPin.pageIndex,
           pinX: oldPin.centerX,
@@ -735,7 +1074,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
             moduleSpec: '',
             isDeleted: true,
             deletedAt: stamp,
-            comment: 'Przeniesiono do (${tapX.toStringAsFixed(1)}, ${tapY.toStringAsFixed(1)})',
+            comment: 'Przeniesiono do (${tapX.round()}, ${tapY.round()})',
             author: author,
             photoLocalPath: '',
             photoFileName: '',
@@ -752,7 +1091,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         );
       }
 
-      final newId = oldPin != null ? IdUtils.formatMacId(oldPin.rawId) : targetId;
+      final newId = oldPin != null ? IdUtils.formatMacId(oldPin.rawId, mask: _lampMask) : targetId;
       final newPin = LampPin(
         pdfName: _selectedPdf,
         pageIndex: _selectedPage,
@@ -783,6 +1122,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         newPin,
         prefilledScannedId: targetId,
         initialComment: 'Nowe miejsce po przeniesieniu (poprzednie skreślone)',
+        forceSaveCoords: true,
       );
       return;
     }
@@ -808,10 +1148,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     LampPin pin, {
     String? prefilledScannedId,
     String? initialComment,
+    bool forceSaveCoords = false,
+    bool appendCoordsMode = false,
+    bool addNewExcelRowMode = false,
   }) async {
     final existing = _resolveStatusForPin(pin);
 
-    final saved = await showModalBottomSheet<bool>(
+    final res = await showModalBottomSheet<LampActionSheetResult>(
       context: context,
       isScrollControlled: true,
       builder: (_) => LampActionSheet(
@@ -819,16 +1162,29 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         existingStatus: existing,
         prefilledScannedId: prefilledScannedId,
         initialComment: initialComment,
+        pagePins: _pagePins,
+        allStatuses: _statuses,
+        forceSaveCoords: forceSaveCoords,
+        appendCoordsMode: appendCoordsMode,
+        addNewExcelRowMode: addNewExcelRowMode,
       ),
     );
 
-    if (saved == true) {
+    if (res?.saved == true) {
       setState(() {
         _lastHighlightedPinId = pin.id;
         _lastHighlightedId = pin.rawId;
       });
       await _reloadAll();
-      GoogleSyncService.instance.flushOfflineQueue().then((_) => _reloadAll()).catchError((_) {});
+      if (res?.startDuplicateVerificationPins != null &&
+          res!.startDuplicateVerificationPins!.isNotEmpty) {
+        _startDuplicateVerification(
+          res.startDuplicateVerificationPins!,
+          newActualId: res.duplicateNewActualId,
+        );
+      } else {
+        GoogleSyncService.instance.flushOfflineQueue().then((_) => _reloadAll()).catchError((_) {});
+      }
     }
   }
 
@@ -863,7 +1219,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final highlightedPin = _pendingVerifyPin ??
+    final activeDupPin =
+        (_dupQueue.isNotEmpty && !_dupSummaryOpen && !_awaitingNewLocForRejectedDup)
+            ? _dupQueue[_dupIndex]
+            : null;
+
+    final highlightedPin = activeDupPin ??
+        _pendingVerifyPin ??
         _pagePins.where((p) {
           if (_lastHighlightedPinId != null && p.id == _lastHighlightedPinId) return true;
           return _lastHighlightedId != null &&
@@ -991,6 +1353,119 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
               ),
             ),
 
+          if (activeDupPin != null)
+            Container(
+              width: double.infinity,
+              color: Colors.amber.shade900,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Duplikat ${_dupIndex + 1} z ${_dupQueue.length}: ${activeDupPin.rawId}',
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(backgroundColor: Colors.green, foregroundColor: Colors.white),
+                        icon: const Icon(Icons.check, size: 16),
+                        label: const Text('Dobra lokalizacja', style: TextStyle(fontSize: 12)),
+                        onPressed: () => _recordDupDecision(isGood: true),
+                      ),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          side: const BorderSide(color: Colors.white70),
+                        ),
+                        icon: const Icon(Icons.close, size: 16),
+                        label: const Text('Błędna lokalizacja', style: TextStyle(fontSize: 12)),
+                        onPressed: () => _recordDupDecision(isGood: false),
+                      ),
+                      TextButton(
+                        onPressed: _cancelDuplicateVerification,
+                        child: const Text('Anuluj', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+
+          if (_dupSummaryOpen)
+            Container(
+              width: double.infinity,
+              color: Colors.indigo.shade900,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Podsumowanie dubli (${_dupOriginalBaseId ?? ""}): '
+                    'dobre=${_dupGoodPins.length}, błędne=${_dupBadPins.length}',
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(backgroundColor: Colors.green, foregroundColor: Colors.white),
+                        icon: const Icon(Icons.done_all, size: 16),
+                        label: Text(
+                          _dupGoodPins.isEmpty ? 'Wskaż nową lokalizację' : 'Zatwierdź',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        onPressed: _confirmDuplicateVerification,
+                      ),
+                      OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          side: const BorderSide(color: Colors.white70),
+                        ),
+                        onPressed: () {
+                          setState(() {
+                            _dupSummaryOpen = false;
+                            _dupIndex = 0;
+                            _dupGoodPins.clear();
+                            _dupBadPins.clear();
+                          });
+                        },
+                        child: const Text('Wróć', style: TextStyle(fontSize: 12)),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+
+          if (_awaitingNewLocForRejectedDup)
+            Container(
+              width: double.infinity,
+              color: Colors.deepPurple.shade800,
+              padding: const EdgeInsets.all(8),
+              child: Row(
+                children: [
+                  const Icon(Icons.add_location_alt, color: Colors.white),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Wszystkie duble odrzucone — wskaż nową lokalizację na planie dla ${_dupNewActualId ?? _dupOriginalBaseId ?? ""}',
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    onPressed: _cancelDuplicateVerification,
+                  ),
+                ],
+              ),
+            ),
+
           if (_diagEnabled && _diagInfo != null)
             Container(
               width: double.infinity,
@@ -1054,7 +1529,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
               ),
             ),
 
-          if (_pendingVerifyPin != null)
+          if (_pendingVerifyPin != null && activeDupPin == null)
             Container(
               width: double.infinity,
               color: Colors.blue.shade900,
@@ -1208,8 +1683,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                                     statuses: _statuses,
                                     scale: scale,
                                     zoom: _currentZoom,
-                                    lastHighlightedPinId: _lastHighlightedPinId,
-                                    lastHighlightedId: _lastHighlightedId,
+                                    lastHighlightedPinId: highlightedPin?.id ?? _lastHighlightedPinId,
+                                    lastHighlightedId: highlightedPin?.rawId ?? _lastHighlightedId,
                                     diagEnabled: _diagEnabled,
                                   ),
                                 ),
@@ -1267,12 +1742,13 @@ class _PinsOverlayPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final safeZoom = zoom.clamp(1.0, 24.0);
     final Paint strokePaint = Paint()..style = PaintingStyle.stroke;
+    final Paint fillPaint = Paint()..style = PaintingStyle.fill;
     final Paint highlightPaint = Paint()..style = PaintingStyle.stroke;
     final Paint delStroke = Paint()..style = PaintingStyle.stroke;
-    final Paint dotPaint = Paint()..style = PaintingStyle.fill;
 
     for (final pin in pins) {
-      final key = '${pin.id ?? -1}|${pin.rawId.toLowerCase()}|${pin.centerX.toStringAsFixed(1)}|${pin.centerY.toStringAsFixed(1)}';
+      final key =
+          '${pin.id ?? -1}|${pin.rawId.toLowerCase()}|${pin.centerX.toStringAsFixed(1)}|${pin.centerY.toStringAsFixed(1)}';
       final st = pinStatusCache[key] ??
           statuses[pin.rawId.toLowerCase()] ??
           (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null);
@@ -1285,88 +1761,98 @@ class _PinsOverlayPainter extends CustomPainter {
       final rect = Rect.fromLTRB(left, top, right, bottom);
       if (rect.width <= 0 || rect.height <= 0) continue;
 
-      final bool isLast = (lastHighlightedPinId != null && pin.id == lastHighlightedPinId) ||
+      final bool isSelected = (lastHighlightedPinId != null && pin.id == lastHighlightedPinId) ||
           (lastHighlightedPinId == null &&
               lastHighlightedId != null &&
               (pin.rawId.toLowerCase() == lastHighlightedId!.toLowerCase() ||
                   pin.currentId.toLowerCase() == lastHighlightedId!.toLowerCase()));
 
-      String resolvedActualId = '';
-      if (st != null &&
-          st.actualId.trim().isNotEmpty &&
-          st.actualId.trim().toLowerCase() != 'brak' &&
-          !st.actualId.trim().toLowerCase().startsWith('brak-nowa')) {
-        resolvedActualId = st.actualId.trim();
-      } else if (pin.currentId.trim().isNotEmpty &&
-          pin.currentId.trim().toLowerCase() != 'brak' &&
-          !pin.currentId.trim().toLowerCase().startsWith('brak-nowa')) {
-        resolvedActualId = pin.currentId.trim();
-      }
-
-      final bool hasCustomId = resolvedActualId.isNotEmpty &&
-          IdUtils.normalizeRaw(resolvedActualId) != IdUtils.normalizeRaw(pin.rawId);
-      final bool hasBattery = st?.hasBattery ?? false;
-      final bool hasModule = st?.hasModule ?? false;
+      final bool isDeleted = st?.isDeleted ?? false;
+      final bool hasBattery = !isDeleted && (st?.hasBattery ?? false);
+      final bool hasModule = !isDeleted && (st?.hasModule ?? false);
       final bool hasCommentOnly =
-          st != null && !hasBattery && !hasModule && st.comment.trim().isNotEmpty;
-      final bool hasAnyAction =
-          (st != null && st.isDeleted) || hasBattery || hasModule || hasCommentOnly || hasCustomId || pin.isManualPin;
+          !isDeleted && !hasBattery && !hasModule && st != null && st.comment.trim().isNotEmpty;
 
-      final double rawWidthPt = (pin.x1 - pin.x0).abs();
-      final double rawHeightPt = (pin.y1 - pin.y0).abs();
-      final bool isOversizedPlanText =
-          !hasAnyAction && !isLast && (rawWidthPt > 75.0 || rawHeightPt > 75.0);
-      if (isOversizedPlanText) {
-        continue;
-      }
-
-      if (st != null && st.isDeleted) {
+      if (isDeleted) {
         delStroke
-          ..color = const Color(0xFFD50000)
-          ..strokeWidth = (2.0 / safeZoom).clamp(0.7, 3.0);
+          ..color = isSelected ? const Color(0xFFFFD600) : const Color(0xFFD50000)
+          ..strokeWidth = (2.2 / safeZoom).clamp(0.8, 3.2);
         canvas.drawRect(rect, delStroke);
         canvas.drawLine(rect.topLeft, rect.bottomRight, delStroke);
         canvas.drawLine(rect.bottomLeft, rect.topRight, delStroke);
         continue;
       }
 
-      if (!hasAnyAction && !isLast) {
+      // Niebieska pusta ramka (bez wypełnienia): brak baterii, modułu i samych uwag
+      if (!hasBattery && !hasModule && !hasCommentOnly) {
+        strokePaint
+          ..color = isSelected ? const Color(0xFFFFD600) : const Color(0xFF1565C0)
+          ..strokeWidth = (2.0 / safeZoom).clamp(0.8, 3.0);
+        canvas.drawRect(rect, strokePaint);
         continue;
       }
 
+      Color pastelFill;
       Color borderColor;
-      if (hasBattery && hasModule) {
-        borderColor = const Color(0xFF8E24AA);
+      String suffix;
+      Color textColor = Colors.black;
+
+      if (hasBattery) {
+        pastelFill = const Color(0xFFF3E5F5).withValues(alpha: 0.90);
+        borderColor = isSelected ? const Color(0xFFFFD600) : const Color(0xFF7B1FA2);
+        suffix = ' B';
+        textColor = hasModule ? const Color(0xFFD50000) : Colors.black;
       } else if (hasModule) {
-        borderColor = const Color(0xFFD32F2F);
-      } else if (hasBattery) {
-        borderColor = const Color(0xFF6A1B9A);
-      } else if (hasCommentOnly) {
-        borderColor = const Color(0xFF2E7D32);
-      } else if (hasCustomId) {
-        borderColor = const Color(0xFF00796B);
+        pastelFill = const Color(0xFFFFEBEE).withValues(alpha: 0.90);
+        borderColor = isSelected ? const Color(0xFFFFD600) : const Color(0xFFD32F2F);
+        suffix = ' M';
+        textColor = Colors.black;
       } else {
-        borderColor = const Color(0xFF1565C0);
+        // Wyłącznie wpis w Uwagi
+        pastelFill = const Color(0xFFE8F5E9).withValues(alpha: 0.90);
+        borderColor = isSelected ? const Color(0xFFFFD600) : const Color(0xFF2E7D32);
+        suffix = ' U';
+        textColor = Colors.black;
       }
 
-      if (hasAnyAction) {
-        strokePaint
-          ..color = borderColor
-          ..strokeWidth = (2.0 / safeZoom).clamp(0.7, 3.0);
-        canvas.drawRect(rect, strokePaint);
+      fillPaint.color = pastelFill;
+      canvas.drawRect(rect, fillPaint);
 
-        if (pin.isManualPin) {
-          dotPaint.color = borderColor;
-          final double r = (2.6 / safeZoom).clamp(1.2, 4.0);
-          canvas.drawCircle(rect.center, r, dotPaint);
-        }
-      }
+      strokePaint
+        ..color = borderColor
+        ..strokeWidth = (2.0 / safeZoom).clamp(0.8, 3.2);
+      canvas.drawRect(rect, strokePaint);
 
-      if (isLast) {
+      final String displayNum = (st != null &&
+              st.actualId.trim().isNotEmpty &&
+              st.actualId.trim().toLowerCase() != 'brak')
+          ? st.actualId.trim()
+          : (pin.currentId.trim().isNotEmpty ? pin.currentId.trim() : pin.rawId.trim());
+
+      final double fontSize = (rect.height * 0.68).clamp(6.0, 14.0);
+      final textPainter = TextPainter(
+        text: TextSpan(
+          text: '$displayNum$suffix',
+          style: TextStyle(
+            color: textColor,
+            fontSize: fontSize,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      )..layout(maxWidth: max(rect.width - 2.0, 12.0));
+
+      final double tx = rect.left + ((rect.width - textPainter.width) / 2.0).clamp(0.0, double.infinity);
+      final double ty = rect.top + ((rect.height - textPainter.height) / 2.0).clamp(0.0, double.infinity);
+      textPainter.paint(canvas, Offset(tx, ty));
+
+      if (isSelected) {
         highlightPaint
-          ..color = diagEnabled ? const Color(0xFFFFB300) : const Color(0xFF00B8D4)
-          ..strokeWidth = (2.6 / safeZoom).clamp(1.0, 3.8);
-        canvas.drawRect(rect.inflate((2.0 / safeZoom).clamp(0.8, 3.0)), highlightPaint);
+          ..color = const Color(0xFFFFD600)
+          ..strokeWidth = (2.4 / safeZoom).clamp(1.0, 3.6);
+        canvas.drawRect(rect.inflate((1.8 / safeZoom).clamp(0.6, 2.5)), highlightPaint);
       }
     }
   }
