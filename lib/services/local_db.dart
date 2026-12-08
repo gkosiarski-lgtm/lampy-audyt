@@ -13,7 +13,7 @@ class LocalDb {
 
   Future<Database> get database async {
     if (_database != null) return _database!;
-    _database = await _initDB('lampy_audyt_v3.db');
+    _database = await _initDB('lampy_audyt_v4.db');
     return _database!;
   }
 
@@ -63,6 +63,7 @@ class LocalDb {
         updated_at TEXT,
         is_out_of_base INTEGER NOT NULL DEFAULT 0,
         has_relocated_coords INTEGER NOT NULL DEFAULT 0,
+        coords_raw TEXT,
         pdf_name TEXT,
         page_index INTEGER NOT NULL DEFAULT 0,
         pin_x REAL,
@@ -89,6 +90,9 @@ class LocalDb {
         photo_taken_at TEXT,
         is_out_of_base INTEGER NOT NULL DEFAULT 0,
         has_relocated_coords INTEGER NOT NULL DEFAULT 0,
+        coords_entry TEXT,
+        append_coords INTEGER NOT NULL DEFAULT 0,
+        add_new_excel_row INTEGER NOT NULL DEFAULT 0,
         pdf_name TEXT,
         page_index INTEGER NOT NULL DEFAULT 0,
         pin_x REAL,
@@ -175,7 +179,13 @@ class LocalDb {
     return rows.map((r) => LampPin.fromMap(r)).toList();
   }
 
-  Future<LampPin?> findPinByAnyId(String idQuery, {String? preferredPdf, int? preferredPage, double? px, double? py}) async {
+  Future<LampPin?> findPinByAnyId(
+    String idQuery, {
+    String? preferredPdf,
+    int? preferredPage,
+    double? px,
+    double? py,
+  }) async {
     final db = await database;
     final q = idQuery.trim().toLowerCase();
     final statuses = await getAllStatusesMap();
@@ -240,7 +250,9 @@ class LocalDb {
     for (final r in rows) {
       final s = LampStatus.fromMap(r);
       map[s.baseId.toLowerCase()] = s;
-      if (!s.isDeleted && s.actualId.trim().isNotEmpty && s.actualId.trim().toLowerCase() != 'brak') {
+      if (!s.isDeleted &&
+          s.actualId.trim().isNotEmpty &&
+          s.actualId.trim().toLowerCase() != 'brak') {
         map.putIfAbsent(s.actualId.trim().toLowerCase(), () => s);
       }
     }
