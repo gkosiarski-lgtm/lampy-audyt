@@ -12,11 +12,28 @@ import '../services/google_sync_service.dart';
 import '../services/id_utils.dart';
 import '../services/local_db.dart';
 
+class LampActionSheetResult {
+  final bool saved;
+  final List<LampPin>? startDuplicateVerificationPins;
+  final String? duplicateNewActualId;
+
+  const LampActionSheetResult({
+    required this.saved,
+    this.startDuplicateVerificationPins,
+    this.duplicateNewActualId,
+  });
+}
+
 class LampActionSheet extends StatefulWidget {
   final LampPin pin;
   final LampStatus? existingStatus;
   final String? prefilledScannedId;
   final String? initialComment;
+  final List<LampPin> pagePins;
+  final Map<String, LampStatus> allStatuses;
+  final bool forceSaveCoords;
+  final bool appendCoordsMode;
+  final bool addNewExcelRowMode;
 
   const LampActionSheet({
     super.key,
@@ -24,6 +41,11 @@ class LampActionSheet extends StatefulWidget {
     this.existingStatus,
     this.prefilledScannedId,
     this.initialComment,
+    this.pagePins = const [],
+    this.allStatuses = const {},
+    this.forceSaveCoords = false,
+    this.appendCoordsMode = false,
+    this.addNewExcelRowMode = false,
   });
 
   @override
@@ -40,6 +62,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
   bool _hasBattery = false;
   bool _hasModule = false;
   bool _isDeleted = false;
+  bool _saveCoordsChecked = false;
 
   bool _showManualCapField = false;
   bool _showManualTechField = false;
@@ -52,6 +75,9 @@ class _LampActionSheetState extends State<LampActionSheet> {
   Uint8List? _remotePhotoBytes;
   bool _loadingRemotePhoto = false;
   bool _saving = false;
+
+  List<LampPin> _unresolvedDuplicates = const [];
+  LampStatus? _occupiedByOtherStatus;
 
   static const List<String> _batteryCapacities = [
     '1500mAh',
@@ -138,10 +164,65 @@ class _LampActionSheetState extends State<LampActionSheet> {
     _showManualTechField = initTech.isNotEmpty && !_batteryTechs.contains(initTech);
     _showManualModField = initMod.isNotEmpty && !_modulePowers.contains(initMod);
 
+    _computeUnresolvedDuplicates();
+    _saveCoordsChecked = widget.forceSaveCoords ||
+        widget.pin.isManualPin ||
+        (st?.hasRelocatedCoords ?? false) ||
+        _unresolvedDuplicates.isNotEmpty;
+
+    _checkOccupiedNumber(initialActual);
+
     if ((_photoLocalPath.isEmpty || !File(_photoLocalPath).existsSync()) &&
         (st?.photoDriveUrl ?? '').isNotEmpty) {
       _tryLoadDrivePhoto(st!.photoDriveUrl);
     }
+  }
+
+  void _computeUnresolvedDuplicates() {
+    if (widget.pagePins.isEmpty) {
+      _unresolvedDuplicates = const [];
+      return;
+    }
+    final normSelfRaw = IdUtils.normalizeRaw(widget.pin.rawId);
+    final matches = widget.pagePins.where((other) {
+      if (IdUtils.normalizeRaw(other.rawId) != normSelfRaw) return false;
+      final bool isSelf = (widget.pin.id != null && other.id == widget.pin.id) ||
+          ((other.centerX - widget.pin.centerX).abs() < 0.8 &&
+              (other.centerY - widget.pin.centerY).abs() < 0.8);
+      if (isSelf) return false;
+
+      // Jeśli inne wystąpienie ma już nadany odróżniający Aktualny numer, nie jest nierozróżnialnym dublem
+      final otherCur = other.currentId.trim();
+      if (otherCur.isNotEmpty &&
+          otherCur.toLowerCase() != 'brak' &&
+          IdUtils.normalizeRaw(otherCur) != normSelfRaw) {
+        return false;
+      }
+      return true;
+    }).toList();
+
+    _unresolvedDuplicates = matches;
+  }
+
+  void _checkOccupiedNumber(String candidateRaw) {
+    final normCand = IdUtils.normalizeRaw(candidateRaw);
+    if (normCand.isEmpty || normCand == 'BRAK') {
+      setState(() => _occupiedByOtherStatus = null);
+      return;
+    }
+    final normSelfBase = IdUtils.normalizeRaw(widget.pin.rawId);
+    for (final st in widget.allStatuses.values) {
+      if (IdUtils.normalizeRaw(st.baseId) == normSelfBase) continue;
+      final matchBase = IdUtils.normalizeRaw(st.baseId) == normCand;
+      final matchAct =
+          st.actualId.trim().isNotEmpty && IdUtils.normalizeRaw(st.actualId) == normCand;
+      if ((matchBase || matchAct) &&
+          (st.author.trim().isNotEmpty || st.updatedAt.trim().isNotEmpty)) {
+        setState(() => _occupiedByOtherStatus = st);
+        return;
+      }
+    }
+    setState(() => _occupiedByOtherStatus = null);
   }
 
   Future<void> _tryLoadDrivePhoto(String driveUrl) async {
@@ -300,13 +381,14 @@ class _LampActionSheetState extends State<LampActionSheet> {
     );
   }
 
-  Future<void> _save() async {
+  Future<void> _save({bool launchDupVerification = false}) async {
     if (_saving) return;
     setState(() => _saving = true);
 
     try {
       final prefs = await SharedPreferences.getInstance();
       final author = prefs.getString('author_name') ?? '';
+      final maskVal = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
       final now = DateTime.now();
       final isoNow = now.toIso8601String();
       final dateTimeStr = _photoTakenAt.isNotEmpty
@@ -315,10 +397,10 @@ class _LampActionSheetState extends State<LampActionSheet> {
               ? _historyDateLabel
               : DateFormat('yyyy-MM-dd HH:mm').format(now));
 
-      final baseId = IdUtils.formatMacId(widget.pin.rawId);
+      final baseId = IdUtils.formatMacId(widget.pin.rawId, mask: maskVal);
       final rawActual = _actualIdCtrl.text.trim();
       final actualId = (rawActual.isNotEmpty && rawActual.toLowerCase() != 'brak')
-          ? IdUtils.formatMacId(rawActual)
+          ? IdUtils.formatMacId(rawActual, mask: maskVal)
           : '';
 
       final batCap = _normalizeInitCapToMah(_batteryCapCtrl.text);
@@ -331,13 +413,33 @@ class _LampActionSheetState extends State<LampActionSheet> {
               : dateTimeStr)
           : '';
 
-      final bool isRelocatedOrManual =
-          widget.pin.isManualPin || (widget.existingStatus?.hasRelocatedCoords ?? false);
-      final bool isOutOfBase =
-          widget.pin.isManualPin || (widget.existingStatus?.isOutOfBase ?? false);
+      final bool idChanged = actualId.isNotEmpty &&
+          IdUtils.normalizeRaw(actualId) != IdUtils.normalizeRaw(baseId);
+      final bool shouldSaveCoords = _saveCoordsChecked ||
+          widget.forceSaveCoords ||
+          widget.addNewExcelRowMode ||
+          widget.pin.isManualPin ||
+          idChanged ||
+          _isDeleted;
+
+      final bool isOutOfBase = widget.addNewExcelRowMode ||
+          widget.pin.isManualPin ||
+          (widget.existingStatus?.isOutOfBase ?? false);
+
+      final coordEntry = GoogleSyncService.formatShortCoordEntry(
+        widget.pin.pdfName,
+        widget.pin.centerX,
+        widget.pin.centerY,
+      );
+      final updatedCoordsRaw = shouldSaveCoords
+          ? GoogleSyncService.mergeCoordEntries(
+              widget.existingStatus?.coordsRaw ?? '',
+              coordEntry,
+            )
+          : (widget.existingStatus?.coordsRaw ?? '');
 
       final status = LampStatus(
-        baseId: baseId,
+        baseId: widget.addNewExcelRowMode ? '$baseId#${now.millisecondsSinceEpoch}' : baseId,
         actualId: actualId,
         hasBattery: _hasBattery,
         batteryCapacity: _hasBattery ? batCap : '',
@@ -355,7 +457,8 @@ class _LampActionSheetState extends State<LampActionSheet> {
             ? ''
             : (widget.existingStatus?.photoDriveUrl ?? ''),
         isOutOfBase: isOutOfBase,
-        hasRelocatedCoords: isRelocatedOrManual,
+        hasRelocatedCoords: shouldSaveCoords,
+        coordsRaw: updatedCoordsRaw,
         pdfName: widget.pin.pdfName,
         pageIndex: widget.pin.pageIndex,
         pinX: widget.pin.centerX,
@@ -365,7 +468,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
 
       await LocalDb.instance.upsertStatus(status);
 
-      if (!_isDeleted && actualId.isNotEmpty && actualId != baseId) {
+      if (!_isDeleted && idChanged) {
         if (widget.pin.id != null) {
           await LocalDb.instance.updateSpecificPinCurrentId(widget.pin.id!, actualId);
         } else {
@@ -393,7 +496,10 @@ class _LampActionSheetState extends State<LampActionSheet> {
         photoFileName: resolvedFileName,
         photoTakenAt: dateTimeStr,
         isOutOfBase: isOutOfBase,
-        hasRelocatedCoords: isRelocatedOrManual,
+        hasRelocatedCoords: shouldSaveCoords,
+        coordsEntry: shouldSaveCoords ? coordEntry : '',
+        appendCoords: widget.appendCoordsMode,
+        addNewExcelRow: widget.addNewExcelRowMode,
         pdfName: widget.pin.pdfName,
         pageIndex: widget.pin.pageIndex,
         pinX: widget.pin.centerX,
@@ -405,7 +511,14 @@ class _LampActionSheetState extends State<LampActionSheet> {
       await LocalDb.instance.enqueueAction(queueItem);
 
       if (!mounted) return;
-      Navigator.of(context).pop(true);
+      Navigator.of(context).pop(
+        LampActionSheetResult(
+          saved: true,
+          startDuplicateVerificationPins:
+              launchDupVerification ? [widget.pin, ..._unresolvedDuplicates] : null,
+          duplicateNewActualId: actualId.isNotEmpty ? actualId : null,
+        ),
+      );
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -435,6 +548,8 @@ class _LampActionSheetState extends State<LampActionSheet> {
       badgeText = Colors.white;
     }
 
+    final int totalDupOccurrences = 1 + _unresolvedDuplicates.length;
+
     return SafeArea(
       child: Padding(
         padding: EdgeInsets.only(
@@ -453,7 +568,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                   IconButton(
                     tooltip: 'Powrót do mapy',
                     icon: const Icon(Icons.arrow_back),
-                    onPressed: () => Navigator.of(context).pop(false),
+                    onPressed: () => Navigator.of(context).pop(const LampActionSheetResult(saved: false)),
                   ),
                   const Text('Oprawa: ', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                   Container(
@@ -473,7 +588,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                   ),
                   const Spacer(),
                   TextButton(
-                    onPressed: () => Navigator.of(context).pop(false),
+                    onPressed: () => Navigator.of(context).pop(const LampActionSheetResult(saved: false)),
                     child: const Text('Wróć'),
                   ),
                 ],
@@ -484,6 +599,53 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 overflow: TextOverflow.ellipsis,
               ),
               const Divider(),
+
+              if (_unresolvedDuplicates.isNotEmpty)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.shade100,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.amber.shade800, width: 1.5),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Wykryto duplikaty na planie ($totalDupOccurrences wystąpienia tego numeru)',
+                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'Przejrzyj wystąpienia po kolei na mapie (żółta ramka) i wskaż dobre/błędne lokalizacje.',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      const SizedBox(height: 6),
+                      FilledButton.tonalIcon(
+                        onPressed: () => _save(launchDupVerification: true),
+                        icon: const Icon(Icons.rule_folder),
+                        label: const Text('Weryfikuj duplikaty na mapie'),
+                      ),
+                    ],
+                  ),
+                ),
+
+              if (_occupiedByOtherStatus != null)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.red.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.red.shade400),
+                  ),
+                  child: Text(
+                    'Ten numer został już przypisany przez ${_occupiedByOtherStatus!.author.isNotEmpty ? _occupiedByOtherStatus!.author : "nieznanego autora"} '
+                    'w dniu ${_occupiedByOtherStatus!.updatedAt.isNotEmpty ? _occupiedByOtherStatus!.updatedAt : "brak daty"}.',
+                    style: TextStyle(color: Colors.red.shade900, fontWeight: FontWeight.w600, fontSize: 12),
+                  ),
+                ),
 
               if (st != null && (st.hasBattery || st.hasModule || st.isDeleted || st.comment.isNotEmpty || hasAnyPhoto))
                 Container(
@@ -574,6 +736,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
 
               TextField(
                 controller: _actualIdCtrl,
+                onChanged: _checkOccupiedNumber,
                 decoration: const InputDecoration(
                   labelText: 'Aktualny numer oprawy (opcjonalnie po wymianie)',
                   border: OutlineInputBorder(),
@@ -677,7 +840,12 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Wymiana modułu'),
                 value: _hasModule,
-                onChanged: (v) => setState(() => _hasModule = v ?? false),
+                onChanged: (v) {
+                  setState(() {
+                    _hasModule = v ?? false;
+                    if (_hasModule) _saveCoordsChecked = true;
+                  });
+                },
               ),
               if (_hasModule) ...[
                 Row(
@@ -727,7 +895,19 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Lampa usunięta z obiektu (skreślenie na planie)'),
                 value: _isDeleted,
-                onChanged: (v) => setState(() => _isDeleted = v ?? false),
+                onChanged: (v) {
+                  setState(() {
+                    _isDeleted = v ?? false;
+                    if (_isDeleted) _saveCoordsChecked = true;
+                  });
+                },
+              ),
+
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Zapisz koordynaty PDF w arkuszu'),
+                value: _saveCoordsChecked,
+                onChanged: (v) => setState(() => _saveCoordsChecked = v ?? false),
               ),
               const SizedBox(height: 6),
 
@@ -769,7 +949,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
               const SizedBox(height: 14),
               ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 13)),
-                onPressed: _saving ? null : _save,
+                onPressed: _saving ? null : () => _save(launchDupVerification: false),
                 icon: const Icon(Icons.save),
                 label: const Text('ZAPISZ I WRÓĆ DO MAPY'),
               ),
