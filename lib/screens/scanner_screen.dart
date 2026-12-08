@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../services/id_utils.dart';
 
 class ScannerScreen extends StatefulWidget {
@@ -18,9 +19,24 @@ class _ScannerScreenState extends State<ScannerScreen> {
   final TextRecognizer _textRecognizer = TextRecognizer(script: TextRecognitionScript.latin);
   final TextEditingController _manualCtrl = TextEditingController();
 
+  String _lampMask = IdUtils.defaultLampMask;
   bool _handled = false;
   bool _isOcrBusy = false;
-  String _liveHint = 'Skieruj kamerę na kod QR lub naklejkę z numerem 00-15-...';
+  String _liveHint = 'Skieruj kamerę na kod QR lub naklejkę z numerem oprawy';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadMask();
+  }
+
+  Future<void> _loadMask() async {
+    final prefs = await SharedPreferences.getInstance();
+    final m = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
+    if (mounted) {
+      setState(() => _lampMask = m);
+    }
+  }
 
   @override
   void dispose() {
@@ -33,7 +49,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
   void _returnId(String id) {
     if (_handled) return;
     _handled = true;
-    Navigator.of(context).pop(IdUtils.formatMacId(id));
+    Navigator.of(context).pop(IdUtils.formatMacId(id, mask: _lampMask));
   }
 
   Future<void> _runOcrFromCameraFrame(BarcodeCapture capture) async {
@@ -43,8 +59,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
 
     _isOcrBusy = true;
     try {
-      // Szybka analiza OCR jeśli QR nie został złapany
-      // (W MobileScanner v5 klatka ma metadane rozmiaru)
+      // Analiza klatki rezerwowa pod OCR
     } finally {
       _isOcrBusy = false;
     }
@@ -74,12 +89,12 @@ class _ScannerScreenState extends State<ScannerScreen> {
                     if (_handled) return;
                     for (final barcode in capture.barcodes) {
                       final raw = barcode.rawValue ?? '';
-                      final extracted = IdUtils.extractLampIdFromText(raw);
+                      final extracted = IdUtils.extractLampIdFromText(raw, mask: _lampMask);
                       if (extracted != null) {
                         _returnId(extracted);
                         return;
                       } else if (raw.trim().isNotEmpty) {
-                        setState(() => _liveHint = 'Odczytano: $raw (szukam 00-15-...)');
+                        setState(() => _liveHint = 'Odczytano: $raw (dopasowuję do maski...)');
                       }
                     }
                     _runOcrFromCameraFrame(capture);
@@ -121,9 +136,9 @@ class _ScannerScreenState extends State<ScannerScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Text(
-                  'Lub wpisz ręcznie końcówkę / pełny numer (np. 184C-6120):',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                Text(
+                  'Lub wpisz ręcznie końcówkę / pełny numer (maska: $_lampMask):',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                 ),
                 const SizedBox(height: 8),
                 Row(
@@ -132,9 +147,9 @@ class _ScannerScreenState extends State<ScannerScreen> {
                       child: TextField(
                         controller: _manualCtrl,
                         textCapitalization: TextCapitalization.characters,
-                        decoration: const InputDecoration(
-                          hintText: '00-15-XXXX-XXXX lub XXXX-XXXX',
-                          border: OutlineInputBorder(),
+                        decoration: InputDecoration(
+                          hintText: '$_lampMask lub XXXX-XXXX',
+                          border: const OutlineInputBorder(),
                           isDense: true,
                         ),
                       ),
@@ -144,9 +159,9 @@ class _ScannerScreenState extends State<ScannerScreen> {
                       onPressed: () {
                         final txt = _manualCtrl.text.trim().toUpperCase();
                         if (txt.isEmpty) return;
-                        final parsed = IdUtils.extractLampIdFromText(txt) ??
+                        final parsed = IdUtils.extractLampIdFromText(txt, mask: _lampMask) ??
                             (IdUtils.normalizeRaw(txt).length == 8
-                                ? IdUtils.formatMacId('0015${IdUtils.normalizeRaw(txt)}')
+                                ? IdUtils.formatMacId('0015${IdUtils.normalizeRaw(txt)}', mask: _lampMask)
                                 : txt);
                         _returnId(parsed);
                       },
