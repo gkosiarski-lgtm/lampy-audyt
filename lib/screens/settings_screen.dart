@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/google_sync_service.dart';
+import '../services/id_utils.dart';
 import '../services/local_db.dart';
 import '../services/pdf_indexer_service.dart';
 
@@ -23,6 +24,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final _authorCtrl = TextEditingController();
   final _offsetXCtrl = TextEditingController();
   final _offsetYCtrl = TextEditingController();
+  final _lampMaskCtrl = TextEditingController();
 
   String _folderName = '';
   String _photosFolderName = '';
@@ -101,6 +103,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return null;
   }
 
+  Future<List<String>> _collectKnownLampIds() async {
+    final Set<String> ids = {};
+    final statuses = await LocalDb.instance.getAllStatusesMap();
+    for (final st in statuses.values) {
+      if (st.baseId.trim().isNotEmpty) ids.add(st.baseId.trim());
+      if (st.actualId.trim().isNotEmpty && st.actualId.trim().toLowerCase() != 'brak') {
+        ids.add(st.actualId.trim());
+      }
+    }
+    final pins = await LocalDb.instance.getAllPins();
+    for (final pin in pins) {
+      if (pin.rawId.trim().isNotEmpty) ids.add(pin.rawId.trim());
+      if (pin.currentId.trim().isNotEmpty) ids.add(pin.currentId.trim());
+    }
+    return ids.toList();
+  }
+
   Future<void> _loadPrefs() async {
     final prefs = await SharedPreferences.getInstance();
     final pdfs = await _fetchAndSyncLoadedPdfNames(prefs);
@@ -115,6 +134,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _baseExcelName = prefs.getString('base_excel_name') ?? '';
       _authorCtrl.text = prefs.getString('author_name') ?? '';
       _diagEnabled = prefs.getBool('diag_coords_enabled') ?? false;
+      _lampMaskCtrl.text = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
 
       final double ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
       final double oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
@@ -135,13 +155,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return parsed ?? fallback;
   }
 
-  Future<void> _saveOffsetsToPrefs(SharedPreferences prefs) async {
+  String _resolvedMaskValue() {
+    final m = _lampMaskCtrl.text.trim();
+    return m.isEmpty ? IdUtils.defaultLampMask : m;
+  }
+
+  Future<void> _saveAdvancedParamsToPrefs(SharedPreferences prefs) async {
     final double ox = _parseOffset(_offsetXCtrl.text, PdfIndexerService.defaultOffsetX);
     final double oy = _parseOffset(_offsetYCtrl.text, PdfIndexerService.defaultOffsetY);
+    final maskVal = _resolvedMaskValue();
     _offsetXCtrl.text = _formatOffset(ox);
     _offsetYCtrl.text = _formatOffset(oy);
+    _lampMaskCtrl.text = maskVal;
     await prefs.setDouble('pdf_offset_x', ox);
     await prefs.setDouble('pdf_offset_y', oy);
+    await prefs.setString('lamp_number_mask', maskVal);
   }
 
   Future<void> _persistDriveSelection(
@@ -187,25 +215,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await prefs.setString('base_excel_name', _baseExcelName);
   }
 
-  Future<void> _saveOffsetsOnly() async {
+  Future<void> _saveAdvancedOnly() async {
     setState(() {
       _busy = true;
-      _statusLog = 'Zapisywanie korekty współrzędnych PDF...';
+      _statusLog = 'Zapisywanie parametrów zaawansowanych...';
     });
     try {
       final prefs = await SharedPreferences.getInstance();
-      await _saveOffsetsToPrefs(prefs);
+      await _saveAdvancedParamsToPrefs(prefs);
       final double ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
       final double oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
+      final maskVal = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
       if (!mounted) return;
       setState(() {
-        _statusLog = _loadedPdfs.isNotEmpty
-            ? 'Zapisano X=${_formatOffset(ox)}, Y=${_formatOffset(oy)}. Kliknij „Przeindeksuj wczytane PDF po zmianie X / Y”, aby odświeżyć punkty na mapie.'
-            : 'Zapisano X=${_formatOffset(ox)}, Y=${_formatOffset(oy)}.';
+        _statusLog =
+            'Zapisano X=${_formatOffset(ox)}, Y=${_formatOffset(oy)}, Maska: "$maskVal".${_loadedPdfs.isNotEmpty ? " Kliknij „Przeindeksuj wczytane PDF”, aby odświeżyć punkty na mapie." : ""}';
       });
     } catch (e, st) {
       await _recordError(e, st);
-      if (mounted) setState(() => _statusLog = 'Błąd zapisu X / Y: $e');
+      if (mounted) setState(() => _statusLog = 'Błąd zapisu parametrów: $e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -379,7 +407,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
     try {
       final prefs = await SharedPreferences.getInstance();
-      await _saveOffsetsToPrefs(prefs);
+      await _saveAdvancedParamsToPrefs(prefs);
       await prefs.setString('author_name', _authorCtrl.text.trim());
       await prefs.setBool('diag_coords_enabled', _diagEnabled);
       await _persistDriveSelection(prefs);
@@ -413,9 +441,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     try {
       final prefs = await SharedPreferences.getInstance();
-      await _saveOffsetsToPrefs(prefs);
+      await _saveAdvancedParamsToPrefs(prefs);
       final double ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
       final double oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
+      final maskVal = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
+      final knownIds = await _collectKnownLampIds();
 
       final pdfStoreDir = await _getPdfStorageDir();
       final currentList = (prefs.getStringList('loaded_pdfs') ?? <String>[]).toSet();
@@ -435,6 +465,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           pdfName,
           offsetX: ox,
           offsetY: oy,
+          lampMask: maskVal,
+          knownIds: knownIds,
         );
         currentList.add(pdfName);
         totalIndexed += count;
@@ -458,7 +490,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       setState(() {
         _statusLog =
-            'Zaindeksowano $totalIndexed opraw z $importedFiles plików PDF (X=${_formatOffset(ox)}, Y=${_formatOffset(oy)}).$excelMsg';
+            'Zaindeksowano $totalIndexed opraw z $importedFiles plików PDF (X=${_formatOffset(ox)}, Y=${_formatOffset(oy)}, maska: "$maskVal").$excelMsg';
       });
     } catch (e, st) {
       await _recordError(e, st);
@@ -471,14 +503,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _reindexExistingPdfs() async {
     setState(() {
       _busy = true;
-      _statusLog = 'Przeindeksowywanie wczytanych rzutów PDF z nowymi parametrami X i Y...';
+      _statusLog = 'Przeindeksowywanie wczytanych rzutów PDF...';
     });
 
     try {
       final prefs = await SharedPreferences.getInstance();
-      await _saveOffsetsToPrefs(prefs);
+      await _saveAdvancedParamsToPrefs(prefs);
       final double ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
       final double oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
+      final maskVal = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
+      final knownIds = await _collectKnownLampIds();
 
       final pdfNames = await _fetchAndSyncLoadedPdfNames(prefs);
       int totalIndexed = 0;
@@ -496,6 +530,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           p.basename(pdfName),
           offsetX: ox,
           offsetY: oy,
+          lampMask: maskVal,
+          knownIds: knownIds,
         );
         totalIndexed += count;
         reindexedCount++;
@@ -508,7 +544,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           : '';
       setState(() {
         _statusLog =
-            'Przeindeksowano $totalIndexed opraw z $reindexedCount planów PDF (X=${_formatOffset(ox)}, Y=${_formatOffset(oy)}).$missingNote';
+            'Przeindeksowano $totalIndexed opraw z $reindexedCount planów PDF (X=${_formatOffset(ox)}, Y=${_formatOffset(oy)}, maska: "$maskVal").$missingNote';
       });
     } catch (e, st) {
       await _recordError(e, st);
@@ -526,6 +562,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _authorCtrl.dispose();
     _offsetXCtrl.dispose();
     _offsetYCtrl.dispose();
+    _lampMaskCtrl.dispose();
     super.dispose();
   }
 
@@ -671,6 +708,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       const Align(
                         alignment: Alignment.centerLeft,
                         child: Text(
+                          'Maska Numeracji Lamp (fallback gdy brak w arkuszu; x = znak):',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      TextField(
+                        controller: _lampMaskCtrl,
+                        textCapitalization: TextCapitalization.characters,
+                        decoration: const InputDecoration(
+                          labelText: 'Maska Numeracji Lamp',
+                          hintText: 'xx-xx-xxxx-xxxx',
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      const Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
                           'Korekta pozycji napisów na mapie PDF (X, Y):',
                           style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                         ),
@@ -684,7 +740,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               keyboardType: const TextInputType.numberWithOptions(signed: true, decimal: true),
                               decoration: const InputDecoration(
                                 labelText: 'X =',
-                                hintText: '3',
+                                hintText: '7',
                                 isDense: true,
                                 border: OutlineInputBorder(),
                               ),
@@ -713,15 +769,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           runSpacing: 8,
                           children: [
                             OutlinedButton.icon(
-                              onPressed: _busy ? null : _saveOffsetsOnly,
+                              onPressed: _busy ? null : _saveAdvancedOnly,
                               icon: const Icon(Icons.save_outlined),
-                              label: const Text('Zapisz X i Y'),
+                              label: const Text('Zapisz X, Y i maskę'),
                             ),
                             if (_loadedPdfs.isNotEmpty)
                               OutlinedButton.icon(
                                 onPressed: _busy ? null : _reindexExistingPdfs,
                                 icon: const Icon(Icons.refresh),
-                                label: const Text('Przeindeksuj wczytane PDF po zmianie X / Y'),
+                                label: const Text('Przeindeksuj wczytane PDF'),
                               ),
                           ],
                         ),
