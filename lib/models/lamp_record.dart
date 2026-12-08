@@ -30,10 +30,15 @@ class LampPin {
   double get centerX => (x0 + x1) / 2.0;
   double get centerY => (y0 + y1) / 2.0;
 
-  String get displayId =>
-      (currentId.trim().isNotEmpty && currentId.trim().toLowerCase() != 'brak')
-          ? currentId.trim()
-          : rawId.trim();
+  String get displayId {
+    final cur = currentId.trim();
+    if (cur.isNotEmpty &&
+        cur.toLowerCase() != 'brak' &&
+        !cur.toLowerCase().startsWith('brak-nowa')) {
+      return cur;
+    }
+    return rawId.trim();
+  }
 
   LampPin copyWith({
     int? id,
@@ -100,19 +105,20 @@ class LampStatus {
   final String baseId; // klucz z kolumny Stary numer (czerwony) lub ID dla nowej oprawy
   final String actualId; // kolumna Aktualny numer
   final bool hasBattery;
-  final String batteryCapacity; // kolumna Pojemność baterii
-  final String batteryTech; // kolumna Technologia baterii
+  final String batteryCapacity;
+  final String batteryTech;
   final bool hasModule;
-  final String moduleSpec; // kolumna Moc/technologia modułu
-  final bool isDeleted; // czy oznaczono jako usuniętą z planu
-  final String deletedAt; // kolumna lampy usunięte (data i godzina zdjęcia)
+  final String moduleSpec;
+  final bool isDeleted;
+  final String deletedAt; // kolumna lampy usunięte
   final String comment; // kolumna Uwagi
   final String author; // kolumna Autor
   final String photoLocalPath;
   final String photoDriveUrl; // kolumna Weryfikacja zdjęciowa
   final String updatedAt;
   final bool isOutOfBase;
-  final bool hasRelocatedCoords; // czy współrzędne były dodane ręcznie / przeniesione
+  final bool hasRelocatedCoords;
+  final String coordsRaw; // kolumna współrzędne PDF (np. E01:120,340;E02:210,410 lub strona=...; x=...; y=...)
   final String pdfName; // kolumna Nazwa rysunku
   final int pageIndex;
   final double? pinX;
@@ -135,6 +141,7 @@ class LampStatus {
     this.updatedAt = '',
     this.isOutOfBase = false,
     this.hasRelocatedCoords = false,
+    this.coordsRaw = '',
     this.pdfName = '',
     this.pageIndex = 0,
     this.pinX,
@@ -143,8 +150,7 @@ class LampStatus {
 
   String get visualType {
     if (isDeleted) return 'DELETED';
-    if (hasBattery && hasModule) return 'BOTH';
-    if (hasBattery) return 'BAT';
+    if (hasBattery) return 'BAT'; // obejmuje także BAT + MOD (czerwona czcionka na fioletowym)
     if (hasModule) return 'MOD';
     if (comment.trim().isNotEmpty) return 'COMMENT_ONLY';
     return 'NONE';
@@ -167,6 +173,7 @@ class LampStatus {
         'updated_at': updatedAt,
         'is_out_of_base': isOutOfBase ? 1 : 0,
         'has_relocated_coords': hasRelocatedCoords ? 1 : 0,
+        'coords_raw': coordsRaw,
         'pdf_name': pdfName,
         'page_index': pageIndex,
         'pin_x': pinX,
@@ -190,6 +197,7 @@ class LampStatus {
         updatedAt: (m['updated_at'] as String?) ?? '',
         isOutOfBase: (m['is_out_of_base'] as int? ?? 0) == 1,
         hasRelocatedCoords: (m['has_relocated_coords'] as int? ?? 0) == 1,
+        coordsRaw: (m['coords_raw'] as String?) ?? '',
         pdfName: (m['pdf_name'] as String?) ?? '',
         pageIndex: (m['page_index'] as int?) ?? 0,
         pinX: (m['pin_x'] as num?)?.toDouble(),
@@ -212,15 +220,18 @@ class SyncQueueItem {
   final String author;
   final String photoLocalPath;
   final String photoFileName;
-  final String photoTakenAt; // data i godzina wykonania zdjęcia (YYYY-MM-DD HH:mm)
+  final String photoTakenAt;
   final bool isOutOfBase;
-  final bool hasRelocatedCoords; // true tylko gdy dodano ręcznie lub przeniesiono
+  final bool hasRelocatedCoords;
+  final String coordsEntry; // pojedynczy wpis koordynatów do dołączenia/zapisu (np. E01:120,340)
+  final bool appendCoords; // czy dopisać do istniejących koordynatów w wierszu Excela
+  final bool addNewExcelRow; // czy dodać nowy wiersz w Excelu (np. 3. duplikat z innym numerem)
   final String pdfName;
   final int pageIndex;
   final double? pinX;
   final double? pinY;
   final String createdAt;
-  final int synced; // 0 = oczekuje, 1 = zsynchronizowane
+  final int synced;
 
   SyncQueueItem({
     this.id,
@@ -240,6 +251,9 @@ class SyncQueueItem {
     this.photoTakenAt = '',
     required this.isOutOfBase,
     this.hasRelocatedCoords = false,
+    this.coordsEntry = '',
+    this.appendCoords = false,
+    this.addNewExcelRow = false,
     required this.pdfName,
     required this.pageIndex,
     this.pinX,
@@ -266,6 +280,9 @@ class SyncQueueItem {
         'photo_taken_at': photoTakenAt,
         'is_out_of_base': isOutOfBase ? 1 : 0,
         'has_relocated_coords': hasRelocatedCoords ? 1 : 0,
+        'coords_entry': coordsEntry,
+        'append_coords': appendCoords ? 1 : 0,
+        'add_new_excel_row': addNewExcelRow ? 1 : 0,
         'pdf_name': pdfName,
         'page_index': pageIndex,
         'pin_x': pinX,
@@ -292,6 +309,9 @@ class SyncQueueItem {
         photoTakenAt: (m['photo_taken_at'] as String?) ?? '',
         isOutOfBase: (m['is_out_of_base'] as int? ?? 0) == 1,
         hasRelocatedCoords: (m['has_relocated_coords'] as int? ?? 0) == 1,
+        coordsEntry: (m['coords_entry'] as String?) ?? '',
+        appendCoords: (m['append_coords'] as int? ?? 0) == 1,
+        addNewExcelRow: (m['add_new_excel_row'] as int? ?? 0) == 1,
         pdfName: (m['pdf_name'] as String?) ?? '',
         pageIndex: (m['page_index'] as int?) ?? 0,
         pinX: (m['pin_x'] as num?)?.toDouble(),
