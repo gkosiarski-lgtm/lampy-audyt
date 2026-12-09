@@ -11,20 +11,66 @@ import '../services/google_sync_service.dart';
 import '../services/id_utils.dart';
 import '../services/local_db.dart';
 
+class LampActionSheetResult {
+  final bool saved;
+  final bool triggerScan;
+  final String? selectedActualId;
+  final bool hasBattery;
+  final String batteryCapacity;
+  final String batteryTech;
+  final bool hasModule;
+  final String moduleSpec;
+  final bool isDeleted;
+  final String comment;
+  final String? photoLocalPath;
+  final bool isOutOfBase;
+  final bool hasRelocatedCoords;
+  final String coordsEntry;
+  final bool addNewExcelRow;
+  final bool appendCoords;
+
+  const LampActionSheetResult({
+    this.saved = false,
+    this.triggerScan = false,
+    this.selectedActualId,
+    this.hasBattery = false,
+    this.batteryCapacity = '',
+    this.batteryTech = '',
+    this.hasModule = false,
+    this.moduleSpec = '',
+    this.isDeleted = false,
+    this.comment = '',
+    this.photoLocalPath,
+    this.isOutOfBase = false,
+    this.hasRelocatedCoords = false,
+    this.coordsEntry = '',
+    this.addNewExcelRow = false,
+    this.appendCoords = false,
+  });
+}
+
 class LampActionSheet extends StatefulWidget {
   final LampPin pin;
-  final LampStatus? initialStatus;
-  final List<String> allKnownIds;
-  final List<LampPin> allPinsOnPdf;
-  final VoidCallback onSaved;
+  final LampStatus? existingStatus;
+  final String? prefilledScannedId;
+  final String? initialComment;
+  final List<LampPin> pagePins;
+  final Map<String, LampStatus> allStatuses;
+  final bool forceSaveCoords;
+  final bool appendCoordsMode;
+  final bool addNewExcelRowMode;
 
   const LampActionSheet({
     super.key,
     required this.pin,
-    required this.initialStatus,
-    required this.allKnownIds,
-    required this.allPinsOnPdf,
-    required this.onSaved,
+    this.existingStatus,
+    this.prefilledScannedId,
+    this.initialComment,
+    this.pagePins = const [],
+    this.allStatuses = const {},
+    this.forceSaveCoords = false,
+    this.appendCoordsMode = false,
+    this.addNewExcelRowMode = false,
   });
 
   @override
@@ -85,19 +131,41 @@ class _LampActionSheetState extends State<LampActionSheet> {
     'LED',
   ];
 
+  List<String> get _allKnownIds {
+    final set = <String>{};
+    for (final p in widget.pagePins) {
+      if (p.rawId.trim().isNotEmpty) set.add(p.rawId.trim());
+      if (p.currentId.trim().isNotEmpty) set.add(p.currentId.trim());
+    }
+    for (final st in widget.allStatuses.values) {
+      if (st.baseId.trim().isNotEmpty) set.add(st.baseId.trim());
+      if (st.actualId.trim().isNotEmpty && st.actualId.trim().toLowerCase() != 'brak') {
+        set.add(st.actualId.trim());
+      }
+    }
+    return set.toList()..sort();
+  }
+
   @override
   void initState() {
     super.initState();
-    final st = widget.initialStatus;
-    final initialCurrent = (st?.actualId.isNotEmpty == true)
-        ? st!.actualId
-        : (widget.pin.currentId.isNotEmpty ? widget.pin.currentId : '');
+    final st = widget.existingStatus;
+    final scanned = widget.prefilledScannedId?.trim() ?? '';
+    final initialCurrent = scanned.isNotEmpty
+        ? scanned
+        : ((st?.actualId.isNotEmpty == true)
+            ? st!.actualId
+            : (widget.pin.currentId.isNotEmpty ? widget.pin.currentId : ''));
 
     _currentIdCtrl = TextEditingController(text: initialCurrent);
     _batCapCtrl = TextEditingController(text: st?.batteryCapacity ?? '');
     _batTechCtrl = TextEditingController(text: st?.batteryTech ?? '');
     _modSpecCtrl = TextEditingController(text: st?.moduleSpec ?? '');
-    _commentCtrl = TextEditingController(text: st?.comment ?? '');
+    _commentCtrl = TextEditingController(
+      text: (widget.initialComment?.trim().isNotEmpty == true)
+          ? widget.initialComment!.trim()
+          : (st?.comment ?? ''),
+    );
     _coordsCtrl = TextEditingController(
       text: (st?.coordsRaw.isNotEmpty == true)
           ? st!.coordsRaw
@@ -112,9 +180,9 @@ class _LampActionSheetState extends State<LampActionSheet> {
     _hasModule = st?.hasModule ?? false;
     _isDeleted = st?.isDeleted ?? false;
     _isOutOfBase = st?.isOutOfBase ?? false;
-    _hasRelocatedCoords = st?.hasRelocatedCoords ?? false;
-    _addNewExcelRow = false;
-    _appendCoords = false;
+    _hasRelocatedCoords = (st?.hasRelocatedCoords ?? false) || widget.forceSaveCoords;
+    _addNewExcelRow = widget.addNewExcelRowMode;
+    _appendCoords = widget.appendCoordsMode;
 
     _existingPhotoUrl = (st?.photoDriveUrl.isNotEmpty == true) ? st!.photoDriveUrl : null;
     _savedAuthor = st?.author ?? '';
@@ -181,7 +249,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
   }
 
   Future<void> _pickManualPinTarget() async {
-    final candidates = widget.allPinsOnPdf
+    final candidates = widget.pagePins
         .where((other) => other.id != widget.pin.id)
         .toList();
 
@@ -340,11 +408,28 @@ class _LampActionSheetState extends State<LampActionSheet> {
         createdAt: now.toIso8601String(),
       );
 
-      await LocalDb.instance.enqueueSyncItem(queueItem);
+      await LocalDb.instance.insertQueueItem(queueItem);
 
       if (!mounted) return;
-      widget.onSaved();
-      Navigator.of(context).pop();
+      Navigator.of(context).pop(
+        LampActionSheetResult(
+          saved: true,
+          selectedActualId: actualId.isNotEmpty ? actualId : null,
+          hasBattery: _hasBattery,
+          batteryCapacity: batCap,
+          batteryTech: batTech,
+          hasModule: _hasModule,
+          moduleSpec: modSpec,
+          isDeleted: _isDeleted,
+          comment: comment,
+          photoLocalPath: _photoPath,
+          isOutOfBase: _isOutOfBase,
+          hasRelocatedCoords: _hasRelocatedCoords,
+          coordsEntry: coordsEntry,
+          addNewExcelRow: _addNewExcelRow,
+          appendCoords: _appendCoords,
+        ),
+      );
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -364,6 +449,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final knownIds = _allKnownIds;
 
     return Padding(
       padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + bottomInset),
@@ -397,32 +483,48 @@ class _LampActionSheetState extends State<LampActionSheet> {
               ),
             ],
             const SizedBox(height: 12),
-            Autocomplete<String>(
-              initialValue: TextEditingValue(text: _currentIdCtrl.text),
-              optionsBuilder: (textEditingValue) {
-                final q = textEditingValue.text.trim().toLowerCase();
-                if (q.isEmpty) return widget.allKnownIds.take(15);
-                return widget.allKnownIds
-                    .where((id) => id.toLowerCase().contains(q))
-                    .take(15);
-              },
-              onSelected: (selection) => _currentIdCtrl.text = selection,
-              fieldViewBuilder: (ctx, ctrl, focusNode, onFieldSubmitted) {
-                ctrl.addListener(() {
-                  if (_currentIdCtrl.text != ctrl.text) {
-                    _currentIdCtrl.text = ctrl.text;
-                  }
-                });
-                return TextField(
-                  controller: ctrl,
-                  focusNode: focusNode,
-                  decoration: const InputDecoration(
-                    labelText: 'Aktualny numer oprawy (np. po wymianie)',
-                    border: OutlineInputBorder(),
-                    isDense: true,
+            Row(
+              children: [
+                Expanded(
+                  child: Autocomplete<String>(
+                    initialValue: TextEditingValue(text: _currentIdCtrl.text),
+                    optionsBuilder: (textEditingValue) {
+                      final q = textEditingValue.text.trim().toLowerCase();
+                      if (q.isEmpty) return knownIds.take(15);
+                      return knownIds
+                          .where((id) => id.toLowerCase().contains(q))
+                          .take(15);
+                    },
+                    onSelected: (selection) => _currentIdCtrl.text = selection,
+                    fieldViewBuilder: (ctx, ctrl, focusNode, onFieldSubmitted) {
+                      ctrl.addListener(() {
+                        if (_currentIdCtrl.text != ctrl.text) {
+                          _currentIdCtrl.text = ctrl.text;
+                        }
+                      });
+                      return TextField(
+                        controller: ctrl,
+                        focusNode: focusNode,
+                        decoration: const InputDecoration(
+                          labelText: 'Aktualny numer oprawy (np. po wymianie)',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      );
+                    },
                   ),
-                );
-              },
+                ),
+                const SizedBox(width: 8),
+                IconButton.filledTonal(
+                  tooltip: 'Skanuj kod kreskowy / QR',
+                  onPressed: _saving
+                      ? null
+                      : () => Navigator.of(context).pop(
+                            const LampActionSheetResult(triggerScan: true),
+                          ),
+                  icon: const Icon(Icons.qr_code_scanner),
+                ),
+              ],
             ),
             const SizedBox(height: 12),
             CheckboxListTile(
