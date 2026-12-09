@@ -284,13 +284,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       final acc = await GoogleSyncService.instance.signInInteractive();
       if (acc != null) {
+        final prefs = await SharedPreferences.getInstance();
         await _clearErrorLog();
-        setState(() => _statusLog = 'Zalogowano jako: ${acc.email}');
+        if (!mounted) return;
+        setState(() {
+          _authorCtrl.text = prefs.getString('author_name') ?? acc.email;
+          _statusLog = 'Zalogowano jako: ${acc.email}';
+        });
       } else {
+        if (!mounted) return;
         setState(() => _statusLog = 'Anulowano logowanie (wybór konta zamknięty przez użytkownika).');
       }
     } catch (e, st) {
       await _recordError(e, st);
+      if (!mounted) return;
       setState(() => _statusLog = 'Błąd logowania Google:\n$e');
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -408,7 +415,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       final prefs = await SharedPreferences.getInstance();
       await _saveAdvancedParamsToPrefs(prefs);
-      await prefs.setString('author_name', _authorCtrl.text.trim());
+      final typedAuthor = _authorCtrl.text.trim();
+      if (typedAuthor.isNotEmpty) {
+        await prefs.setString('author_name', typedAuthor);
+      }
       await prefs.setBool('diag_coords_enabled', _diagEnabled);
       await _persistDriveSelection(prefs);
 
@@ -416,10 +426,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       await _clearErrorLog();
       if (!mounted) return;
       setState(() {
+        _authorCtrl.text = prefs.getString('author_name') ?? _authorCtrl.text;
         _statusLog = msg;
       });
     } catch (e, st) {
       await _recordError(e, st);
+      if (!mounted) return;
       setState(() => _statusLog = 'Błąd synchronizacji:\n$e');
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -494,6 +506,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       });
     } catch (e, st) {
       await _recordError(e, st);
+      if (!mounted) return;
       setState(() => _statusLog = 'Błąd indeksowania PDF:\n$e');
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -548,6 +561,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       });
     } catch (e, st) {
       await _recordError(e, st);
+      if (!mounted) return;
       setState(() => _statusLog = 'Błąd przeindeksowania PDF:\n$e');
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -624,7 +638,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   TextField(
                     controller: _authorCtrl,
                     decoration: const InputDecoration(
-                      labelText: 'Imię / inicjały technika (kolumna Autor)',
+                      labelText: 'Imię / inicjały / e-mail technika (kolumna Autor)',
                       border: OutlineInputBorder(),
                     ),
                   ),
@@ -967,3 +981,5 @@ class _DrivePickerDialogState extends State<_DrivePickerDialog> {
     );
   }
 }
+
+Masz już wszystkie trzy pliki po kolei. Daj znać po zbudowaniu APK i testach na rzucie, jak wygląda sytuacja.
