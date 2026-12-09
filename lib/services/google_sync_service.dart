@@ -340,7 +340,7 @@ class GoogleSyncService {
     if (hypMatch != null) {
       return hypMatch.group(1)!.trim();
     }
-    final urlMatch = RegExp(r'https?://[^\s")]+').firstMatch(trimmed);
+    final urlMatch = RegExp(r'https?://[^\s";)]+').firstMatch(trimmed);
     if (urlMatch != null) {
       return urlMatch.group(0)!.trim();
     }
@@ -350,8 +350,10 @@ class GoogleSyncService {
   String _extractLabelFromCell(String rawCell) {
     final trimmed = rawCell.trim();
     if (trimmed.isEmpty) return '';
-    final hypLabelMatch =
-        RegExp(r'HYPERLINK\s*\(\s*"[^"]+"\s*,\s*"([^"]+)"', caseSensitive: false).firstMatch(trimmed);
+    final hypLabelMatch = RegExp(
+      r'HYPERLINK\s*\(\s*"[^"]+"\s*[,;]\s*"([^"]+)"',
+      caseSensitive: false,
+    ).firstMatch(trimmed);
     if (hypLabelMatch != null) {
       return hypLabelMatch.group(1)!.trim();
     }
@@ -566,7 +568,7 @@ class GoogleSyncService {
     final cell = sheet.cell(CellIndex.indexByColumnRow(columnIndex: colIdx, rowIndex: rowIdx));
     final safeUrl = url.trim().replaceAll('"', '%22');
     final safeLabel = label.trim().replaceAll('"', "'");
-    cell.value = FormulaCellValue('=HYPERLINK("$safeUrl", "$safeLabel")');
+    cell.value = FormulaCellValue('=HYPERLINK("$safeUrl";"$safeLabel")');
     try {
       cell.cellStyle = _linkTextStyle;
     } catch (_) {}
