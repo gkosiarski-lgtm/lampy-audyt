@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -191,7 +190,6 @@ class _LampActionSheetState extends State<LampActionSheet> {
               (other.centerY - widget.pin.centerY).abs() < 0.8);
       if (isSelf) return false;
 
-      // Jeśli inne wystąpienie ma już nadany odróżniający Aktualny numer, nie jest nierozróżnialnym dublem
       final otherCur = other.currentId.trim();
       if (otherCur.isNotEmpty &&
           otherCur.toLowerCase() != 'brak' &&
