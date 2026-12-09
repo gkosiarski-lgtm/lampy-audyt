@@ -143,7 +143,12 @@ class _SheetColumns {
       ostWymBat: _findColumn(sheet, ['ost.wym.bat', 'ost. wym. bat', 'ost.wym.bat.']),
       monthCols: _findMonthColumns(sheet),
       notes: _findColumn(sheet, ['uwagi']),
-      photoUrl: _findExactOrPrefixColumn(sheet, ['weryfikacja zdjęciowa', 'weryfikacja zdjeciowa']),
+      photoUrl: _findExactOrPrefixColumn(sheet, [
+        'weryfikacja zdjęciowa',
+        'weryfikacja zdjeciowa',
+        'dokumentacja zdjęciowa',
+        'dokumentacja zdjeciowa',
+      ]),
       batComment: _findColumn(sheet, ['komentarz']),
       deletedLamps: _findColumn(sheet, ['lampy usunięte', 'lampy usuniete']),
       author: _findColumn(sheet, ['autor']),
@@ -157,6 +162,7 @@ class GoogleSyncService {
   static final GoogleSyncService instance = GoogleSyncService._();
 
   static const String _kLastErrorKey = 'last_sync_error_log';
+  static const String _kAuthorCustomKey = 'author_custom_override';
 
   static Future<void> saveLastError(String text) async {
     final prefs = await SharedPreferences.getInstance();
@@ -173,12 +179,29 @@ class GoogleSyncService {
     await prefs.remove(_kLastErrorKey);
   }
 
+  static Future<void> setCustomAuthor(String author) async {
+    final prefs = await SharedPreferences.getInstance();
+    final trimmed = author.trim();
+    if (trimmed.isNotEmpty) {
+      await prefs.setString('author_name', trimmed);
+      await prefs.setBool(_kAuthorCustomKey, true);
+    } else {
+      final email = prefs.getString('google_user_email')?.trim() ?? '';
+      await prefs.setBool(_kAuthorCustomKey, false);
+      await prefs.setString('author_name', email);
+    }
+  }
+
   static Future<void> _applyAccountEmailAsAuthor(GoogleSignInAccount? acc) async {
     final email = acc?.email.trim() ?? '';
     if (email.isEmpty) return;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('google_user_email', email);
-    await prefs.setString('author_name', email);
+    final isCustom = prefs.getBool(_kAuthorCustomKey) ?? false;
+    final currentAuthor = prefs.getString('author_name')?.trim() ?? '';
+    if (!isCustom && currentAuthor.isEmpty) {
+      await prefs.setString('author_name', email);
+    }
   }
 
   static String extractHumanDateTimeFromText(String? input) {
@@ -321,7 +344,7 @@ class GoogleSyncService {
     if (urlMatch != null) {
       return urlMatch.group(0)!.trim();
     }
-    return trimmed;
+    return '';
   }
 
   String _extractLabelFromCell(String rawCell) {
@@ -336,7 +359,9 @@ class GoogleSyncService {
   }
 
   String? _extractDriveFileId(String rawUrl) {
-    final cleanUrl = _extractUrlFromCell(rawUrl);
+    final cleanUrl = _extractUrlFromCell(rawUrl).isNotEmpty
+        ? _extractUrlFromCell(rawUrl)
+        : rawUrl.trim();
     if (cleanUrl.isEmpty) return null;
     final dMatch = RegExp(r'/file/d/([a-zA-Z0-9_-]+)').firstMatch(cleanUrl);
     if (dMatch != null) return dMatch.group(1);
@@ -536,14 +561,41 @@ class GoogleSyncService {
     } catch (_) {}
   }
 
-  void _setPhotoHyperlinkCell(Sheet sheet, int colIdx, int rowIdx, String url) {
+  void _setPhotoHyperlinkCell(Sheet sheet, int colIdx, int rowIdx, String url, String label) {
     if (colIdx < 0) return;
     final cell = sheet.cell(CellIndex.indexByColumnRow(columnIndex: colIdx, rowIndex: rowIdx));
-    final cleanUrl = url.trim();
-    cell.value = TextCellValue(cleanUrl);
+    final safeUrl = url.trim().replaceAll('"', '%22');
+    final safeLabel = label.trim().replaceAll('"', "'");
+    cell.value = FormulaCellValue('=HYPERLINK("$safeUrl", "$safeLabel")');
     try {
       cell.cellStyle = _linkTextStyle;
     } catch (_) {}
+  }
+
+  void _applyPhotoColumnEntry({
+    required Sheet sheet,
+    required _SheetColumns cols,
+    required int rowIdx,
+    required String uploadedPhotoUrl,
+    required String timestampLabel,
+  }) {
+    if (cols.photoUrl < 0) return;
+    final cleanTs = timestampLabel.trim().isNotEmpty
+        ? timestampLabel.trim()
+        : DateFormat('yyyy-MM-dd HH:mm').format(DateTime.now());
+
+    if (uploadedPhotoUrl.trim().isNotEmpty) {
+      _setPhotoHyperlinkCell(sheet, cols.photoUrl, rowIdx, uploadedPhotoUrl.trim(), cleanTs);
+      return;
+    }
+
+    final existingRaw = _cellStr(sheet.row(rowIdx), cols.photoUrl);
+    final existingUrl = _extractUrlFromCell(existingRaw);
+    if (existingUrl.isNotEmpty) {
+      _setPhotoHyperlinkCell(sheet, cols.photoUrl, rowIdx, existingUrl, cleanTs);
+    } else {
+      _setPlainTextCell(sheet, cols.photoUrl, rowIdx, cleanTs);
+    }
   }
 
   Future<void> _uploadAndVerifyExcel(
@@ -893,9 +945,11 @@ class GoogleSyncService {
     }
 
     final api = await _getDriveApi();
+    final isCustomAuthor = prefs.getBool(_kAuthorCustomKey) ?? false;
+    final configuredAuthor = prefs.getString('author_name')?.trim() ?? '';
     final fallbackEmail = _googleSignIn.currentUser?.email.trim() ??
         (prefs.getString('google_user_email')?.trim() ?? '');
-    if (fallbackEmail.isNotEmpty && (prefs.getString('author_name')?.trim().isEmpty ?? true)) {
+    if (!isCustomAuthor && configuredAuthor.isEmpty && fallbackEmail.isNotEmpty) {
       await prefs.setString('author_name', fallbackEmail);
     }
 
@@ -921,11 +975,13 @@ class GoogleSyncService {
       final fromPhotoName = extractHumanDateTimeFromText(
         item.photoFileName.isNotEmpty ? item.photoFileName : p.basename(localPhotoPath),
       );
-      final String photoTimestamp = fromPhotoName.isNotEmpty
+      final String entryTimestamp = fromPhotoName.isNotEmpty
           ? fromPhotoName
           : (extractHumanDateTimeFromText(item.photoTakenAt).isNotEmpty
               ? extractHumanDateTimeFromText(item.photoTakenAt)
-              : extractHumanDateTimeFromText(item.createdAt));
+              : (extractHumanDateTimeFromText(item.createdAt).isNotEmpty
+                  ? extractHumanDateTimeFromText(item.createdAt)
+                  : DateFormat('yyyy-MM-dd HH:mm').format(DateTime.now())));
 
       String uploadedPhotoUrl = '';
       if (localPhotoPath.isNotEmpty && File(localPhotoPath).existsSync()) {
@@ -1038,11 +1094,9 @@ class GoogleSyncService {
       }
 
       if (item.hasModule) {
-        final modEntry = item.moduleSpec.trim().isNotEmpty
-            ? '$photoTimestamp (${item.moduleSpec.trim()})'
-            : photoTimestamp;
-        _setPlainTextCell(sheet, cols.lastModDate, targetRow, modEntry);
-        expectedTokens.add(modEntry);
+        final modSpec = item.moduleSpec.trim().isNotEmpty ? item.moduleSpec.trim() : 'wymieniony';
+        _setPlainTextCell(sheet, cols.lastModDate, targetRow, modSpec);
+        expectedTokens.add(modSpec);
       }
 
       if (item.hasBattery) {
@@ -1050,17 +1104,24 @@ class GoogleSyncService {
         final batParts = <String>[];
         if (normCap.isNotEmpty) batParts.add(normCap);
         if (item.batteryTech.trim().isNotEmpty) batParts.add(item.batteryTech.trim());
-        final batSpec = batParts.join(' ');
-        final batEntry = batSpec.isNotEmpty ? '$photoTimestamp ($batSpec)' : photoTimestamp;
-
-        _setPlainTextCell(sheet, cols.ostWymBat, targetRow, batEntry);
-        expectedTokens.add(batEntry);
+        final batSpec = batParts.isNotEmpty ? batParts.join(' ') : 'wymieniona';
+        _setPlainTextCell(sheet, cols.ostWymBat, targetRow, batSpec);
+        expectedTokens.add(batSpec);
       }
+
+      _applyPhotoColumnEntry(
+        sheet: sheet,
+        cols: cols,
+        rowIdx: targetRow,
+        uploadedPhotoUrl: uploadedPhotoUrl,
+        timestampLabel: entryTimestamp,
+      );
+      expectedTokens.add(entryTimestamp);
 
       if (item.isDeleted) {
         final delTime = item.deletedAt.trim().isNotEmpty
             ? extractHumanDateTimeFromText(item.deletedAt)
-            : photoTimestamp;
+            : entryTimestamp;
         _setPlainTextCell(sheet, cols.deletedLamps, targetRow, delTime);
         expectedTokens.add(delTime);
       }
@@ -1070,12 +1131,12 @@ class GoogleSyncService {
         expectedTokens.add(item.comment.trim());
       }
 
-      if (uploadedPhotoUrl.isNotEmpty && cols.photoUrl != -1) {
-        _setPhotoHyperlinkCell(sheet, cols.photoUrl, targetRow, uploadedPhotoUrl);
-        expectedTokens.add(uploadedPhotoUrl);
-      }
-
-      final effectiveAuthor = item.author.trim().isNotEmpty ? item.author.trim() : fallbackEmail;
+      final currentPrefsAuthor = prefs.getString('author_name')?.trim() ?? '';
+      final effectiveAuthor = isCustomAuthor
+          ? (currentPrefsAuthor.isNotEmpty ? currentPrefsAuthor : item.author.trim())
+          : (currentPrefsAuthor.isNotEmpty
+              ? currentPrefsAuthor
+              : (item.author.trim().isNotEmpty ? item.author.trim() : fallbackEmail));
       if (effectiveAuthor.isNotEmpty) {
         _setPlainTextCell(sheet, cols.author, targetRow, effectiveAuthor);
       }
