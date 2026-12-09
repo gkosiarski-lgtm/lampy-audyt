@@ -1883,7 +1883,7 @@ class _PinsOverlayPainter extends CustomPainter {
         suffix = ' B';
         textColor = hasModule ? const Color(0xFFD50000) : Colors.black;
       } else if (hasModule) {
-        pastelFill = const Color(0xFFFFEBEE).withOpacity(0.92);
+        pastelFill = const Color(0xFFFFCDD2).withOpacity(0.96);
         borderColor = isActiveDup
             ? const Color(0xFFFF6D00)
             : (isDupMember ? const Color(0xFFF9A825) : const Color(0xFFD32F2F));
