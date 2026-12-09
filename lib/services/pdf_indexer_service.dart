@@ -11,6 +11,14 @@ class PdfIndexerService {
   static const double defaultOffsetX = 7.0;
   static const double defaultOffsetY = -13.0;
 
+  static double _median(List<double> values) {
+    if (values.isEmpty) return 0.0;
+    final sorted = List<double>.from(values)..sort();
+    final mid = sorted.length ~/ 2;
+    if (sorted.length.isOdd) return sorted[mid];
+    return (sorted[mid - 1] + sorted[mid]) / 2.0;
+  }
+
   static List<PinRawMap> _extractPinsInBackground({
     required String filePath,
     required String pdfName,
@@ -41,6 +49,34 @@ class PdfIndexerService {
 
       final List<TextLine> lines =
           extractor.extractTextLines(startPageIndex: pageIdx, endPageIndex: pageIdx);
+
+      final List<double> candidateHeights = [];
+      final List<double> candidateWidths = [];
+      for (final line in lines) {
+        for (final word in line.wordCollection) {
+          final rawTxt = word.text.trim();
+          if (rawTxt.isEmpty) continue;
+          final wRaw = (word.bounds.right - word.bounds.left).abs();
+          final hRaw = (word.bounds.bottom - word.bounds.top).abs();
+          if (wRaw <= 0 || hRaw <= 0) continue;
+          final normWord = IdUtils.normalizeRaw(rawTxt);
+          final isKnown = knownNormSet.contains(normWord) ||
+              normToCanonical.keys.any((k) => k.length >= 6 && normWord.contains(k));
+          final hasMask = maskRegex.hasMatch(rawTxt);
+          if (isKnown || hasMask) {
+            if (hRaw <= 22.0 && wRaw <= 120.0) {
+              candidateHeights.add(hRaw);
+              candidateWidths.add(wRaw);
+            }
+          }
+        }
+      }
+
+      final double medianH = _median(candidateHeights);
+      final double medianW = _median(candidateWidths);
+      final double maxAllowedH = medianH > 0 ? (medianH * 2.1).clamp(10.0, 22.0) : 16.0;
+      final double maxAllowedW = medianW > 0 ? (medianW * 2.4).clamp(55.0, 125.0) : 115.0;
+
       final Set<String> doneLocs = {};
 
       for (final line in lines) {
@@ -50,29 +86,36 @@ class PdfIndexerService {
 
           final double wBoxRaw = (word.bounds.right - word.bounds.left).abs();
           final double hBoxRaw = (word.bounds.bottom - word.bounds.top).abs();
-          if (wBoxRaw == 0 || hBoxRaw == 0 || wBoxRaw > 140 || hBoxRaw > 140) continue;
+          if (wBoxRaw == 0 || hBoxRaw == 0) continue;
 
           final normWord = IdUtils.normalizeRaw(rawTxt);
           String? matchedCanonical;
+          bool isExplicitlyKnown = false;
 
-          // Priorytet 1: obecność numeru w arkuszu / bazie
           if (knownNormSet.contains(normWord)) {
             matchedCanonical = normToCanonical[normWord] ?? rawTxt.toUpperCase();
+            isExplicitlyKnown = true;
           } else {
             for (final entry in normToCanonical.entries) {
               if (entry.key.length >= 6 && normWord.contains(entry.key)) {
                 matchedCanonical = entry.value;
+                isExplicitlyKnown = true;
                 break;
               }
             }
           }
 
-          // Priorytet 2: maska numeracji lamp (pomija oczywiste opisy typu HUB)
           if (matchedCanonical == null) {
             if (rawTxt.toUpperCase().contains('HUB')) continue;
             final match = maskRegex.firstMatch(rawTxt);
             if (match == null) continue;
             matchedCanonical = IdUtils.formatWithMask(match.group(0)!, mask: lampMask);
+          }
+
+          if (!isExplicitlyKnown) {
+            if (hBoxRaw > maxAllowedH || wBoxRaw > maxAllowedW) continue;
+          } else {
+            if (hBoxRaw > 36.0 || wBoxRaw > 160.0) continue;
           }
 
           final double x0 = word.bounds.left + offsetX;
@@ -82,7 +125,7 @@ class PdfIndexerService {
 
           final double wBox = (x1 - x0).abs();
           final double hBox = (y1 - y0).abs();
-          if (wBox == 0 || hBox == 0 || wBox > 140 || hBox > 140) continue;
+          if (wBox == 0 || hBox == 0 || wBox > 160 || hBox > 40) continue;
 
           final String locKey =
               '${(x0 / 2.0).round()}_${(y0 / 2.0).round()}_${matchedCanonical.toLowerCase()}';
