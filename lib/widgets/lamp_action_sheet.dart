@@ -28,6 +28,8 @@ class LampActionSheetResult {
   final String coordsEntry;
   final bool addNewExcelRow;
   final bool appendCoords;
+  final List<LampPin> startDuplicateVerificationPins;
+  final String? duplicateNewActualId;
 
   const LampActionSheetResult({
     this.saved = false,
@@ -46,6 +48,8 @@ class LampActionSheetResult {
     this.coordsEntry = '',
     this.addNewExcelRow = false,
     this.appendCoords = false,
+    this.startDuplicateVerificationPins = const [],
+    this.duplicateNewActualId,
   });
 }
 
@@ -408,7 +412,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
         createdAt: now.toIso8601String(),
       );
 
-      await LocalDb.instance.insertQueueItem(queueItem);
+      await LocalDb.instance.enqueueAction(queueItem);
 
       if (!mounted) return;
       Navigator.of(context).pop(
