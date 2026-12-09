@@ -286,9 +286,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (acc != null) {
         final prefs = await SharedPreferences.getInstance();
         await _clearErrorLog();
+        final savedAuthor = prefs.getString('author_name')?.trim() ?? '';
         if (!mounted) return;
         setState(() {
-          _authorCtrl.text = prefs.getString('author_name') ?? acc.email;
+          if (_authorCtrl.text.trim().isEmpty && savedAuthor.isNotEmpty) {
+            _authorCtrl.text = savedAuthor;
+          }
           _statusLog = 'Zalogowano jako: ${acc.email}';
         });
       } else {
@@ -415,10 +418,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       final prefs = await SharedPreferences.getInstance();
       await _saveAdvancedParamsToPrefs(prefs);
-      final typedAuthor = _authorCtrl.text.trim();
-      if (typedAuthor.isNotEmpty) {
-        await prefs.setString('author_name', typedAuthor);
-      }
+      await GoogleSyncService.setCustomAuthor(_authorCtrl.text);
       await prefs.setBool('diag_coords_enabled', _diagEnabled);
       await _persistDriveSelection(prefs);
 
