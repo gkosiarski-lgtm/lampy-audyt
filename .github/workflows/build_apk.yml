@@ -115,13 +115,6 @@ jobs:
           echo "=== ODCISK ZBUDOWANEGO APK (ten SHA1 musi być w Google Cloud OAuth) ==="
           keytool -printcert -jarfile build/app/outputs/flutter-apk/app-arm64-v8a-release.apk | grep -i -E "Owner:|SHA1:|SHA256:" || true
 
-      - name: Upload APK artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: Lampy-Audyt-APK
-          path: |
-            build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
-          retention-days: 3
       - name: Publish APK to Release
         uses: softprops/action-gh-release@v2
         with:
