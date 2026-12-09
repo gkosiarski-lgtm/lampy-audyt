@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:math';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -48,7 +49,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   String? _pendingRelocateBaseId;
   String? _pendingNewLampIdToPlace;
 
-  // Stan weryfikacji duplikatów na mapie
   List<LampPin> _dupQueue = [];
   int _dupIndex = 0;
   final List<LampPin> _dupGoodPins = [];
@@ -578,7 +578,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   Future<void> _confirmDuplicateVerification() async {
     if (_dupGoodPins.isEmpty) {
-      // Wszystkie odrzucone -> przejście do wskazania nowej lokalizacji
       setState(() {
         _dupSummaryOpen = false;
         _awaitingNewLocForRejectedDup = true;
@@ -688,7 +687,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     final now = DateTime.now();
     final stamp = DateFormat('yyyy-MM-dd HH:mm').format(now);
     final existing = _resolveStatusForPin(pin);
-    final bool isRelocated = true;
+    const bool isRelocated = true;
     final entry = GoogleSyncService.formatShortCoordEntry(pin.pdfName, pin.centerX, pin.centerY);
 
     final status = LampStatus(
@@ -807,7 +806,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       return;
     }
 
-    // Tryb aktywnej weryfikacji duplikatów: dotknięcie na planie otwiera menu kontekstowe
     if (_dupQueue.isNotEmpty && !_dupSummaryOpen && !_awaitingNewLocForRejectedDup) {
       final activeDup = _dupQueue[_dupIndex];
       final choice = await showModalBottomSheet<String>(
@@ -855,7 +853,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       return;
     }
 
-    // Wskazanie nowej lokalizacji po odrzuceniu wszystkich duplikatów
     if (_awaitingNewLocForRejectedDup) {
       final existingUnderTap = _hitTestPin(tapX, tapY);
       if (existingUnderTap != null) {
@@ -1783,7 +1780,6 @@ class _PinsOverlayPainter extends CustomPainter {
         continue;
       }
 
-      // Niebieska pusta ramka (bez wypełnienia): brak baterii, modułu i samych uwag
       if (!hasBattery && !hasModule && !hasCommentOnly) {
         strokePaint
           ..color = isSelected ? const Color(0xFFFFD600) : const Color(0xFF1565C0)
@@ -1798,18 +1794,17 @@ class _PinsOverlayPainter extends CustomPainter {
       Color textColor = Colors.black;
 
       if (hasBattery) {
-        pastelFill = const Color(0xFFF3E5F5).withValues(alpha: 0.90);
+        pastelFill = const Color(0xFFF3E5F5).withOpacity(0.90);
         borderColor = isSelected ? const Color(0xFFFFD600) : const Color(0xFF7B1FA2);
         suffix = ' B';
         textColor = hasModule ? const Color(0xFFD50000) : Colors.black;
       } else if (hasModule) {
-        pastelFill = const Color(0xFFFFEBEE).withValues(alpha: 0.90);
+        pastelFill = const Color(0xFFFFEBEE).withOpacity(0.90);
         borderColor = isSelected ? const Color(0xFFFFD600) : const Color(0xFFD32F2F);
         suffix = ' M';
         textColor = Colors.black;
       } else {
-        // Wyłącznie wpis w Uwagi
-        pastelFill = const Color(0xFFE8F5E9).withValues(alpha: 0.90);
+        pastelFill = const Color(0xFFE8F5E9).withOpacity(0.90);
         borderColor = isSelected ? const Color(0xFFFFD600) : const Color(0xFF2E7D32);
         suffix = ' U';
         textColor = Colors.black;
@@ -1839,9 +1834,9 @@ class _PinsOverlayPainter extends CustomPainter {
             fontWeight: FontWeight.bold,
           ),
         ),
-        textDirection: TextDirection.ltr,
+        textDirection: ui.TextDirection.ltr,
+        ellipsis: '…',
         maxLines: 1,
-        overflow: TextOverflow.ellipsis,
       )..layout(maxWidth: max(rect.width - 2.0, 12.0));
 
       final double tx = rect.left + ((rect.width - textPainter.width) / 2.0).clamp(0.0, double.infinity);
