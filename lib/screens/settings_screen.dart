@@ -981,5 +981,3 @@ class _DrivePickerDialogState extends State<_DrivePickerDialog> {
     );
   }
 }
-
-Masz już wszystkie trzy pliki po kolei. Daj znać po zbudowaniu APK i testach na rzucie, jak wygląda sytuacja.
