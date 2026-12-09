@@ -122,3 +122,12 @@ jobs:
           path: |
             build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           retention-days: 3
+      - name: Publish APK to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-apk
+          name: Latest APK Build
+          files: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
