@@ -216,7 +216,6 @@ class GoogleSyncService {
 
     final List<ParsedCoordPoint> result = [];
 
-    // Format z wyróżnikiem planu: np. E01:120,340;E02:210.5,410.2
     final planMatches = RegExp(
       r'([A-Za-z0-9_-]+)\s*:\s*(-?\d+(?:[.,]\d+)?)\s*,\s*(-?\d+(?:[.,]\d+)?)',
     ).allMatches(trimmed);
@@ -237,7 +236,6 @@ class GoogleSyncService {
       if (result.isNotEmpty) return result;
     }
 
-    // Format klucz=wartość: strona=0; x=1013.3; y=762.3; w=31.0; h=4.0
     final Map<String, double> kvMap = {};
     for (final part in trimmed.split(';')) {
       final kv = part.split('=');
@@ -524,10 +522,87 @@ class GoogleSyncService {
     return val;
   }
 
+  final CellStyle _plainTextStyle = CellStyle(
+    fontColorHex: ExcelColor.black,
+    underline: Underline.None,
+  );
+
+  final CellStyle _linkTextStyle = CellStyle(
+    fontColorHex: ExcelColor.blue,
+    underline: Underline.Single,
+  );
+
   void _setPlainTextCell(Sheet sheet, int colIdx, int rowIdx, String text) {
     if (colIdx < 0) return;
-    sheet.cell(CellIndex.indexByColumnRow(columnIndex: colIdx, rowIndex: rowIdx)).value =
-        TextCellValue(text);
+    final cell = sheet.cell(CellIndex.indexByColumnRow(columnIndex: colIdx, rowIndex: rowIdx));
+    cell.value = TextCellValue(text);
+    try {
+      cell.cellStyle = _plainTextStyle;
+    } catch (_) {}
+  }
+
+  void _setPhotoHyperlinkCell(Sheet sheet, int colIdx, int rowIdx, String url, String label) {
+    if (colIdx < 0) return;
+    final cell = sheet.cell(CellIndex.indexByColumnRow(columnIndex: colIdx, rowIndex: rowIdx));
+    final safeUrl = url.replaceAll('"', '%22');
+    final safeLabel = label.replaceAll('"', "'");
+    cell.value = FormulaCellValue('=HYPERLINK("$safeUrl", "$safeLabel")');
+    try {
+      cell.cellStyle = _linkTextStyle;
+    } catch (_) {}
+  }
+
+  Future<void> _uploadAndVerifyExcel(
+    drive.DriveApi api,
+    String targetFileId,
+    List<int> updatedBytes,
+    Set<String> expectedTokens,
+  ) async {
+    final uploadMedia = drive.Media(
+      Stream.value(Uint8List.fromList(updatedBytes)),
+      updatedBytes.length,
+    );
+    await api.files.update(
+      drive.File(),
+      targetFileId,
+      uploadMedia: uploadMedia,
+      supportsAllDrives: true,
+      $fields: 'id, modifiedTime',
+    );
+
+    // Ponowny odczyt pliku z Drive w celu potwierdzenia, że zapis się utrwalił
+    final verifyBytes = await _downloadDriveFileBytes(api, targetFileId);
+    if (verifyBytes.isEmpty) {
+      throw Exception('Weryfikacja zapisu nieudana: pobrany plik z Dysku Google jest pusty.');
+    }
+
+    if (expectedTokens.isNotEmpty) {
+      final verifyExcel = Excel.decodeBytes(verifyBytes);
+      final verifySheet = verifyExcel.tables[verifyExcel.tables.keys.first];
+      if (verifySheet == null) {
+        throw Exception('Weryfikacja zapisu nieudana: brak arkusza po ponownym odczycie.');
+      }
+      final fullText = StringBuffer();
+      for (int r = 1; r < verifySheet.maxRows; r++) {
+        for (final cell in verifySheet.row(r)) {
+          final v = cell?.value?.toString() ?? '';
+          if (v.isNotEmpty) fullText.writeln(v);
+        }
+      }
+      final dumped = fullText.toString().toLowerCase();
+      final missing = expectedTokens
+          .where((tok) => tok.trim().isNotEmpty && !dumped.contains(tok.trim().toLowerCase()))
+          .toList();
+      if (missing.isNotEmpty) {
+        throw Exception(
+          'Weryfikacja zapisu nieudana (plik mógł być otwarty/zablokowany): brak w arkuszu po zapisie: ${missing.join(", ")}',
+        );
+      }
+    }
+
+    final appDir = await getApplicationDocumentsDirectory();
+    final localBackup = File(p.join(appDir.path, 'ostatni_stan_excel.xlsx'));
+    await localBackup.writeAsBytes(verifyBytes);
   }
 
   String _normalizeBatteryCapacityToMah(String raw) {
@@ -632,6 +707,7 @@ class GoogleSyncService {
     final cols = _SheetColumns.resolve(sheet);
 
     int updatedRows = 0;
+    final Set<String> verifiedTokens = {};
     if (cols.drawingName != -1) {
       for (int r = 1; r < sheet.maxRows; r++) {
         final row = sheet.row(r);
@@ -648,6 +724,7 @@ class GoogleSyncService {
           final currentPdf = _cellStr(row, cols.drawingName);
           if (currentPdf != matchedPdf) {
             _setPlainTextCell(sheet, cols.drawingName, r, matchedPdf);
+            verifiedTokens.add(matchedPdf);
             updatedRows++;
           }
         }
@@ -657,16 +734,12 @@ class GoogleSyncService {
     if (updatedRows > 0) {
       final updatedBytes = excel.encode();
       if (updatedBytes != null) {
-        final uploadMedia = drive.Media(
-          Stream.value(Uint8List.fromList(updatedBytes)),
-          updatedBytes.length,
-        );
-        await api.files.update(drive.File(), targetFileId, uploadMedia: uploadMedia, supportsAllDrives: true);
+        await _uploadAndVerifyExcel(api, targetFileId, updatedBytes, verifiedTokens);
       }
     }
 
     final activeName = prefs.getString('daily_excel_file_name') ?? '';
-    return 'Zaktualizowano kolumnę "Nazwa rysunku" dla $updatedRows opraw w pliku ${activeName.isNotEmpty ? activeName : "Excel"}.';
+    return 'Zaktualizowano i zweryfikowano kolumnę "Nazwa rysunku" dla $updatedRows opraw w pliku ${activeName.isNotEmpty ? activeName : "Excel"}.';
   }
 
   Future<String> pullExcelStateToLocal() async {
@@ -843,7 +916,8 @@ class GoogleSyncService {
 
     final prefs = await SharedPreferences.getInstance();
     final folderId = prefs.getString('drive_folder_id') ?? '';
-    final photosFolderId = prefs.getString('photos_folder_id') ?? folderId;
+    final rawPhotosFolderId = prefs.getString('photos_folder_id')?.trim() ?? '';
+    final photosFolderId = rawPhotosFolderId.isNotEmpty ? rawPhotosFolderId : folderId;
     final baseExcelId = prefs.getString('base_excel_id') ?? '';
     final lampMask = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
     if (folderId.isEmpty || baseExcelId.isEmpty) {
@@ -865,6 +939,8 @@ class GoogleSyncService {
     final cols = _SheetColumns.resolve(sheet);
 
     int syncedCount = 0;
+    final List<int> processedQueueIds = [];
+    final Set<String> expectedTokens = {};
 
     for (final item in pending) {
       final int? qId = item.id;
@@ -895,7 +971,7 @@ class GoogleSyncService {
 
         final drivePhotoMeta = drive.File()
           ..name = drivePhotoName
-          ..parents = [photosFolderId];
+          ..parents = [if (photosFolderId.isNotEmpty) photosFolderId];
 
         final media = drive.Media(photoFile.openRead(), await photoFile.length());
         final createdPhoto = await api.files.create(
@@ -971,7 +1047,6 @@ class GoogleSyncService {
         _setPlainTextCell(sheet, cols.oldNumber, targetRow, 'brak-nowa oprawa');
         _setPlainTextCell(sheet, cols.actualNumber, targetRow, idToInsert);
       } else if (matchingRows.length > pdfOccurrenceCount && pdfOccurrenceCount > 0) {
-        // Więcej wierszy w arkuszu niż wystąpień na planie -> edytujemy pierwsze wystąpienie
         targetRow = matchingRows.first;
       } else if (matchingRows.length == 1) {
         targetRow = matchingRows.first;
@@ -995,6 +1070,7 @@ class GoogleSyncService {
       final existingOld = cols.oldNumber != -1 ? _cellStr(sheet.row(targetRow), cols.oldNumber) : '';
       if (actualId.isNotEmpty && IdUtils.normalizeRaw(actualId) != IdUtils.normalizeRaw(existingOld)) {
         _setPlainTextCell(sheet, cols.actualNumber, targetRow, actualId);
+        expectedTokens.add(actualId);
       }
 
       if (item.pdfName.trim().isNotEmpty) {
@@ -1006,6 +1082,7 @@ class GoogleSyncService {
             ? '$photoTimestamp (${item.moduleSpec.trim()})'
             : photoTimestamp;
         _setPlainTextCell(sheet, cols.lastModDate, targetRow, modEntry);
+        expectedTokens.add(modEntry);
       }
 
       if (item.hasBattery) {
@@ -1020,6 +1097,7 @@ class GoogleSyncService {
         if (cols.batComment != -1) {
           _setPlainTextCell(sheet, cols.batComment, targetRow, batEntry);
         }
+        expectedTokens.add(batEntry);
       }
 
       if (item.isDeleted) {
@@ -1027,17 +1105,19 @@ class GoogleSyncService {
             ? extractHumanDateTimeFromText(item.deletedAt)
             : photoTimestamp;
         _setPlainTextCell(sheet, cols.deletedLamps, targetRow, delTime);
+        expectedTokens.add(delTime);
       }
 
       if (item.comment.trim().isNotEmpty) {
         _setPlainTextCell(sheet, cols.notes, targetRow, item.comment.trim());
+        expectedTokens.add(item.comment.trim());
       }
 
       if (uploadedPhotoUrl.isNotEmpty && cols.photoUrl != -1) {
         final safeLabel = (uploadedPhotoLabel.isNotEmpty ? uploadedPhotoLabel : uploadedPhotoUrl)
             .replaceAll('"', "'");
-        sheet.cell(CellIndex.indexByColumnRow(columnIndex: cols.photoUrl, rowIndex: targetRow)).value =
-            FormulaCellValue('=HYPERLINK("$uploadedPhotoUrl", "$safeLabel")');
+        _setPhotoHyperlinkCell(sheet, cols.photoUrl, targetRow, uploadedPhotoUrl, safeLabel);
+        expectedTokens.add(uploadedPhotoUrl);
       }
 
       final effectiveAuthor = item.author.trim().isNotEmpty ? item.author.trim() : fallbackEmail;
@@ -1058,31 +1138,28 @@ class GoogleSyncService {
               ? mergeCoordEntries(existingCoords, entry)
               : entry;
           _setPlainTextCell(sheet, cols.pdfCoords, targetRow, finalCoords);
+          expectedTokens.add(entry);
         }
       }
 
       if (qId != null) {
-        await LocalDb.instance.markQueueItemSynced(qId);
+        processedQueueIds.add(qId);
       }
       syncedCount++;
     }
 
     final updatedBytes = excel.encode();
-    if (updatedBytes != null) {
-      final uploadMedia = drive.Media(
-        Stream.value(Uint8List.fromList(updatedBytes)),
-        updatedBytes.length,
-      );
-      await api.files.update(drive.File(), targetFileId, uploadMedia: uploadMedia, supportsAllDrives: true);
+    if (updatedBytes == null) {
+      throw Exception('Nie udało się zakodować pliku XLSX przed wysłaniem.');
     }
 
-    final appDir = await getApplicationDocumentsDirectory();
-    final localBackup = File(p.join(appDir.path, 'ostatni_stan_excel.xlsx'));
-    if (updatedBytes != null) {
-      await localBackup.writeAsBytes(updatedBytes);
+    await _uploadAndVerifyExcel(api, targetFileId, updatedBytes, expectedTokens);
+
+    for (final qId in processedQueueIds) {
+      await LocalDb.instance.markQueueItemSynced(qId);
     }
 
     final activeName = prefs.getString('daily_excel_file_name') ?? '';
-    return 'Zsynchronizowano $syncedCount zmian do pliku ${activeName.isNotEmpty ? activeName : "Excel"} na Dysku Google.';
+    return 'Zsynchronizowano i zweryfikowano $syncedCount zmian w pliku ${activeName.isNotEmpty ? activeName : "Excel"} na Dysku Google.';
   }
 }
