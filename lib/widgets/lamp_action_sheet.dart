@@ -463,16 +463,28 @@ class _LampActionSheetState extends State<LampActionSheet> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Expanded(
+                  flex: 3,
                   child: Text(
                     'Oprawa: ${widget.pin.rawId}',
-                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
                   ),
                 ),
-                Text(
-                  widget.pin.pdfName,
-                  style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                const SizedBox(width: 8),
+                Expanded(
+                  flex: 2,
+                  child: Text(
+                    widget.pin.pdfName,
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.end,
+                    style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                  ),
                 ),
               ],
             ),
@@ -483,6 +495,8 @@ class _LampActionSheetState extends State<LampActionSheet> {
                   if (_savedAuthor.isNotEmpty) 'Autor: $_savedAuthor',
                   if (_savedUpdatedAt.isNotEmpty) 'Wpis: $_savedUpdatedAt',
                 ].join(' • '),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700),
               ),
             ],
