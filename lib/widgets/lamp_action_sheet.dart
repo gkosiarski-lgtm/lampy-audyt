@@ -1,6 +1,6 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
@@ -11,40 +11,20 @@ import '../services/google_sync_service.dart';
 import '../services/id_utils.dart';
 import '../services/local_db.dart';
 
-class LampActionSheetResult {
-  final bool saved;
-  final List<LampPin>? startDuplicateVerificationPins;
-  final String? duplicateNewActualId;
-
-  const LampActionSheetResult({
-    required this.saved,
-    this.startDuplicateVerificationPins,
-    this.duplicateNewActualId,
-  });
-}
-
 class LampActionSheet extends StatefulWidget {
   final LampPin pin;
-  final LampStatus? existingStatus;
-  final String? prefilledScannedId;
-  final String? initialComment;
-  final List<LampPin> pagePins;
-  final Map<String, LampStatus> allStatuses;
-  final bool forceSaveCoords;
-  final bool appendCoordsMode;
-  final bool addNewExcelRowMode;
+  final LampStatus? initialStatus;
+  final List<String> allKnownIds;
+  final List<LampPin> allPinsOnPdf;
+  final VoidCallback onSaved;
 
   const LampActionSheet({
     super.key,
     required this.pin,
-    this.existingStatus,
-    this.prefilledScannedId,
-    this.initialComment,
-    this.pagePins = const [],
-    this.allStatuses = const {},
-    this.forceSaveCoords = false,
-    this.appendCoordsMode = false,
-    this.addNewExcelRowMode = false,
+    required this.initialStatus,
+    required this.allKnownIds,
+    required this.allPinsOnPdf,
+    required this.onSaved,
   });
 
   @override
@@ -52,915 +32,641 @@ class LampActionSheet extends StatefulWidget {
 }
 
 class _LampActionSheetState extends State<LampActionSheet> {
-  late TextEditingController _actualIdCtrl;
-  late TextEditingController _batteryCapCtrl;
-  late TextEditingController _batteryTechCtrl;
-  late TextEditingController _moduleSpecCtrl;
+  final _picker = ImagePicker();
+
+  late TextEditingController _currentIdCtrl;
+  late TextEditingController _batCapCtrl;
+  late TextEditingController _batTechCtrl;
+  late TextEditingController _modSpecCtrl;
   late TextEditingController _commentCtrl;
+  late TextEditingController _coordsCtrl;
 
-  bool _hasBattery = false;
-  bool _hasModule = false;
-  bool _isDeleted = false;
-  bool _saveCoordsChecked = false;
+  late bool _hasBattery;
+  late bool _hasModule;
+  late bool _isDeleted;
+  late bool _isOutOfBase;
+  late bool _hasRelocatedCoords;
+  late bool _addNewExcelRow;
+  late bool _appendCoords;
 
-  bool _showManualCapField = false;
-  bool _showManualTechField = false;
-  bool _showManualModField = false;
-
-  String _photoLocalPath = '';
-  String _photoFileName = '';
-  String _photoTakenAt = '';
-  String _historyDateLabel = '';
+  String? _photoPath;
+  String? _existingPhotoUrl;
+  String _photoTimestamp = '';
   Uint8List? _remotePhotoBytes;
   bool _loadingRemotePhoto = false;
+  String _savedAuthor = '';
+  String _savedUpdatedAt = '';
   bool _saving = false;
 
-  List<LampPin> _unresolvedDuplicates = const [];
-  LampStatus? _occupiedByOtherStatus;
-
-  static const List<String> _batteryCapacities = [
+  static const List<String> _batteryCapOptions = [
+    '',
     '1500mAh',
-    '1600mAh',
-    '2400mAh',
+    '1800mAh',
     '3000mAh',
     '4000mAh',
     '4500mAh',
     '8000mAh',
   ];
-  static const List<String> _batteryTechs = ['LiFePO4', 'NiMH', 'NiCd'];
-  static const List<String> _modulePowers = ['1W', '2W', '3W', '5W'];
 
-  String _normalizeInitCapToMah(String raw) {
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return '';
-    final ahMatch = RegExp(r'^(\d+(?:[.,]\d+)?)\s*ah$', caseSensitive: false).firstMatch(trimmed);
-    if (ahMatch != null) {
-      final val = double.tryParse(ahMatch.group(1)!.replaceAll(',', '.'));
-      if (val != null) return '${(val * 1000).round()}mAh';
-    }
-    final numOnly = RegExp(r'^(\d+)$').firstMatch(trimmed);
-    if (numOnly != null) {
-      return '${numOnly.group(1)}mAh';
-    }
-    final mahMatch = RegExp(r'^(\d+)\s*mah$', caseSensitive: false).firstMatch(trimmed);
-    if (mahMatch != null) {
-      return '${mahMatch.group(1)}mAh';
-    }
-    return trimmed;
-  }
+  static const List<String> _batteryTechOptions = [
+    '',
+    'NiMH',
+    'LiFePO4',
+    'Li-Ion',
+    'Pb',
+  ];
 
-  String _resolvePhotoDateLabel({
-    required String localPath,
-    required String fileName,
-    required String driveUrl,
-    required String fallbackUpdatedAt,
-  }) {
-    for (final candidate in [fileName, p.basename(localPath), driveUrl]) {
-      final extracted = GoogleSyncService.extractHumanDateTimeFromText(candidate);
-      if (extracted.isNotEmpty) return extracted;
-    }
-    return GoogleSyncService.extractHumanDateTimeFromText(fallbackUpdatedAt);
-  }
+  static const List<String> _moduleSpecOptions = [
+    '',
+    '1W',
+    '2W',
+    '3W',
+    '5W',
+    'LED',
+  ];
 
   @override
   void initState() {
     super.initState();
-    final st = widget.existingStatus;
+    final st = widget.initialStatus;
+    final initialCurrent = (st?.actualId.isNotEmpty == true)
+        ? st!.actualId
+        : (widget.pin.currentId.isNotEmpty ? widget.pin.currentId : '');
 
-    final initialActual = (widget.prefilledScannedId != null && widget.prefilledScannedId!.isNotEmpty)
-        ? IdUtils.formatMacId(widget.prefilledScannedId!)
-        : (st?.actualId.isNotEmpty == true ? st!.actualId : '');
-
-    final initCap = _normalizeInitCapToMah(st?.batteryCapacity ?? '');
-    final initTech = st?.batteryTech ?? '';
-    final initMod = st?.moduleSpec ?? '';
-    final initComment = (widget.initialComment != null && widget.initialComment!.isNotEmpty)
-        ? widget.initialComment!
-        : (st?.comment ?? '');
-
-    _actualIdCtrl = TextEditingController(text: initialActual);
-    _batteryCapCtrl = TextEditingController(text: initCap);
-    _batteryTechCtrl = TextEditingController(text: initTech);
-    _moduleSpecCtrl = TextEditingController(text: initMod);
-    _commentCtrl = TextEditingController(text: initComment)
-      ..addListener(() {
-        if (mounted) setState(() {});
-      });
+    _currentIdCtrl = TextEditingController(text: initialCurrent);
+    _batCapCtrl = TextEditingController(text: st?.batteryCapacity ?? '');
+    _batTechCtrl = TextEditingController(text: st?.batteryTech ?? '');
+    _modSpecCtrl = TextEditingController(text: st?.moduleSpec ?? '');
+    _commentCtrl = TextEditingController(text: st?.comment ?? '');
+    _coordsCtrl = TextEditingController(
+      text: (st?.coordsRaw.isNotEmpty == true)
+          ? st!.coordsRaw
+          : GoogleSyncService.formatShortCoordEntry(
+              widget.pin.pdfName,
+              widget.pin.centerX,
+              widget.pin.centerY,
+            ),
+    );
 
     _hasBattery = st?.hasBattery ?? false;
     _hasModule = st?.hasModule ?? false;
     _isDeleted = st?.isDeleted ?? false;
-    _photoLocalPath = st?.photoLocalPath ?? '';
-    _photoFileName = _photoLocalPath.isNotEmpty ? p.basename(_photoLocalPath) : '';
+    _isOutOfBase = st?.isOutOfBase ?? false;
+    _hasRelocatedCoords = st?.hasRelocatedCoords ?? false;
+    _addNewExcelRow = false;
+    _appendCoords = false;
 
-    final resolvedPhotoDate = _resolvePhotoDateLabel(
-      localPath: _photoLocalPath,
-      fileName: _photoFileName,
-      driveUrl: st?.photoDriveUrl ?? '',
-      fallbackUpdatedAt: st?.updatedAt ?? '',
-    );
-    _photoTakenAt = resolvedPhotoDate;
-    _historyDateLabel = resolvedPhotoDate;
+    _existingPhotoUrl = (st?.photoDriveUrl.isNotEmpty == true) ? st!.photoDriveUrl : null;
+    _savedAuthor = st?.author ?? '';
+    _savedUpdatedAt = st?.updatedAt ?? '';
+    _loadCurrentAuthorPref();
 
-    _showManualCapField = initCap.isNotEmpty && !_batteryCapacities.contains(initCap);
-    _showManualTechField = initTech.isNotEmpty && !_batteryTechs.contains(initTech);
-    _showManualModField = initMod.isNotEmpty && !_modulePowers.contains(initMod);
-
-    _computeUnresolvedDuplicates();
-    _saveCoordsChecked = widget.forceSaveCoords ||
-        widget.pin.isManualPin ||
-        (st?.hasRelocatedCoords ?? false) ||
-        _unresolvedDuplicates.isNotEmpty;
-
-    _checkOccupiedNumber(initialActual);
-
-    if ((_photoLocalPath.isEmpty || !File(_photoLocalPath).existsSync()) &&
-        (st?.photoDriveUrl ?? '').isNotEmpty) {
-      _tryLoadDrivePhoto(st!.photoDriveUrl);
+    if (_existingPhotoUrl != null) {
+      _tryLoadRemotePhoto(_existingPhotoUrl!);
     }
   }
 
-  void _computeUnresolvedDuplicates() {
-    if (widget.pagePins.isEmpty) {
-      _unresolvedDuplicates = const [];
-      return;
-    }
-    final normSelfRaw = IdUtils.normalizeRaw(widget.pin.rawId);
-    final matches = widget.pagePins.where((other) {
-      if (IdUtils.normalizeRaw(other.rawId) != normSelfRaw) return false;
-      final bool isSelf = (widget.pin.id != null && other.id == widget.pin.id) ||
-          ((other.centerX - widget.pin.centerX).abs() < 0.8 &&
-              (other.centerY - widget.pin.centerY).abs() < 0.8);
-      if (isSelf) return false;
-
-      final otherCur = other.currentId.trim();
-      if (otherCur.isNotEmpty &&
-          otherCur.toLowerCase() != 'brak' &&
-          IdUtils.normalizeRaw(otherCur) != normSelfRaw) {
-        return false;
+  Future<void> _loadCurrentAuthorPref() async {
+    final prefs = await SharedPreferences.getInstance();
+    final prefAuthor = prefs.getString('author_name')?.trim() ?? '';
+    if (!mounted) return;
+    setState(() {
+      if (prefAuthor.isNotEmpty) {
+        _savedAuthor = prefAuthor;
       }
-      return true;
-    }).toList();
-
-    _unresolvedDuplicates = matches;
+    });
   }
 
-  void _checkOccupiedNumber(String candidateRaw) {
-    final normCand = IdUtils.normalizeRaw(candidateRaw);
-    if (normCand.isEmpty || normCand == 'BRAK') {
-      setState(() => _occupiedByOtherStatus = null);
-      return;
-    }
-    final normSelfBase = IdUtils.normalizeRaw(widget.pin.rawId);
-    for (final st in widget.allStatuses.values) {
-      if (IdUtils.normalizeRaw(st.baseId) == normSelfBase) continue;
-      final matchBase = IdUtils.normalizeRaw(st.baseId) == normCand;
-      final matchAct =
-          st.actualId.trim().isNotEmpty && IdUtils.normalizeRaw(st.actualId) == normCand;
-      if ((matchBase || matchAct) &&
-          (st.author.trim().isNotEmpty || st.updatedAt.trim().isNotEmpty)) {
-        setState(() => _occupiedByOtherStatus = st);
-        return;
-      }
-    }
-    setState(() => _occupiedByOtherStatus = null);
-  }
-
-  Future<void> _tryLoadDrivePhoto(String driveUrl) async {
-    if (_loadingRemotePhoto || driveUrl.trim().isEmpty) return;
+  Future<void> _tryLoadRemotePhoto(String url) async {
     setState(() => _loadingRemotePhoto = true);
-    try {
-      final bytes = await GoogleSyncService.instance.downloadPhotoBytesByUrlOrName(driveUrl);
-      if (mounted && bytes != null && bytes.isNotEmpty) {
-        setState(() => _remotePhotoBytes = bytes);
-      }
-    } catch (_) {
-    } finally {
-      if (mounted) setState(() => _loadingRemotePhoto = false);
-    }
-  }
-
-  @override
-  void dispose() {
-    _actualIdCtrl.dispose();
-    _batteryCapCtrl.dispose();
-    _batteryTechCtrl.dispose();
-    _moduleSpecCtrl.dispose();
-    _commentCtrl.dispose();
-    super.dispose();
+    final bytes = await GoogleSyncService.instance.downloadPhotoBytesByUrlOrName(url);
+    if (!mounted) return;
+    setState(() {
+      _remotePhotoBytes = bytes;
+      _loadingRemotePhoto = false;
+    });
   }
 
   Future<void> _takePhoto() async {
-    final picker = ImagePicker();
-    final picked = await picker.pickImage(source: ImageSource.camera, imageQuality: 85);
-    if (picked == null) return;
+    final XFile? shot = await _picker.pickImage(
+      source: ImageSource.camera,
+      imageQuality: 82,
+      maxWidth: 1600,
+    );
+    if (shot == null) return;
 
     final now = DateTime.now();
-    final tsStamp = DateFormat('yyyy-MM-dd_HHmmss').format(now);
-    final humanDateTime = DateFormat('yyyy-MM-dd HH:mm').format(now);
+    final humanTs = DateFormat('yyyy-MM-dd HH:mm').format(now);
+    final fileTs = DateFormat('yyyy-MM-dd_HHmmss').format(now);
+    final activeId = _currentIdCtrl.text.trim().isNotEmpty
+        ? _currentIdCtrl.text.trim()
+        : widget.pin.rawId;
+    final safeId = activeId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '-');
+    final ext = p.extension(shot.path).isNotEmpty ? p.extension(shot.path) : '.jpg';
+    final fileName = '${fileTs}_$safeId$ext';
 
-    final rawActual = _actualIdCtrl.text.trim();
-    final idPart = (rawActual.isNotEmpty && rawActual.toLowerCase() != 'brak')
-        ? IdUtils.formatMacId(rawActual).replaceAll(':', '-')
-        : widget.pin.rawId.replaceAll(':', '-');
-
-    final ext = p.extension(picked.path).isNotEmpty ? p.extension(picked.path) : '.jpg';
-    final fileName = '${tsStamp}_$idPart$ext';
-
-    final appDir = await getApplicationDocumentsDirectory();
-    final photosDir = Directory(p.join(appDir.path, 'zdjecia_audyt'));
-    if (!photosDir.existsSync()) photosDir.createSync(recursive: true);
-
-    final savedPath = p.join(photosDir.path, fileName);
-    await File(picked.path).copy(savedPath);
+    final dir = await getApplicationDocumentsDirectory();
+    final photosDir = Directory(p.join(dir.path, 'audit_photos'));
+    if (!photosDir.existsSync()) {
+      photosDir.createSync(recursive: true);
+    }
+    final savedFile = await File(shot.path).copy(p.join(photosDir.path, fileName));
 
     if (!mounted) return;
     setState(() {
-      _photoLocalPath = savedPath;
-      _photoFileName = fileName;
-      _photoTakenAt = humanDateTime;
-      _historyDateLabel = humanDateTime;
+      _photoPath = savedFile.path;
+      _photoTimestamp = humanTs;
       _remotePhotoBytes = null;
     });
   }
 
-  Future<void> _openFullPhotoPreview() async {
-    final hasLocal = _photoLocalPath.isNotEmpty && File(_photoLocalPath).existsSync();
-    final driveUrl = widget.existingStatus?.photoDriveUrl ?? '';
+  Future<void> _pickManualPinTarget() async {
+    final candidates = widget.allPinsOnPdf
+        .where((other) => other.id != widget.pin.id)
+        .toList();
 
-    if (!hasLocal && _remotePhotoBytes == null && driveUrl.isNotEmpty) {
-      await _tryLoadDrivePhoto(driveUrl);
+    if (candidates.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Brak innych punktów na tym rzucie PDF.')),
+      );
+      return;
     }
 
-    if (!mounted) return;
-    if (!hasLocal && _remotePhotoBytes == null && driveUrl.isEmpty) return;
-
-    final previewDate = _resolvePhotoDateLabel(
-      localPath: _photoLocalPath,
-      fileName: _photoFileName,
-      driveUrl: driveUrl,
-      fallbackUpdatedAt: _photoTakenAt.isNotEmpty ? _photoTakenAt : _historyDateLabel,
-    );
-
-    showDialog(
+    final picked = await showDialog<LampPin>(
       context: context,
-      builder: (ctx) => Dialog(
-        backgroundColor: Colors.black,
-        insetPadding: const EdgeInsets.all(12),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            AppBar(
-              backgroundColor: Colors.black87,
-              foregroundColor: Colors.white,
-              automaticallyImplyLeading: false,
-              title: Text(
-                'Zdjęcie: ${widget.pin.rawId}',
-                style: const TextStyle(fontSize: 14),
-              ),
-              actions: [
-                IconButton(
-                  icon: const Icon(Icons.close),
-                  onPressed: () => Navigator.of(ctx).pop(),
-                ),
-              ],
-            ),
-            Flexible(
-              child: InteractiveViewer(
-                minScale: 0.8,
-                maxScale: 5.0,
-                child: hasLocal
-                    ? Image.file(File(_photoLocalPath), fit: BoxFit.contain)
-                    : (_remotePhotoBytes != null
-                        ? Image.memory(_remotePhotoBytes!, fit: BoxFit.contain)
-                        : Padding(
-                            padding: const EdgeInsets.all(20),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.cloud_done, color: Colors.lightBlueAccent, size: 48),
-                                const SizedBox(height: 12),
-                                const Text(
-                                  'Link do zdjęcia w arkuszu:',
-                                  style: TextStyle(color: Colors.white70),
-                                ),
-                                const SizedBox(height: 6),
-                                SelectableText(
-                                  driveUrl,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(color: Colors.lightBlueAccent, fontSize: 12),
-                                ),
-                                const SizedBox(height: 10),
-                                OutlinedButton.icon(
-                                  style: OutlinedButton.styleFrom(foregroundColor: Colors.white),
-                                  icon: const Icon(Icons.copy, size: 16),
-                                  label: const Text('Kopiuj link / nazwę'),
-                                  onPressed: () async {
-                                    await Clipboard.setData(ClipboardData(text: driveUrl));
-                                    if (!ctx.mounted) return;
-                                    ScaffoldMessenger.of(ctx).showSnackBar(
-                                      const SnackBar(content: Text('Skopiowano do schowka')),
-                                    );
-                                  },
-                                ),
-                              ],
-                            ),
-                          )),
-              ),
-            ),
-            if (previewDate.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.all(8),
-                child: Text(
-                  'Data i godzina: $previewDate',
-                  style: const TextStyle(color: Colors.white70, fontSize: 12),
-                ),
-              ),
-          ],
-        ),
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Wskaż oprawę na rzucie PDF'),
+        children: candidates.map((c) {
+          final label = c.currentId.isNotEmpty ? '${c.rawId} -> ${c.currentId}' : c.rawId;
+          return SimpleDialogOption(
+            onPressed: () => Navigator.of(ctx).pop(c),
+            child: Text('$label (${c.centerX.round()}, ${c.centerY.round()})'),
+          );
+        }).toList(),
       ),
     );
+
+    if (picked != null && mounted) {
+      setState(() {
+        _hasRelocatedCoords = true;
+        _coordsCtrl.text = GoogleSyncService.formatShortCoordEntry(
+          picked.pdfName,
+          picked.centerX,
+          picked.centerY,
+        );
+      });
+    }
   }
 
-  Future<void> _save({bool launchDupVerification = false}) async {
+  Future<void> _save() async {
     if (_saving) return;
     setState(() => _saving = true);
 
     try {
       final prefs = await SharedPreferences.getInstance();
-      final author = prefs.getString('author_name') ?? '';
-      final maskVal = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
+      final lampMask = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
+      final isCustomAuthor = prefs.getBool('author_custom_override') ?? false;
+      final prefAuthor = prefs.getString('author_name')?.trim() ?? '';
+      final googleEmail = prefs.getString('google_user_email')?.trim() ?? '';
+      final author = isCustomAuthor
+          ? (prefAuthor.isNotEmpty ? prefAuthor : _savedAuthor.trim())
+          : (prefAuthor.isNotEmpty
+              ? prefAuthor
+              : (_savedAuthor.trim().isNotEmpty ? _savedAuthor.trim() : googleEmail));
+
       final now = DateTime.now();
-      final isoNow = now.toIso8601String();
-      final dateTimeStr = _photoTakenAt.isNotEmpty
-          ? _photoTakenAt
-          : (_historyDateLabel.isNotEmpty
-              ? _historyDateLabel
-              : DateFormat('yyyy-MM-dd HH:mm').format(now));
+      final nowStr = DateFormat('yyyy-MM-dd HH:mm').format(now);
+      final effectiveTs = _photoTimestamp.trim().isNotEmpty ? _photoTimestamp.trim() : nowStr;
 
-      final baseId = IdUtils.formatMacId(widget.pin.rawId, mask: maskVal);
-      final rawActual = _actualIdCtrl.text.trim();
-      final actualId = (rawActual.isNotEmpty && rawActual.toLowerCase() != 'brak')
-          ? IdUtils.formatMacId(rawActual, mask: maskVal)
+      final rawBase = widget.pin.rawId.trim();
+      final baseId = IdUtils.extractLampIdFromText(rawBase, mask: lampMask) ?? rawBase.toUpperCase();
+      final rawAct = _currentIdCtrl.text.trim();
+      final actualId = (rawAct.isNotEmpty && rawAct.toLowerCase() != 'brak')
+          ? (IdUtils.extractLampIdFromText(rawAct, mask: lampMask) ?? rawAct.toUpperCase())
           : '';
 
-      final batCap = _normalizeInitCapToMah(_batteryCapCtrl.text);
-      final batTech = _batteryTechCtrl.text.trim();
-      final modSpec = _moduleSpecCtrl.text.trim();
+      final batCap = _batCapCtrl.text.trim();
+      final batTech = _batTechCtrl.text.trim();
+      final modSpec = _modSpecCtrl.text.trim();
       final comment = _commentCtrl.text.trim();
-      final deletedAtStr = _isDeleted
-          ? (widget.existingStatus?.deletedAt.isNotEmpty == true
-              ? widget.existingStatus!.deletedAt
-              : dateTimeStr)
-          : '';
 
-      final bool idChanged = actualId.isNotEmpty &&
-          IdUtils.normalizeRaw(actualId) != IdUtils.normalizeRaw(baseId);
-      final bool shouldSaveCoords = _saveCoordsChecked ||
-          widget.forceSaveCoords ||
-          widget.addNewExcelRowMode ||
-          widget.pin.isManualPin ||
-          idChanged ||
-          _isDeleted;
+      double? targetX = widget.pin.centerX;
+      double? targetY = widget.pin.centerY;
+      final parsedCoords = GoogleSyncService.parseAllPdfCoords(_coordsCtrl.text);
+      if (parsedCoords.isNotEmpty) {
+        targetX = parsedCoords.last.x;
+        targetY = parsedCoords.last.y;
+      }
 
-      final bool isOutOfBase = widget.addNewExcelRowMode ||
-          widget.pin.isManualPin ||
-          (widget.existingStatus?.isOutOfBase ?? false);
-
-      final coordEntry = GoogleSyncService.formatShortCoordEntry(
-        widget.pin.pdfName,
-        widget.pin.centerX,
-        widget.pin.centerY,
-      );
-      final updatedCoordsRaw = shouldSaveCoords
-          ? GoogleSyncService.mergeCoordEntries(
-              widget.existingStatus?.coordsRaw ?? '',
-              coordEntry,
-            )
-          : (widget.existingStatus?.coordsRaw ?? '');
+      final coordsEntry = _coordsCtrl.text.trim().isNotEmpty
+          ? _coordsCtrl.text.trim()
+          : GoogleSyncService.formatShortCoordEntry(widget.pin.pdfName, targetX, targetY);
 
       final status = LampStatus(
-        baseId: widget.addNewExcelRowMode ? '$baseId#${now.millisecondsSinceEpoch}' : baseId,
+        baseId: baseId,
         actualId: actualId,
         hasBattery: _hasBattery,
-        batteryCapacity: _hasBattery ? batCap : '',
-        batteryTech: _hasBattery ? batTech : '',
+        batteryCapacity: batCap,
+        batteryTech: batTech,
         hasModule: _hasModule,
-        moduleSpec: _hasModule ? modSpec : '',
+        moduleSpec: modSpec,
         isDeleted: _isDeleted,
-        deletedAt: deletedAtStr,
+        deletedAt: _isDeleted ? effectiveTs : '',
         comment: comment,
         author: author,
-        photoLocalPath: _photoLocalPath.isNotEmpty
-            ? _photoLocalPath
-            : (widget.existingStatus?.photoLocalPath ?? ''),
-        photoDriveUrl: _photoLocalPath.isNotEmpty
-            ? ''
-            : (widget.existingStatus?.photoDriveUrl ?? ''),
-        isOutOfBase: isOutOfBase,
-        hasRelocatedCoords: shouldSaveCoords,
-        coordsRaw: updatedCoordsRaw,
+        photoDriveUrl: _existingPhotoUrl ?? '',
+        isOutOfBase: _isOutOfBase,
+        hasRelocatedCoords: _hasRelocatedCoords,
+        coordsRaw: coordsEntry,
         pdfName: widget.pin.pdfName,
         pageIndex: widget.pin.pageIndex,
-        pinX: widget.pin.centerX,
-        pinY: widget.pin.centerY,
-        updatedAt: dateTimeStr,
+        pinX: targetX,
+        pinY: targetY,
+        updatedAt: effectiveTs,
       );
 
       await LocalDb.instance.upsertStatus(status);
 
-      if (!_isDeleted && idChanged) {
-        if (widget.pin.id != null) {
-          await LocalDb.instance.updateSpecificPinCurrentId(widget.pin.id!, actualId);
-        } else {
-          await LocalDb.instance.updatePinCurrentId(baseId, actualId);
-        }
+      if (widget.pin.id != null && actualId.isNotEmpty) {
+        await LocalDb.instance.updateSpecificPinCurrentId(widget.pin.id!, actualId);
       }
 
-      final resolvedFileName = _photoFileName.isNotEmpty
-          ? _photoFileName
-          : (_photoLocalPath.isNotEmpty ? p.basename(_photoLocalPath) : '');
+      if (_hasRelocatedCoords && widget.pin.id != null) {
+        final halfW = (widget.pin.x1 - widget.pin.x0).abs() / 2.0;
+        final halfH = (widget.pin.y1 - widget.pin.y0).abs() / 2.0;
+        await LocalDb.instance.insertOrUpdateManualPin(
+          LampPin(
+            id: widget.pin.id,
+            pdfName: widget.pin.pdfName,
+            pageIndex: widget.pin.pageIndex,
+            rawId: baseId,
+            currentId: actualId,
+            x0: targetX - halfW,
+            y0: targetY - halfH,
+            x1: targetX + halfW,
+            y1: targetY + halfH,
+            pageWidth: widget.pin.pageWidth,
+            pageHeight: widget.pin.pageHeight,
+            isManualPin: true,
+          ),
+        );
+      }
 
       final queueItem = SyncQueueItem(
         baseId: baseId,
         actualId: actualId,
         hasBattery: _hasBattery,
-        batteryCapacity: _hasBattery ? batCap : '',
-        batteryTech: _hasBattery ? batTech : '',
+        batteryCapacity: batCap,
+        batteryTech: batTech,
         hasModule: _hasModule,
-        moduleSpec: _hasModule ? modSpec : '',
+        moduleSpec: modSpec,
         isDeleted: _isDeleted,
-        deletedAt: deletedAtStr,
+        deletedAt: _isDeleted ? effectiveTs : '',
         comment: comment,
         author: author,
-        photoLocalPath: _photoLocalPath,
-        photoFileName: resolvedFileName,
-        photoTakenAt: dateTimeStr,
-        isOutOfBase: isOutOfBase,
-        hasRelocatedCoords: shouldSaveCoords,
-        coordsEntry: shouldSaveCoords ? coordEntry : '',
-        appendCoords: widget.appendCoordsMode,
-        addNewExcelRow: widget.addNewExcelRowMode,
+        photoLocalPath: _photoPath ?? '',
+        photoFileName: _photoPath != null ? p.basename(_photoPath!) : '',
+        photoTakenAt: effectiveTs,
         pdfName: widget.pin.pdfName,
         pageIndex: widget.pin.pageIndex,
-        pinX: widget.pin.centerX,
-        pinY: widget.pin.centerY,
-        createdAt: isoNow,
-        synced: 0,
+        pinX: targetX,
+        pinY: targetY,
+        isOutOfBase: _isOutOfBase,
+        hasRelocatedCoords: _hasRelocatedCoords,
+        coordsEntry: coordsEntry,
+        addNewExcelRow: _addNewExcelRow,
+        appendCoords: _appendCoords,
+        createdAt: now.toIso8601String(),
       );
 
-      await LocalDb.instance.enqueueAction(queueItem);
+      await LocalDb.instance.enqueueSyncItem(queueItem);
 
       if (!mounted) return;
-      Navigator.of(context).pop(
-        LampActionSheetResult(
-          saved: true,
-          startDuplicateVerificationPins:
-              launchDupVerification ? [widget.pin, ..._unresolvedDuplicates] : null,
-          duplicateNewActualId: actualId.isNotEmpty ? actualId : null,
-        ),
-      );
+      widget.onSaved();
+      Navigator.of(context).pop();
     } finally {
       if (mounted) setState(() => _saving = false);
     }
   }
 
   @override
+  void dispose() {
+    _currentIdCtrl.dispose();
+    _batCapCtrl.dispose();
+    _batTechCtrl.dispose();
+    _modSpecCtrl.dispose();
+    _commentCtrl.dispose();
+    _coordsCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final st = widget.existingStatus;
-    final hasLocalPhoto = _photoLocalPath.isNotEmpty && File(_photoLocalPath).existsSync();
-    final hasRemotePhoto = _remotePhotoBytes != null;
-    final hasDriveLink = (st?.photoDriveUrl ?? '').isNotEmpty;
-    final hasAnyPhoto = hasLocalPhoto || hasRemotePhoto || hasDriveLink;
-    final bool hasCommentOnly =
-        !_isDeleted && !_hasBattery && !_hasModule && _commentCtrl.text.trim().isNotEmpty;
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
 
-    Color badgeBg = const Color(0xFF1565C0);
-    Color badgeText = Colors.white;
-    if (_isDeleted) {
-      badgeBg = Colors.red.shade900;
-      badgeText = Colors.white;
-    } else if (_hasBattery && _hasModule) {
-      badgeBg = const Color(0xFF9C27B0);
-      badgeText = const Color(0xFFFF1744);
-    } else if (_hasBattery) {
-      badgeBg = const Color(0xFF9C27B0);
-      badgeText = Colors.white;
-    } else if (_hasModule) {
-      badgeBg = const Color(0xFFD32F2F);
-      badgeText = Colors.white;
-    } else if (hasCommentOnly) {
-      badgeBg = const Color(0xFF2E7D32);
-      badgeText = Colors.white;
-    }
-
-    final int totalDupOccurrences = 1 + _unresolvedDuplicates.length;
-
-    return SafeArea(
-      child: Padding(
-        padding: EdgeInsets.only(
-          left: 16,
-          right: 16,
-          top: 14,
-          bottom: MediaQuery.of(context).viewInsets.bottom + 14,
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  IconButton(
-                    tooltip: 'Powrót do mapy',
-                    icon: const Icon(Icons.arrow_back),
-                    onPressed: () => Navigator.of(context).pop(const LampActionSheetResult(saved: false)),
-                  ),
-                  const Text('Oprawa: ', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: badgeBg,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      widget.pin.displayId,
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.bold,
-                        color: badgeText,
-                      ),
-                    ),
-                  ),
-                  const Spacer(),
-                  TextButton(
-                    onPressed: () => Navigator.of(context).pop(const LampActionSheetResult(saved: false)),
-                    child: const Text('Wróć'),
-                  ),
-                ],
-              ),
-              Text(
-                'Rysunek: ${widget.pin.pdfName}',
-                style: const TextStyle(fontSize: 12, color: Colors.black54),
-                overflow: TextOverflow.ellipsis,
-              ),
-              const Divider(),
-
-              if (_unresolvedDuplicates.isNotEmpty)
-                Container(
-                  margin: const EdgeInsets.only(bottom: 10),
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Colors.amber.shade100,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.amber.shade800, width: 1.5),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Wykryto duplikaty na planie ($totalDupOccurrences wystąpienia tego numeru)',
-                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                      ),
-                      const SizedBox(height: 4),
-                      const Text(
-                        'Przejrzyj wystąpienia po kolei na mapie (żółta ramka) i wskaż dobre/błędne lokalizacje.',
-                        style: TextStyle(fontSize: 12),
-                      ),
-                      const SizedBox(height: 6),
-                      FilledButton.tonalIcon(
-                        onPressed: () => _save(launchDupVerification: true),
-                        icon: const Icon(Icons.rule_folder),
-                        label: const Text('Weryfikuj duplikaty na mapie'),
-                      ),
-                    ],
-                  ),
-                ),
-
-              if (_occupiedByOtherStatus != null)
-                Container(
-                  margin: const EdgeInsets.only(bottom: 10),
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Colors.red.shade50,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.red.shade400),
-                  ),
+    return Padding(
+      padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + bottomInset),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
                   child: Text(
-                    'Ten numer został już przypisany przez ${_occupiedByOtherStatus!.author.isNotEmpty ? _occupiedByOtherStatus!.author : "nieznanego autora"} '
-                    'w dniu ${_occupiedByOtherStatus!.updatedAt.isNotEmpty ? _occupiedByOtherStatus!.updatedAt : "brak daty"}.',
-                    style: TextStyle(color: Colors.red.shade900, fontWeight: FontWeight.w600, fontSize: 12),
+                    'Oprawa: ${widget.pin.rawId}',
+                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                   ),
                 ),
-
-              if (st != null && (st.hasBattery || st.hasModule || st.isDeleted || st.comment.isNotEmpty || hasAnyPhoto))
-                Container(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Colors.amber.shade50,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: Colors.amber.shade400),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (hasAnyPhoto)
-                        GestureDetector(
-                          onTap: _openFullPhotoPreview,
-                          child: Container(
-                            width: 72,
-                            height: 72,
-                            margin: const EdgeInsets.only(right: 10),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: Colors.blueGrey),
-                              color: Colors.grey.shade200,
-                            ),
-                            clipBehavior: Clip.antiAlias,
-                            child: hasLocalPhoto
-                                ? Image.file(File(_photoLocalPath), fit: BoxFit.cover)
-                                : (hasRemotePhoto
-                                    ? Image.memory(_remotePhotoBytes!, fit: BoxFit.cover)
-                                    : (_loadingRemotePhoto
-                                        ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
-                                        : const Column(
-                                            mainAxisAlignment: MainAxisAlignment.center,
-                                            children: [
-                                              Icon(Icons.cloud_done, color: Colors.blue),
-                                              Text('Dysk foto', style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold)),
-                                            ],
-                                          ))),
-                          ),
-                        ),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'Historia oprawy:',
-                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                            ),
-                            if (st.hasBattery)
-                              Text(
-                                '• Bateria: ${st.batteryCapacity.isNotEmpty ? st.batteryCapacity : "wymieniona"}'
-                                '${st.batteryTech.isNotEmpty ? " (${st.batteryTech})" : ""}',
-                                style: const TextStyle(fontSize: 12, color: Color(0xFF6A1B9A), fontWeight: FontWeight.w600),
-                              ),
-                            if (st.hasModule)
-                              Text(
-                                '• Moduł: ${st.moduleSpec.isNotEmpty ? st.moduleSpec : "wymieniony"}',
-                                style: const TextStyle(fontSize: 12, color: Color(0xFFC62828), fontWeight: FontWeight.w600),
-                              ),
-                            if (st.isDeleted)
-                              Text(
-                                '• Usunięta: ${st.deletedAt.isNotEmpty ? GoogleSyncService.extractHumanDateTimeFromText(st.deletedAt) : "tak"}',
-                                style: const TextStyle(fontSize: 12, color: Colors.red, fontWeight: FontWeight.bold),
-                              ),
-                            if (_historyDateLabel.isNotEmpty)
-                              Text(
-                                '• Data / godzina: $_historyDateLabel',
-                                style: const TextStyle(fontSize: 11, color: Colors.black87),
-                              ),
-                            if (hasAnyPhoto)
-                              Padding(
-                                padding: const EdgeInsets.only(top: 4),
-                                child: InkWell(
-                                  onTap: _openFullPhotoPreview,
-                                  child: const Text(
-                                    'Dotknij miniaturę, aby otworzyć zdjęcie',
-                                    style: TextStyle(fontSize: 11, color: Colors.blue, decoration: TextDecoration.underline),
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
+                Text(
+                  widget.pin.pdfName,
+                  style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
                 ),
-
-              TextField(
-                controller: _actualIdCtrl,
-                onChanged: _checkOccupiedNumber,
-                decoration: const InputDecoration(
-                  labelText: 'Aktualny numer oprawy (opcjonalnie po wymianie)',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-              ),
-              const SizedBox(height: 10),
-
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Wymiana baterii'),
-                value: _hasBattery,
-                onChanged: (v) => setState(() => _hasBattery = v ?? false),
-              ),
-              if (_hasBattery) ...[
-                Row(
-                  children: [
-                    const Text('Pojemność (mAh): ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                    Expanded(
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: [
-                          for (final cap in _batteryCapacities)
-                            ChoiceChip(
-                              label: Text(cap, style: const TextStyle(fontSize: 12)),
-                              selected: _batteryCapCtrl.text == cap && !_showManualCapField,
-                              onSelected: (_) {
-                                setState(() {
-                                  _showManualCapField = false;
-                                  _batteryCapCtrl.text = cap;
-                                });
-                              },
-                            ),
-                          IconButton(
-                            tooltip: 'Wpisz ręcznie pojemność w mAh',
-                            icon: const Icon(Icons.edit, size: 18),
-                            onPressed: () => setState(() => _showManualCapField = !_showManualCapField),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                if (_showManualCapField) ...[
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _batteryCapCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Pojemność baterii w mAh (wpis ręczny, np. 2400mAh)',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    const Text('Technologia: ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                    Expanded(
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: [
-                          for (final tech in _batteryTechs)
-                            ChoiceChip(
-                              label: Text(tech, style: const TextStyle(fontSize: 12)),
-                              selected: _batteryTechCtrl.text == tech && !_showManualTechField,
-                              onSelected: (_) {
-                                setState(() {
-                                  _showManualTechField = false;
-                                  _batteryTechCtrl.text = tech;
-                                });
-                              },
-                            ),
-                          IconButton(
-                            tooltip: 'Wpisz ręcznie technologię',
-                            icon: const Icon(Icons.edit, size: 18),
-                            onPressed: () => setState(() => _showManualTechField = !_showManualTechField),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                if (_showManualTechField) ...[
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _batteryTechCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Technologia baterii (wpis ręczny)',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 8),
               ],
-
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Wymiana modułu'),
-                value: _hasModule,
-                onChanged: (v) {
-                  setState(() {
-                    _hasModule = v ?? false;
-                    if (_hasModule) _saveCoordsChecked = true;
-                  });
-                },
+            ),
+            if (_savedAuthor.isNotEmpty || _savedUpdatedAt.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                [
+                  if (_savedAuthor.isNotEmpty) 'Autor: $_savedAuthor',
+                  if (_savedUpdatedAt.isNotEmpty) 'Wpis: $_savedUpdatedAt',
+                ].join(' • '),
+                style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700),
               ),
-              if (_hasModule) ...[
-                Row(
-                  children: [
-                    const Text('Moc modułu: ', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-                    Expanded(
-                      child: Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: [
-                          for (final pow in _modulePowers)
-                            ChoiceChip(
-                              label: Text(pow, style: const TextStyle(fontSize: 12)),
-                              selected: _moduleSpecCtrl.text == pow && !_showManualModField,
-                              onSelected: (_) {
-                                setState(() {
-                                  _showManualModField = false;
-                                  _moduleSpecCtrl.text = pow;
-                                });
-                              },
-                            ),
-                          IconButton(
-                            tooltip: 'Wpisz ręcznie moc / opis modułu',
-                            icon: const Icon(Icons.edit, size: 18),
-                            onPressed: () => setState(() => _showManualModField = !_showManualModField),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                if (_showManualModField) ...[
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _moduleSpecCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Moc / opis modułu (wpis ręczny)',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
+            ],
+            const SizedBox(height: 12),
+            Autocomplete<String>(
+              initialValue: TextEditingValue(text: _currentIdCtrl.text),
+              optionsBuilder: (textEditingValue) {
+                final q = textEditingValue.text.trim().toLowerCase();
+                if (q.isEmpty) return widget.allKnownIds.take(15);
+                return widget.allKnownIds
+                    .where((id) => id.toLowerCase().contains(q))
+                    .take(15);
+              },
+              onSelected: (selection) => _currentIdCtrl.text = selection,
+              fieldViewBuilder: (ctx, ctrl, focusNode, onFieldSubmitted) {
+                ctrl.addListener(() {
+                  if (_currentIdCtrl.text != ctrl.text) {
+                    _currentIdCtrl.text = ctrl.text;
+                  }
+                });
+                return TextField(
+                  controller: ctrl,
+                  focusNode: focusNode,
+                  decoration: const InputDecoration(
+                    labelText: 'Aktualny numer oprawy (np. po wymianie)',
+                    border: OutlineInputBorder(),
+                    isDense: true,
                   ),
-                ],
-                const SizedBox(height: 8),
-              ],
-
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Lampa usunięta z obiektu (skreślenie na planie)'),
-                value: _isDeleted,
-                onChanged: (v) {
-                  setState(() {
-                    _isDeleted = v ?? false;
-                    if (_isDeleted) _saveCoordsChecked = true;
-                  });
-                },
-              ),
-
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Zapisz koordynaty PDF w arkuszu'),
-                value: _saveCoordsChecked,
-                onChanged: (v) => setState(() => _saveCoordsChecked = v ?? false),
-              ),
-              const SizedBox(height: 6),
-
-              TextField(
-                controller: _commentCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Uwagi / komentarz',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-              ),
-              const SizedBox(height: 12),
-
+                );
+              },
+            ),
+            const SizedBox(height: 12),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Wymiana baterii (Ost.Wym.Bat.)'),
+              value: _hasBattery,
+              onChanged: (v) => setState(() => _hasBattery = v ?? false),
+            ),
+            if (_hasBattery) ...[
               Row(
                 children: [
                   Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: _takePhoto,
-                      icon: const Icon(Icons.camera_alt),
-                      label: Text(hasAnyPhoto ? 'Zrób nowe zdjęcie' : 'Zrób zdjęcie'),
+                    child: DropdownButtonFormField<String>(
+                      value: _batteryCapOptions.contains(_batCapCtrl.text) ? _batCapCtrl.text : '',
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Pojemność',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      items: _batteryCapOptions
+                          .map((opt) => DropdownMenuItem(
+                                value: opt,
+                                child: Text(opt.isEmpty ? 'Własna...' : opt),
+                              ))
+                          .toList(),
+                      onChanged: (val) {
+                        if (val != null && val.isNotEmpty) {
+                          setState(() => _batCapCtrl.text = val);
+                        }
+                      },
                     ),
                   ),
-                  if (hasAnyPhoto) ...[
-                    const SizedBox(width: 8),
-                    OutlinedButton.icon(
-                      onPressed: _openFullPhotoPreview,
-                      icon: const Icon(Icons.zoom_in),
-                      label: const Text('Podgląd'),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      value: _batteryTechOptions.contains(_batTechCtrl.text) ? _batTechCtrl.text : '',
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Technologia',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      items: _batteryTechOptions
+                          .map((opt) => DropdownMenuItem(
+                                value: opt,
+                                child: Text(opt.isEmpty ? 'Własna...' : opt),
+                              ))
+                          .toList(),
+                      onChanged: (val) {
+                        if (val != null && val.isNotEmpty) {
+                          setState(() => _batTechCtrl.text = val);
+                        }
+                      },
                     ),
-                  ],
+                  ),
                 ],
               ),
-              if (_photoTakenAt.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Text('Data i godzina: $_photoTakenAt', style: const TextStyle(fontSize: 11, color: Colors.black54)),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _batCapCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Pojemność (np. 8000mAh)',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: _batTechCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Technologia (np. NiMH)',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+            ],
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Wymiana modułu (Ost.Wym. Mod.)'),
+              value: _hasModule,
+              onChanged: (v) => setState(() => _hasModule = v ?? false),
+            ),
+            if (_hasModule) ...[
+              DropdownButtonFormField<String>(
+                value: _moduleSpecOptions.contains(_modSpecCtrl.text) ? _modSpecCtrl.text : '',
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Wybierz moc / typ modułu',
+                  border: OutlineInputBorder(),
+                  isDense: true,
                 ),
-
-              const SizedBox(height: 14),
-              ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 13)),
-                onPressed: _saving ? null : () => _save(launchDupVerification: false),
-                icon: const Icon(Icons.save),
-                label: const Text('ZAPISZ I WRÓĆ DO MAPY'),
+                items: _moduleSpecOptions
+                    .map((opt) => DropdownMenuItem(
+                          value: opt,
+                          child: Text(opt.isEmpty ? 'Własna...' : opt),
+                        ))
+                    .toList(),
+                onChanged: (val) {
+                  if (val != null && val.isNotEmpty) {
+                    setState(() => _modSpecCtrl.text = val);
+                  }
+                },
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _modSpecCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Specyfikacja modułu (np. 3W)',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Lampa usunięta / zdemontowana'),
+              value: _isDeleted,
+              onChanged: (v) => setState(() => _isDeleted = v ?? false),
+            ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Nowa oprawa poza bazą'),
+              value: _isOutOfBase,
+              onChanged: (v) => setState(() => _isOutOfBase = v ?? false),
+            ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Zaktualizuj / przenieś współrzędne PDF'),
+              value: _hasRelocatedCoords,
+              onChanged: (v) => setState(() => _hasRelocatedCoords = v ?? false),
+            ),
+            if (_hasRelocatedCoords) ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _coordsCtrl,
+                      decoration: const InputDecoration(
+                        labelText: 'Współrzędne PDF',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    onPressed: _pickManualPinTarget,
+                    child: const Text('Wskaż'),
+                  ),
+                ],
+              ),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Dopisz do istniejących współrzędnych (;)'),
+                value: _appendCoords,
+                onChanged: (v) => setState(() => _appendCoords = v ?? false),
               ),
             ],
-          ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Dodaj jako nowy wiersz w Excelu'),
+              value: _addNewExcelRow,
+              onChanged: (v) => setState(() => _addNewExcelRow = v ?? false),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _commentCtrl,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                labelText: 'Uwagi',
+                border: OutlineInputBorder(),
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                ElevatedButton.icon(
+                  onPressed: _saving ? null : _takePhoto,
+                  icon: const Icon(Icons.camera_alt),
+                  label: Text(_photoPath != null ? 'Zrób nowe zdjęcie' : 'Zrób zdjęcie'),
+                ),
+                const SizedBox(width: 12),
+                if (_photoPath != null)
+                  Expanded(
+                    child: Text(
+                      'Nowe zdjęcie: $_photoTimestamp',
+                      style: const TextStyle(fontSize: 12, color: Colors.green),
+                    ),
+                  )
+                else if (_existingPhotoUrl != null)
+                  Expanded(
+                    child: Text(
+                      _loadingRemotePhoto ? 'Ładowanie zdjęcia...' : 'Zdjęcie na Dysku zapisane',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+              ],
+            ),
+            if (_photoPath != null) ...[
+              const SizedBox(height: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.file(
+                  File(_photoPath!),
+                  height: 160,
+                  fit: BoxFit.cover,
+                ),
+              ),
+            ] else if (_remotePhotoBytes != null) ...[
+              const SizedBox(height: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Image.memory(
+                  _remotePhotoBytes!,
+                  height: 160,
+                  fit: BoxFit.cover,
+                ),
+              ),
+            ],
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: _saving ? null : _save,
+              icon: _saving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : const Icon(Icons.save),
+              label: Text(_saving ? 'Zapisywanie...' : 'ZAPISZ DO KOLEJKI / SYNC'),
+            ),
+          ],
         ),
       ),
     );
