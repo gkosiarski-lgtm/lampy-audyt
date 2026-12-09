@@ -198,17 +198,26 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     setState(() => _currentZoom = target);
   }
 
-  double _pinBoxArea(LampPin pin) {
-    final w = (pin.x1 - pin.x0).abs();
-    final h = (pin.y1 - pin.y0).abs();
-    return (w > 0 ? w : 1.0) * (h > 0 ? h : 1.0);
+  double _pinBoxWidth(LampPin pin) => max((pin.x1 - pin.x0).abs(), 1.0);
+  double _pinBoxHeight(LampPin pin) => max((pin.y1 - pin.y0).abs(), 1.0);
+
+  double _pinBoxArea(LampPin pin) => _pinBoxWidth(pin) * _pinBoxHeight(pin);
+
+  bool _isClearlyOversizedNoisePin(LampPin pin, double medianArea) {
+    if (pin.isManualPin) return false;
+    final w = _pinBoxWidth(pin);
+    final h = _pinBoxHeight(pin);
+    final area = _pinBoxArea(pin);
+    if (w > 180.0 || h > 90.0) return true;
+    if (medianArea > 0 && area > medianArea * 6.0) return true;
+    return false;
   }
 
   bool _shouldKeepCandidatePin(LampPin candidate, LampPin existing) {
     final candArea = _pinBoxArea(candidate);
     final existArea = _pinBoxArea(existing);
-    final bool candOversized = candArea > existArea * 2.5;
-    final bool existOversized = existArea > candArea * 2.5;
+    final bool candOversized = candArea > existArea * 2.2;
+    final bool existOversized = existArea > candArea * 2.2;
 
     if (candOversized && !existOversized) return false;
     if (existOversized && !candOversized) return true;
@@ -218,9 +227,19 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   }
 
   List<LampPin> _deduplicatePins(List<LampPin> rawPins) {
+    if (rawPins.isEmpty) return const [];
+
+    final areas = rawPins
+        .where((p) => !p.isManualPin && _pinBoxArea(p) > 0)
+        .map(_pinBoxArea)
+        .toList()
+      ..sort();
+    final double medianArea = areas.isEmpty ? 0.0 : areas[areas.length ~/ 2];
+
+    final filtered = rawPins.where((p) => !_isClearlyOversizedNoisePin(p, medianArea)).toList();
     final List<LampPin> result = [];
 
-    for (final pin in rawPins) {
+    for (final pin in filtered) {
       final normId = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
       int? matchedIdx;
 
@@ -1682,6 +1701,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                                     zoom: _currentZoom,
                                     lastHighlightedPinId: highlightedPin?.id ?? _lastHighlightedPinId,
                                     lastHighlightedId: highlightedPin?.rawId ?? _lastHighlightedId,
+                                    dupQueue: _dupQueue,
+                                    activeDupPinId: activeDupPin?.id,
                                     diagEnabled: _diagEnabled,
                                   ),
                                 ),
@@ -1722,6 +1743,8 @@ class _PinsOverlayPainter extends CustomPainter {
   final double zoom;
   final int? lastHighlightedPinId;
   final String? lastHighlightedId;
+  final List<LampPin> dupQueue;
+  final int? activeDupPinId;
   final bool diagEnabled;
 
   _PinsOverlayPainter({
@@ -1732,8 +1755,20 @@ class _PinsOverlayPainter extends CustomPainter {
     required this.zoom,
     this.lastHighlightedPinId,
     this.lastHighlightedId,
+    this.dupQueue = const [],
+    this.activeDupPinId,
     this.diagEnabled = false,
   });
+
+  bool _isInDupQueue(LampPin pin) {
+    if (dupQueue.isEmpty) return false;
+    return dupQueue.any((d) {
+      if (pin.id != null && d.id != null && pin.id == d.id) return true;
+      return d.rawId.toLowerCase() == pin.rawId.toLowerCase() &&
+          (d.centerX - pin.centerX).abs() < 2.0 &&
+          (d.centerY - pin.centerY).abs() < 2.0;
+    });
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1750,15 +1785,18 @@ class _PinsOverlayPainter extends CustomPainter {
           statuses[pin.rawId.toLowerCase()] ??
           (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null);
 
-      final double left = (pin.x0 < pin.x1 ? pin.x0 : pin.x1) * scale;
-      final double right = (pin.x0 > pin.x1 ? pin.x0 : pin.x1) * scale;
-      final double top = (pin.y0 < pin.y1 ? pin.y0 : pin.y1) * scale;
-      final double bottom = (pin.y0 > pin.y1 ? pin.y0 : pin.y1) * scale;
+      double left = (pin.x0 < pin.x1 ? pin.x0 : pin.x1) * scale;
+      double right = (pin.x0 > pin.x1 ? pin.x0 : pin.x1) * scale;
+      double top = (pin.y0 < pin.y1 ? pin.y0 : pin.y1) * scale;
+      double bottom = (pin.y0 > pin.y1 ? pin.y0 : pin.y1) * scale;
 
-      final rect = Rect.fromLTRB(left, top, right, bottom);
-      if (rect.width <= 0 || rect.height <= 0) continue;
+      if (right <= left || bottom <= top) continue;
 
-      final bool isSelected = (lastHighlightedPinId != null && pin.id == lastHighlightedPinId) ||
+      final bool isDupMember = _isInDupQueue(pin);
+      final bool isActiveDup = activeDupPinId != null && pin.id == activeDupPinId;
+
+      final bool isSelected = isDupMember ||
+          (lastHighlightedPinId != null && pin.id == lastHighlightedPinId) ||
           (lastHighlightedPinId == null &&
               lastHighlightedId != null &&
               (pin.rawId.toLowerCase() == lastHighlightedId!.toLowerCase() ||
@@ -1771,6 +1809,7 @@ class _PinsOverlayPainter extends CustomPainter {
           !isDeleted && !hasBattery && !hasModule && st != null && st.comment.trim().isNotEmpty;
 
       if (isDeleted) {
+        final rect = Rect.fromLTRB(left, top, right, bottom);
         delStroke
           ..color = isSelected ? const Color(0xFFFFD600) : const Color(0xFFD50000)
           ..strokeWidth = (2.2 / safeZoom).clamp(0.8, 3.2);
@@ -1781,10 +1820,17 @@ class _PinsOverlayPainter extends CustomPainter {
       }
 
       if (!hasBattery && !hasModule && !hasCommentOnly) {
+        final rect = Rect.fromLTRB(left, top, right, bottom);
         strokePaint
           ..color = isSelected ? const Color(0xFFFFD600) : const Color(0xFF1565C0)
           ..strokeWidth = (2.0 / safeZoom).clamp(0.8, 3.0);
         canvas.drawRect(rect, strokePaint);
+        if (isSelected) {
+          highlightPaint
+            ..color = isActiveDup ? const Color(0xFFFF6D00) : const Color(0xFFFFD600)
+            ..strokeWidth = ((isActiveDup ? 3.2 : 2.4) / safeZoom).clamp(1.0, 4.0);
+          canvas.drawRect(rect.inflate((2.0 / safeZoom).clamp(0.6, 2.8)), highlightPaint);
+        }
         continue;
       }
 
@@ -1794,29 +1840,21 @@ class _PinsOverlayPainter extends CustomPainter {
       Color textColor = Colors.black;
 
       if (hasBattery) {
-        pastelFill = const Color(0xFFF3E5F5).withOpacity(0.90);
+        pastelFill = const Color(0xFFF3E5F5).withOpacity(0.92);
         borderColor = isSelected ? const Color(0xFFFFD600) : const Color(0xFF7B1FA2);
         suffix = ' B';
         textColor = hasModule ? const Color(0xFFD50000) : Colors.black;
       } else if (hasModule) {
-        pastelFill = const Color(0xFFFFEBEE).withOpacity(0.90);
+        pastelFill = const Color(0xFFFFEBEE).withOpacity(0.92);
         borderColor = isSelected ? const Color(0xFFFFD600) : const Color(0xFFD32F2F);
         suffix = ' M';
         textColor = Colors.black;
       } else {
-        pastelFill = const Color(0xFFE8F5E9).withOpacity(0.90);
+        pastelFill = const Color(0xFFE8F5E9).withOpacity(0.92);
         borderColor = isSelected ? const Color(0xFFFFD600) : const Color(0xFF2E7D32);
         suffix = ' U';
         textColor = Colors.black;
       }
-
-      fillPaint.color = pastelFill;
-      canvas.drawRect(rect, fillPaint);
-
-      strokePaint
-        ..color = borderColor
-        ..strokeWidth = (2.0 / safeZoom).clamp(0.8, 3.2);
-      canvas.drawRect(rect, strokePaint);
 
       final String displayNum = (st != null &&
               st.actualId.trim().isNotEmpty &&
@@ -1824,10 +1862,13 @@ class _PinsOverlayPainter extends CustomPainter {
           ? st.actualId.trim()
           : (pin.currentId.trim().isNotEmpty ? pin.currentId.trim() : pin.rawId.trim());
 
-      final double fontSize = (rect.height * 0.68).clamp(6.0, 14.0);
+      final double rawHeight = bottom - top;
+      final double fontSize = (rawHeight * 0.70).clamp(7.0, 14.0);
+      final String fullLabel = '$displayNum$suffix';
+
       final textPainter = TextPainter(
         text: TextSpan(
-          text: '$displayNum$suffix',
+          text: fullLabel,
           style: TextStyle(
             color: textColor,
             fontSize: fontSize,
@@ -1837,7 +1878,24 @@ class _PinsOverlayPainter extends CustomPainter {
         textDirection: ui.TextDirection.ltr,
         ellipsis: '…',
         maxLines: 1,
-      )..layout(maxWidth: max(rect.width - 2.0, 12.0));
+      )..layout();
+
+      final double desiredWidth = textPainter.width + (10.0 * scale).clamp(6.0, 16.0);
+      if (desiredWidth > (right - left)) {
+        final double center = (left + right) / 2.0;
+        left = center - desiredWidth / 2.0;
+        right = center + desiredWidth / 2.0;
+      }
+
+      final rect = Rect.fromLTRB(left, top, right, bottom);
+
+      fillPaint.color = pastelFill;
+      canvas.drawRect(rect, fillPaint);
+
+      strokePaint
+        ..color = borderColor
+        ..strokeWidth = (2.0 / safeZoom).clamp(0.8, 3.2);
+      canvas.drawRect(rect, strokePaint);
 
       final double tx = rect.left + ((rect.width - textPainter.width) / 2.0).clamp(0.0, double.infinity);
       final double ty = rect.top + ((rect.height - textPainter.height) / 2.0).clamp(0.0, double.infinity);
@@ -1845,9 +1903,9 @@ class _PinsOverlayPainter extends CustomPainter {
 
       if (isSelected) {
         highlightPaint
-          ..color = const Color(0xFFFFD600)
-          ..strokeWidth = (2.4 / safeZoom).clamp(1.0, 3.6);
-        canvas.drawRect(rect.inflate((1.8 / safeZoom).clamp(0.6, 2.5)), highlightPaint);
+          ..color = isActiveDup ? const Color(0xFFFF6D00) : const Color(0xFFFFD600)
+          ..strokeWidth = ((isActiveDup ? 3.2 : 2.4) / safeZoom).clamp(1.0, 4.0);
+        canvas.drawRect(rect.inflate((2.0 / safeZoom).clamp(0.6, 2.8)), highlightPaint);
       }
     }
   }
@@ -1860,6 +1918,8 @@ class _PinsOverlayPainter extends CustomPainter {
         oldDelegate.zoom != zoom ||
         oldDelegate.lastHighlightedPinId != lastHighlightedPinId ||
         oldDelegate.lastHighlightedId != lastHighlightedId ||
+        oldDelegate.dupQueue != dupQueue ||
+        oldDelegate.activeDupPinId != activeDupPinId ||
         oldDelegate.diagEnabled != diagEnabled;
   }
 }
