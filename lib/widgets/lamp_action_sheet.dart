@@ -142,7 +142,10 @@ class _LampActionSheetState extends State<LampActionSheet> {
     _batteryCapCtrl = TextEditingController(text: initCap);
     _batteryTechCtrl = TextEditingController(text: initTech);
     _moduleSpecCtrl = TextEditingController(text: initMod);
-    _commentCtrl = TextEditingController(text: initComment);
+    _commentCtrl = TextEditingController(text: initComment)
+      ..addListener(() {
+        if (mounted) setState(() {});
+      });
 
     _hasBattery = st?.hasBattery ?? false;
     _hasModule = st?.hasModule ?? false;
@@ -529,6 +532,8 @@ class _LampActionSheetState extends State<LampActionSheet> {
     final hasRemotePhoto = _remotePhotoBytes != null;
     final hasDriveLink = (st?.photoDriveUrl ?? '').isNotEmpty;
     final hasAnyPhoto = hasLocalPhoto || hasRemotePhoto || hasDriveLink;
+    final bool hasCommentOnly =
+        !_isDeleted && !_hasBattery && !_hasModule && _commentCtrl.text.trim().isNotEmpty;
 
     Color badgeBg = const Color(0xFF1565C0);
     Color badgeText = Colors.white;
@@ -543,6 +548,9 @@ class _LampActionSheetState extends State<LampActionSheet> {
       badgeText = Colors.white;
     } else if (_hasModule) {
       badgeBg = const Color(0xFFD32F2F);
+      badgeText = Colors.white;
+    } else if (hasCommentOnly) {
+      badgeBg = const Color(0xFF2E7D32);
       badgeText = Colors.white;
     }
 
