@@ -62,8 +62,7 @@ class _SheetColumns {
   final int actualNumber; // Aktualny numer
   final int lastModDate; // Ost.Wym. Mod.
   final int ostWymBat; // Ost.Wym.Bat.
-  final List<int> monthCols; // IX 2026, X 2026, XI 2026, XII 26 / XII 2026
-  final int currentMonthBat;
+  final List<int> monthCols; // IX 2026, X 2026, XI 2026, XII 26
   final int notes; // Uwagi
   final int photoUrl; // Weryfikacja zdjęciowa
   final int batComment; // Komentarz
@@ -78,7 +77,6 @@ class _SheetColumns {
     required this.lastModDate,
     required this.ostWymBat,
     required this.monthCols,
-    required this.currentMonthBat,
     required this.notes,
     required this.photoUrl,
     required this.batComment,
@@ -105,13 +103,17 @@ class _SheetColumns {
     return -1;
   }
 
-  static List<String> _currentMonthSubstrings() {
-    const romans = ['i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x', 'xi', 'xii'];
-    final now = DateTime.now();
-    final roman = romans[now.month - 1];
-    final yyyy = now.year.toString();
-    final yy = yyyy.substring(2);
-    return ['$roman $yyyy', '$roman $yy'];
+  static int _findExactOrPrefixColumn(Sheet sheet, List<String> candidates) {
+    if (sheet.maxRows == 0) return -1;
+    final headerRow = sheet.row(0);
+    for (int c = 0; c < headerRow.length; c++) {
+      final norm = _normHeader(headerRow[c]?.value?.toString() ?? '');
+      if (norm.isEmpty) continue;
+      for (final cand in candidates) {
+        if (norm == cand) return c;
+      }
+    }
+    return _findColumn(sheet, candidates);
   }
 
   static List<int> _findMonthColumns(Sheet sheet) {
@@ -133,22 +135,15 @@ class _SheetColumns {
   }
 
   factory _SheetColumns.resolve(Sheet sheet) {
-    final monthSubs = _currentMonthSubstrings();
-    final monthCols = _findMonthColumns(sheet);
-    int curMonthCol = _findColumn(sheet, monthSubs);
-    if (curMonthCol == -1 && monthCols.isNotEmpty) {
-      curMonthCol = monthCols.last;
-    }
     return _SheetColumns(
       drawingName: _findColumn(sheet, ['nazwa rysunku']),
       oldNumber: _findColumn(sheet, ['stary numer']),
       actualNumber: _findColumn(sheet, ['aktualny numer']),
       lastModDate: _findColumn(sheet, ['ost.wym. mod', 'ost. wym. mod', 'ost.wym.mod']),
       ostWymBat: _findColumn(sheet, ['ost.wym.bat', 'ost. wym. bat', 'ost.wym.bat.']),
-      monthCols: monthCols,
-      currentMonthBat: curMonthCol,
+      monthCols: _findMonthColumns(sheet),
       notes: _findColumn(sheet, ['uwagi']),
-      photoUrl: _findColumn(sheet, ['weryfikacja zdjęciowa', 'weryfikacja zdjeciowa']),
+      photoUrl: _findExactOrPrefixColumn(sheet, ['weryfikacja zdjęciowa', 'weryfikacja zdjeciowa']),
       batComment: _findColumn(sheet, ['komentarz']),
       deletedLamps: _findColumn(sheet, ['lampy usunięte', 'lampy usuniete']),
       author: _findColumn(sheet, ['autor']),
@@ -541,12 +536,11 @@ class GoogleSyncService {
     } catch (_) {}
   }
 
-  void _setPhotoHyperlinkCell(Sheet sheet, int colIdx, int rowIdx, String url, String label) {
+  void _setPhotoHyperlinkCell(Sheet sheet, int colIdx, int rowIdx, String url) {
     if (colIdx < 0) return;
     final cell = sheet.cell(CellIndex.indexByColumnRow(columnIndex: colIdx, rowIndex: rowIdx));
-    final safeUrl = url.replaceAll('"', '%22');
-    final safeLabel = label.replaceAll('"', "'");
-    cell.value = FormulaCellValue('=HYPERLINK("$safeUrl", "$safeLabel")');
+    final cleanUrl = url.trim();
+    cell.value = TextCellValue(cleanUrl);
     try {
       cell.cellStyle = _linkTextStyle;
     } catch (_) {}
@@ -570,7 +564,6 @@ class GoogleSyncService {
       $fields: 'id, modifiedTime',
     );
 
-    // Ponowny odczyt pliku z Drive w celu potwierdzenia, że zapis się utrwalił
     final verifyBytes = await _downloadDriveFileBytes(api, targetFileId);
     if (verifyBytes.isEmpty) {
       throw Exception('Weryfikacja zapisu nieudana: pobrany plik z Dysku Google jest pusty.');
@@ -635,27 +628,6 @@ class GoogleSyncService {
       }
     }
     return lastDataRow + 1;
-  }
-
-  String _buildPhotoHyperlinkLabel({
-    required String dateOrTime,
-    required String lampId,
-    required String comment,
-    required String fallbackFileName,
-  }) {
-    final cleanDate = dateOrTime.trim();
-    final cleanId = lampId.trim();
-    final cleanComment = comment.trim();
-    final parts = <String>[
-      if (cleanDate.isNotEmpty) cleanDate,
-      if (cleanId.isNotEmpty) cleanId,
-      if (cleanComment.isNotEmpty) cleanComment,
-    ];
-    final joined = parts.join(' | ');
-    final finalText = joined.isNotEmpty
-        ? joined
-        : (fallbackFileName.trim().isNotEmpty ? fallbackFileName.trim() : 'Zdjęcie');
-    return finalText.replaceAll('"', "'");
   }
 
   bool _isValidNewActualId(String raw) {
@@ -792,7 +764,6 @@ class GoogleSyncService {
 
       final modVal = cols.lastModDate != -1 ? _cellStr(row, cols.lastModDate) : '';
       final ostBatVal = cols.ostWymBat != -1 ? _cellStr(row, cols.ostWymBat) : '';
-      final batMonthVal = cols.currentMonthBat != -1 ? _cellStr(row, cols.currentMonthBat) : '';
       final batCommVal = cols.batComment != -1 ? _cellStr(row, cols.batComment) : '';
 
       String anyMonthVal = '';
@@ -815,13 +786,10 @@ class GoogleSyncService {
       final coordsRaw = cols.pdfCoords != -1 ? _cellStr(row, cols.pdfCoords) : '';
 
       final isDeleted = delDate.isNotEmpty;
-      final bool hasBatEntry =
-          batMonthVal.isNotEmpty || anyMonthVal.isNotEmpty || ostBatVal.isNotEmpty;
-      final rawEffectiveBat = batMonthVal.isNotEmpty
-          ? batMonthVal
-          : (anyMonthVal.isNotEmpty
-              ? anyMonthVal
-              : (ostBatVal.isNotEmpty ? ostBatVal : batCommVal));
+      final bool hasBatEntry = ostBatVal.isNotEmpty || anyMonthVal.isNotEmpty;
+      final rawEffectiveBat = ostBatVal.isNotEmpty
+          ? ostBatVal
+          : (anyMonthVal.isNotEmpty ? anyMonthVal : batCommVal);
       final effectiveBatCap = _normalizeBatteryCapacityToMah(rawEffectiveBat);
       final parsedCoordsList = parseAllPdfCoords(coordsRaw);
       final firstCoord = parsedCoordsList.isNotEmpty ? parsedCoordsList.first : null;
@@ -960,7 +928,6 @@ class GoogleSyncService {
               : extractHumanDateTimeFromText(item.createdAt));
 
       String uploadedPhotoUrl = '';
-      String uploadedPhotoLabel = '';
       if (localPhotoPath.isNotEmpty && File(localPhotoPath).existsSync()) {
         final photoFile = File(localPhotoPath);
         final ts = DateFormat('yyyy-MM-dd_HHmmss').format(DateTime.now());
@@ -996,13 +963,6 @@ class GoogleSyncService {
         } else {
           uploadedPhotoUrl = createdPhoto.webViewLink ?? '';
         }
-
-        uploadedPhotoLabel = _buildPhotoHyperlinkLabel(
-          dateOrTime: photoTimestamp,
-          lampId: actualId.isNotEmpty ? actualId : baseId,
-          comment: item.comment,
-          fallbackFileName: drivePhotoName,
-        );
       }
 
       final normBase = IdUtils.normalizeRaw(baseId);
@@ -1090,13 +1050,10 @@ class GoogleSyncService {
         final batParts = <String>[];
         if (normCap.isNotEmpty) batParts.add(normCap);
         if (item.batteryTech.trim().isNotEmpty) batParts.add(item.batteryTech.trim());
-        final batEntry = batParts.isNotEmpty ? batParts.join(' ') : photoTimestamp;
+        final batSpec = batParts.join(' ');
+        final batEntry = batSpec.isNotEmpty ? '$photoTimestamp ($batSpec)' : photoTimestamp;
 
-        _setPlainTextCell(sheet, cols.currentMonthBat, targetRow, batEntry);
-        _setPlainTextCell(sheet, cols.ostWymBat, targetRow, photoTimestamp);
-        if (cols.batComment != -1) {
-          _setPlainTextCell(sheet, cols.batComment, targetRow, batEntry);
-        }
+        _setPlainTextCell(sheet, cols.ostWymBat, targetRow, batEntry);
         expectedTokens.add(batEntry);
       }
 
@@ -1114,9 +1071,7 @@ class GoogleSyncService {
       }
 
       if (uploadedPhotoUrl.isNotEmpty && cols.photoUrl != -1) {
-        final safeLabel = (uploadedPhotoLabel.isNotEmpty ? uploadedPhotoLabel : uploadedPhotoUrl)
-            .replaceAll('"', "'");
-        _setPhotoHyperlinkCell(sheet, cols.photoUrl, targetRow, uploadedPhotoUrl, safeLabel);
+        _setPhotoHyperlinkCell(sheet, cols.photoUrl, targetRow, uploadedPhotoUrl);
         expectedTokens.add(uploadedPhotoUrl);
       }
 
