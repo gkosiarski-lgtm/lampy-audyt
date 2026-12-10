@@ -420,7 +420,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                             _hasDirtyEdits = true;
                           });
                         },
-                        icon: const Icon(Icons.rotate_90_cw),
+                        icon: const Icon(Icons.rotate_right),
                       ),
                       const SizedBox(width: 8),
                       IconButton.filled(
@@ -918,7 +918,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 ),
                 onPressed: _saving ? null : _rotatePhoto90,
-                icon: const Icon(Icons.rotate_90_cw, size: 16),
+                icon: const Icon(Icons.rotate_right, size: 16),
                 label: const Text('Obróć 90°', style: TextStyle(fontSize: 12)),
               ),
               const SizedBox(width: 8),
