@@ -450,340 +450,367 @@ class _LampActionSheetState extends State<LampActionSheet> {
     super.dispose();
   }
 
+  Widget _buildTopThumbnail() {
+    if (_photoPath != null) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 8, bottom: 4),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Image.file(
+            File(_photoPath!),
+            height: 110,
+            width: double.infinity,
+            fit: BoxFit.cover,
+          ),
+        ),
+      );
+    }
+    if (_remotePhotoBytes != null) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 8, bottom: 4),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Image.memory(
+            _remotePhotoBytes!,
+            height: 110,
+            width: double.infinity,
+            fit: BoxFit.cover,
+          ),
+        ),
+      );
+    }
+    return const SizedBox.shrink();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final mediaQuery = MediaQuery.of(context);
+    final topInset = mediaQuery.padding.top;
+    final bottomInset = mediaQuery.viewInsets.bottom;
     final knownIds = _allKnownIds;
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + bottomInset),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Flexible(
-                  child: Text(
-                    'Oprawa: ${widget.pin.rawId}',
-                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+    return SafeArea(
+      top: true,
+      bottom: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(16, topInset > 0 ? 8 : 16, 16, 16 + bottomInset),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Oprawa:',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                        ),
+                        Text(
+                          widget.pin.rawId,
+                          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(width: 10),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 115),
-                  child: Text(
-                    widget.pin.pdfName,
-                    maxLines: 1,
-                    softWrap: false,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.end,
-                    style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                  const SizedBox(width: 10),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 120),
+                    child: Text(
+                      widget.pin.pdfName,
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.end,
+                      style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                    ),
                   ),
+                ],
+              ),
+              if (_savedAuthor.isNotEmpty || _savedUpdatedAt.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  [
+                    if (_savedAuthor.isNotEmpty) 'Autor: $_savedAuthor',
+                    if (_savedUpdatedAt.isNotEmpty) 'Wpis: $_savedUpdatedAt',
+                  ].join(' • '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700),
                 ),
               ],
-            ),
-            if (_savedAuthor.isNotEmpty || _savedUpdatedAt.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              Text(
-                [
-                  if (_savedAuthor.isNotEmpty) 'Autor: $_savedAuthor',
-                  if (_savedUpdatedAt.isNotEmpty) 'Wpis: $_savedUpdatedAt',
-                ].join(' • '),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700),
+              _buildTopThumbnail(),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Autocomplete<String>(
+                      initialValue: TextEditingValue(text: _currentIdCtrl.text),
+                      optionsBuilder: (textEditingValue) {
+                        final q = textEditingValue.text.trim().toLowerCase();
+                        if (q.isEmpty) return knownIds.take(15);
+                        return knownIds
+                            .where((id) => id.toLowerCase().contains(q))
+                            .take(15);
+                      },
+                      onSelected: (selection) => _currentIdCtrl.text = selection,
+                      fieldViewBuilder: (ctx, ctrl, focusNode, onFieldSubmitted) {
+                        ctrl.addListener(() {
+                          if (_currentIdCtrl.text != ctrl.text) {
+                            _currentIdCtrl.text = ctrl.text;
+                          }
+                        });
+                        return TextField(
+                          controller: ctrl,
+                          focusNode: focusNode,
+                          decoration: const InputDecoration(
+                            labelText: 'Aktualny numer oprawy (np. po wymianie)',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filledTonal(
+                    tooltip: 'Skanuj kod kreskowy / QR',
+                    onPressed: _saving
+                        ? null
+                        : () => Navigator.of(context).pop(
+                              const LampActionSheetResult(triggerScan: true),
+                            ),
+                    icon: const Icon(Icons.qr_code_scanner),
+                  ),
+                ],
               ),
-            ],
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: Autocomplete<String>(
-                    initialValue: TextEditingValue(text: _currentIdCtrl.text),
-                    optionsBuilder: (textEditingValue) {
-                      final q = textEditingValue.text.trim().toLowerCase();
-                      if (q.isEmpty) return knownIds.take(15);
-                      return knownIds
-                          .where((id) => id.toLowerCase().contains(q))
-                          .take(15);
-                    },
-                    onSelected: (selection) => _currentIdCtrl.text = selection,
-                    fieldViewBuilder: (ctx, ctrl, focusNode, onFieldSubmitted) {
-                      ctrl.addListener(() {
-                        if (_currentIdCtrl.text != ctrl.text) {
-                          _currentIdCtrl.text = ctrl.text;
-                        }
-                      });
-                      return TextField(
-                        controller: ctrl,
-                        focusNode: focusNode,
+              const SizedBox(height: 12),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Wymiana baterii (Ost.Wym.Bat.)'),
+                value: _hasBattery,
+                onChanged: (v) => setState(() => _hasBattery = v ?? false),
+              ),
+              if (_hasBattery) ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        value: _batteryCapOptions.contains(_batCapCtrl.text) ? _batCapCtrl.text : '',
+                        isExpanded: true,
                         decoration: const InputDecoration(
-                          labelText: 'Aktualny numer oprawy (np. po wymianie)',
+                          labelText: 'Pojemność',
                           border: OutlineInputBorder(),
                           isDense: true,
                         ),
-                      );
-                    },
-                  ),
+                        items: _batteryCapOptions
+                            .map((opt) => DropdownMenuItem(
+                                  value: opt,
+                                  child: Text(opt.isEmpty ? 'Własna...' : opt),
+                                ))
+                            .toList(),
+                        onChanged: (val) {
+                          if (val != null && val.isNotEmpty) {
+                            setState(() => _batCapCtrl.text = val);
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        value: _batteryTechOptions.contains(_batTechCtrl.text) ? _batTechCtrl.text : '',
+                        isExpanded: true,
+                        decoration: const InputDecoration(
+                          labelText: 'Technologia',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                        items: _batteryTechOptions
+                            .map((opt) => DropdownMenuItem(
+                                  value: opt,
+                                  child: Text(opt.isEmpty ? 'Własna...' : opt),
+                                ))
+                            .toList(),
+                        onChanged: (val) {
+                          if (val != null && val.isNotEmpty) {
+                            setState(() => _batTechCtrl.text = val);
+                          }
+                        },
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 8),
-                IconButton.filledTonal(
-                  tooltip: 'Skanuj kod kreskowy / QR',
-                  onPressed: _saving
-                      ? null
-                      : () => Navigator.of(context).pop(
-                            const LampActionSheetResult(triggerScan: true),
-                          ),
-                  icon: const Icon(Icons.qr_code_scanner),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _batCapCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Pojemność (np. 8000mAh)',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: _batTechCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Technologia (np. NiMH)',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
+                const SizedBox(height: 8),
               ],
-            ),
-            const SizedBox(height: 12),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Wymiana baterii (Ost.Wym.Bat.)'),
-              value: _hasBattery,
-              onChanged: (v) => setState(() => _hasBattery = v ?? false),
-            ),
-            if (_hasBattery) ...[
-              Row(
-                children: [
-                  Expanded(
-                    child: DropdownButtonFormField<String>(
-                      value: _batteryCapOptions.contains(_batCapCtrl.text) ? _batCapCtrl.text : '',
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Pojemność',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      items: _batteryCapOptions
-                          .map((opt) => DropdownMenuItem(
-                                value: opt,
-                                child: Text(opt.isEmpty ? 'Własna...' : opt),
-                              ))
-                          .toList(),
-                      onChanged: (val) {
-                        if (val != null && val.isNotEmpty) {
-                          setState(() => _batCapCtrl.text = val);
-                        }
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: DropdownButtonFormField<String>(
-                      value: _batteryTechOptions.contains(_batTechCtrl.text) ? _batTechCtrl.text : '',
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Technologia',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                      items: _batteryTechOptions
-                          .map((opt) => DropdownMenuItem(
-                                value: opt,
-                                child: Text(opt.isEmpty ? 'Własna...' : opt),
-                              ))
-                          .toList(),
-                      onChanged: (val) {
-                        if (val != null && val.isNotEmpty) {
-                          setState(() => _batTechCtrl.text = val);
-                        }
-                      },
-                    ),
-                  ),
-                ],
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Wymiana modułu (Ost.Wym. Mod.)'),
+                value: _hasModule,
+                onChanged: (v) => setState(() => _hasModule = v ?? false),
               ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _batCapCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Pojemność (np. 8000mAh)',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
+              if (_hasModule) ...[
+                DropdownButtonFormField<String>(
+                  value: _moduleSpecOptions.contains(_modSpecCtrl.text) ? _modSpecCtrl.text : '',
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Wybierz moc / typ modułu',
+                    border: OutlineInputBorder(),
+                    isDense: true,
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: TextField(
-                      controller: _batTechCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Technologia (np. NiMH)',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-            ],
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Wymiana modułu (Ost.Wym. Mod.)'),
-              value: _hasModule,
-              onChanged: (v) => setState(() => _hasModule = v ?? false),
-            ),
-            if (_hasModule) ...[
-              DropdownButtonFormField<String>(
-                value: _moduleSpecOptions.contains(_modSpecCtrl.text) ? _modSpecCtrl.text : '',
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Wybierz moc / typ modułu',
-                  border: OutlineInputBorder(),
-                  isDense: true,
+                  items: _moduleSpecOptions
+                      .map((opt) => DropdownMenuItem(
+                            value: opt,
+                            child: Text(opt.isEmpty ? 'Własna...' : opt),
+                          ))
+                      .toList(),
+                  onChanged: (val) {
+                    if (val != null && val.isNotEmpty) {
+                      setState(() => _modSpecCtrl.text = val);
+                    }
+                  },
                 ),
-                items: _moduleSpecOptions
-                    .map((opt) => DropdownMenuItem(
-                          value: opt,
-                          child: Text(opt.isEmpty ? 'Własna...' : opt),
-                        ))
-                    .toList(),
-                onChanged: (val) {
-                  if (val != null && val.isNotEmpty) {
-                    setState(() => _modSpecCtrl.text = val);
-                  }
-                },
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _modSpecCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Specyfikacja modułu (np. 3W)',
-                  border: OutlineInputBorder(),
-                  isDense: true,
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _modSpecCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Specyfikacja modułu (np. 3W)',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 8),
-            ],
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Lampa usunięta / zdemontowana'),
-              value: _isDeleted,
-              onChanged: (v) => setState(() => _isDeleted = v ?? false),
-            ),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Nowa oprawa poza bazą'),
-              value: _isOutOfBase,
-              onChanged: (v) => setState(() => _isOutOfBase = v ?? false),
-            ),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Zaktualizuj / przenieś współrzędne PDF'),
-              value: _hasRelocatedCoords,
-              onChanged: (v) => setState(() => _hasRelocatedCoords = v ?? false),
-            ),
-            if (_hasRelocatedCoords) ...[
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _coordsCtrl,
-                      decoration: const InputDecoration(
-                        labelText: 'Współrzędne PDF',
-                        border: OutlineInputBorder(),
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton(
-                    onPressed: _pickManualPinTarget,
-                    child: const Text('Wskaż'),
-                  ),
-                ],
+                const SizedBox(height: 8),
+              ],
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Lampa usunięta / zdemontowana'),
+                value: _isDeleted,
+                onChanged: (v) => setState(() => _isDeleted = v ?? false),
               ),
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Dopisz do istniejących współrzędnych (;)'),
-                value: _appendCoords,
-                onChanged: (v) => setState(() => _appendCoords = v ?? false),
+                title: const Text('Nowa oprawa poza bazą'),
+                value: _isOutOfBase,
+                onChanged: (v) => setState(() => _isOutOfBase = v ?? false),
               ),
-            ],
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('Dodaj jako nowy wiersz w Excelu'),
-              value: _addNewExcelRow,
-              onChanged: (v) => setState(() => _addNewExcelRow = v ?? false),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _commentCtrl,
-              maxLines: 2,
-              decoration: const InputDecoration(
-                labelText: 'Uwagi',
-                border: OutlineInputBorder(),
-                isDense: true,
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Zaktualizuj / przenieś współrzędne PDF'),
+                value: _hasRelocatedCoords,
+                onChanged: (v) => setState(() => _hasRelocatedCoords = v ?? false),
               ),
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                ElevatedButton.icon(
-                  onPressed: _saving ? null : _takePhoto,
-                  icon: const Icon(Icons.camera_alt),
-                  label: Text(_photoPath != null ? 'Zrób nowe zdjęcie' : 'Zrób zdjęcie'),
+              if (_hasRelocatedCoords) ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _coordsCtrl,
+                        decoration: const InputDecoration(
+                          labelText: 'Współrzędne PDF',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton(
+                      onPressed: _pickManualPinTarget,
+                      child: const Text('Wskaż'),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 12),
-                if (_photoPath != null)
-                  Expanded(
-                    child: Text(
-                      'Nowe zdjęcie: $_photoTimestamp',
-                      style: const TextStyle(fontSize: 12, color: Colors.green),
-                    ),
-                  )
-                else if (_existingPhotoUrl != null)
-                  Expanded(
-                    child: Text(
-                      _loadingRemotePhoto ? 'Ładowanie zdjęcia...' : 'Zdjęcie na Dysku zapisane',
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                  ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Dopisz do istniejących współrzędnych (;)'),
+                  value: _appendCoords,
+                  onChanged: (v) => setState(() => _appendCoords = v ?? false),
+                ),
               ],
-            ),
-            if (_photoPath != null) ...[
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Dodaj jako nowy wiersz w Excelu'),
+                value: _addNewExcelRow,
+                onChanged: (v) => setState(() => _addNewExcelRow = v ?? false),
+              ),
               const SizedBox(height: 8),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: Image.file(
-                  File(_photoPath!),
-                  height: 160,
-                  fit: BoxFit.cover,
+              TextField(
+                controller: _commentCtrl,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  labelText: 'Uwagi',
+                  border: OutlineInputBorder(),
+                  isDense: true,
                 ),
               ),
-            ] else if (_remotePhotoBytes != null) ...[
-              const SizedBox(height: 8),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: Image.memory(
-                  _remotePhotoBytes!,
-                  height: 160,
-                  fit: BoxFit.cover,
-                ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  ElevatedButton.icon(
+                    onPressed: _saving ? null : _takePhoto,
+                    icon: const Icon(Icons.camera_alt),
+                    label: Text(_photoPath != null ? 'Zrób nowe zdjęcie' : 'Zrób zdjęcie'),
+                  ),
+                  const SizedBox(width: 12),
+                  if (_photoPath != null)
+                    Expanded(
+                      child: Text(
+                        'Nowe zdjęcie: $_photoTimestamp',
+                        style: const TextStyle(fontSize: 12, color: Colors.green),
+                      ),
+                    )
+                  else if (_existingPhotoUrl != null)
+                    Expanded(
+                      child: Text(
+                        _loadingRemotePhoto ? 'Ładowanie zdjęcia...' : 'Zdjęcie na Dysku zapisane',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: _saving ? null : _save,
+                icon: _saving
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Icon(Icons.save),
+                label: Text(_saving ? 'Zapisywanie...' : 'ZAPISZ DO KOLEJKI / SYNC'),
               ),
             ],
-            const SizedBox(height: 16),
-            FilledButton.icon(
-              onPressed: _saving ? null : _save,
-              icon: _saving
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                    )
-                  : const Icon(Icons.save),
-              label: Text(_saving ? 'Zapisywanie...' : 'ZAPISZ DO KOLEJKI / SYNC'),
-            ),
-          ],
+          ),
         ),
       ),
     );
