@@ -1984,6 +1984,3 @@ class _PinsOverlayPainter extends CustomPainter {
         oldDelegate.diagEnabled != diagEnabled;
   }
 }
-```[cite: 7]
-
-Po podmianie `map_home_screen.dart` zeskanowanie kodu z ikonki obok pola numeru w arkuszu oprawy powinno od razu wpisywać zeskanowany numer do tego okienka bez przenoszenia Cię do wyszukiwania oprawy na planie.
