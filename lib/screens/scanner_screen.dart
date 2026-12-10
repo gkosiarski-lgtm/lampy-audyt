@@ -203,6 +203,3 @@ class _ScannerScreenState extends State<ScannerScreen> {
     );
   }
 }
-```[cite: 8]
-
-Daj znać, jak po kompilacji działa przełączanie kamery i cała reszta formularza w terenie.
