@@ -340,7 +340,7 @@ class GoogleSyncService {
     if (hypMatch != null) {
       return hypMatch.group(1)!.trim();
     }
-    final urlMatch = RegExp(r'https?://[^\s";)]+').firstMatch(trimmed);
+    final urlMatch = RegExp(r'https?://[^\s";,)]+').firstMatch(trimmed);
     if (urlMatch != null) {
       return urlMatch.group(0)!.trim();
     }
@@ -568,7 +568,9 @@ class GoogleSyncService {
     final cell = sheet.cell(CellIndex.indexByColumnRow(columnIndex: colIdx, rowIndex: rowIdx));
     final safeUrl = url.trim().replaceAll('"', '%22');
     final safeLabel = label.trim().replaceAll('"', "'");
-    cell.value = FormulaCellValue('=HYPERLINK("$safeUrl";"$safeLabel")');
+    // OpenXML wymaga angielskiego separatora argumentów (przecinek),
+    // Excel w wersji PL automatycznie wyświetla go jako średnik na pasku formuły.
+    cell.value = FormulaCellValue('=HYPERLINK("$safeUrl","$safeLabel")');
     try {
       cell.cellStyle = _linkTextStyle;
     } catch (_) {}
