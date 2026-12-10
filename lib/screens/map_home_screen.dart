@@ -1169,39 +1169,59 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     bool appendCoordsMode = false,
     bool addNewExcelRowMode = false,
   }) async {
-    final existing = _resolveStatusForPin(pin);
+    LampPin activePin = pin;
+    String? activeScannedId = prefilledScannedId;
+    String? activeComment = initialComment;
+    bool activeForceCoords = forceSaveCoords;
+    bool activeAppendCoords = appendCoordsMode;
+    bool activeAddNewRow = addNewExcelRowMode;
 
-    final res = await showModalBottomSheet<LampActionSheetResult>(
-      context: context,
-      isScrollControlled: true,
-      builder: (_) => LampActionSheet(
-        pin: pin,
-        existingStatus: existing,
-        prefilledScannedId: prefilledScannedId,
-        initialComment: initialComment,
-        pagePins: _pagePins,
-        allStatuses: _statuses,
-        forceSaveCoords: forceSaveCoords,
-        appendCoordsMode: appendCoordsMode,
-        addNewExcelRowMode: addNewExcelRowMode,
-      ),
-    );
+    while (mounted) {
+      final existing = _resolveStatusForPin(activePin);
 
-    if (res?.saved == true) {
-      setState(() {
-        _lastHighlightedPinId = pin.id;
-        _lastHighlightedId = pin.rawId;
-      });
-      await _reloadAll();
-      if (res?.startDuplicateVerificationPins != null &&
-          res!.startDuplicateVerificationPins!.isNotEmpty) {
-        _startDuplicateVerification(
-          res.startDuplicateVerificationPins!,
-          newActualId: res.duplicateNewActualId,
+      final res = await showModalBottomSheet<LampActionSheetResult>(
+        context: context,
+        isScrollControlled: true,
+        builder: (_) => LampActionSheet(
+          pin: activePin,
+          existingStatus: existing,
+          prefilledScannedId: activeScannedId,
+          initialComment: activeComment,
+          pagePins: _pagePins,
+          allStatuses: _statuses,
+          forceSaveCoords: activeForceCoords,
+          appendCoordsMode: activeAppendCoords,
+          addNewExcelRowMode: activeAddNewRow,
+        ),
+      );
+
+      if (res?.triggerScan == true) {
+        final scanned = await Navigator.of(context).push<String>(
+          MaterialPageRoute(builder: (_) => const ScannerScreen()),
         );
-      } else {
-        GoogleSyncService.instance.flushOfflineQueue().then((_) => _reloadAll()).catchError((_) {});
+        if (!mounted) return;
+        if (scanned != null && scanned.trim().isNotEmpty) {
+          activeScannedId = scanned.trim();
+        }
+        continue;
       }
+
+      if (res?.saved == true) {
+        setState(() {
+          _lastHighlightedPinId = activePin.id;
+          _lastHighlightedId = activePin.rawId;
+        });
+        await _reloadAll();
+        if (res!.startDuplicateVerificationPins.isNotEmpty) {
+          _startDuplicateVerification(
+            res.startDuplicateVerificationPins,
+            newActualId: res.duplicateNewActualId,
+          );
+        } else {
+          GoogleSyncService.instance.flushOfflineQueue().then((_) => _reloadAll()).catchError((_) {});
+        }
+      }
+      break;
     }
   }
 
@@ -1964,3 +1984,6 @@ class _PinsOverlayPainter extends CustomPainter {
         oldDelegate.diagEnabled != diagEnabled;
   }
 }
+```[cite: 7]
+
+Po podmianie `map_home_screen.dart` zeskanowanie kodu z ikonki obok pola numeru w arkuszu oprawy powinno od razu wpisywać zeskanowany numer do tego okienka bez przenoszenia Cię do wyszukiwania oprawy na planie.
