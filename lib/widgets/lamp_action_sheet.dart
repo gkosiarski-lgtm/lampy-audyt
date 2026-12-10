@@ -150,6 +150,13 @@ class _LampActionSheetState extends State<LampActionSheet> {
     return set.toList()..sort();
   }
 
+  String _cleanInitialBatteryCap(String? raw) {
+    final s = (raw ?? '').trim();
+    if (s.isEmpty) return '';
+    final colonMatch = RegExp(r'^[A-Za-z0-9\s]+\:\s*(.+)$').firstMatch(s);
+    return colonMatch != null ? colonMatch.group(1)!.trim() : s;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -162,7 +169,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
             : (widget.pin.currentId.isNotEmpty ? widget.pin.currentId : ''));
 
     _currentIdCtrl = TextEditingController(text: initialCurrent);
-    _batCapCtrl = TextEditingController(text: st?.batteryCapacity ?? '');
+    _batCapCtrl = TextEditingController(text: _cleanInitialBatteryCap(st?.batteryCapacity));
     _batTechCtrl = TextEditingController(text: st?.batteryTech ?? '');
     _modSpecCtrl = TextEditingController(text: st?.moduleSpec ?? '');
     _commentCtrl = TextEditingController(
@@ -450,6 +457,46 @@ class _LampActionSheetState extends State<LampActionSheet> {
     super.dispose();
   }
 
+  Color _badgeBgColor() {
+    if (_isDeleted) return Colors.red.shade100;
+    if (_isOutOfBase) return Colors.amber.shade100;
+    if (_hasBattery || _hasModule) return Colors.teal.shade100;
+    return Colors.indigo.shade100;
+  }
+
+  Color _badgeBorderColor() {
+    if (_isDeleted) return Colors.red.shade400;
+    if (_isOutOfBase) return Colors.amber.shade600;
+    if (_hasBattery || _hasModule) return Colors.teal.shade500;
+    return Colors.indigo.shade400;
+  }
+
+  Color _badgeTextColor() {
+    if (_isDeleted) return Colors.red.shade900;
+    if (_isOutOfBase) return Colors.amber.shade900;
+    if (_hasBattery || _hasModule) return Colors.teal.shade900;
+    return Colors.indigo.shade900;
+  }
+
+  Widget _buildLampNumberBadge() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: _badgeBgColor(),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: _badgeBorderColor(), width: 1.5),
+      ),
+      child: Text(
+        widget.pin.rawId,
+        style: TextStyle(
+          fontSize: 16,
+          fontWeight: FontWeight.bold,
+          color: _badgeTextColor(),
+        ),
+      ),
+    );
+  }
+
   Widget _buildTopThumbnail() {
     if (_photoPath != null) {
       return Padding(
@@ -510,10 +557,8 @@ class _LampActionSheetState extends State<LampActionSheet> {
                           'Oprawa:',
                           style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                         ),
-                        Text(
-                          widget.pin.rawId,
-                          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                        ),
+                        const SizedBox(height: 4),
+                        _buildLampNumberBadge(),
                       ],
                     ),
                   ),
@@ -532,7 +577,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 ],
               ),
               if (_savedAuthor.isNotEmpty || _savedUpdatedAt.isNotEmpty) ...[
-                const SizedBox(height: 4),
+                const SizedBox(height: 6),
                 Text(
                   [
                     if (_savedAuthor.isNotEmpty) 'Autor: $_savedAuthor',
