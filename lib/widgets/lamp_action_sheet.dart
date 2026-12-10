@@ -84,6 +84,10 @@ class LampActionSheet extends StatefulWidget {
 class _LampActionSheetState extends State<LampActionSheet> {
   final _picker = ImagePicker();
 
+  static const String _kRecentBatCapKey = 'recent_battery_caps';
+  static const String _kRecentBatTechKey = 'recent_battery_techs';
+  static const String _kRecentModSpecKey = 'recent_module_specs';
+
   late TextEditingController _currentIdCtrl;
   late TextEditingController _batCapCtrl;
   late TextEditingController _batTechCtrl;
@@ -98,6 +102,10 @@ class _LampActionSheetState extends State<LampActionSheet> {
   late bool _hasRelocatedCoords;
   late bool _addNewExcelRow;
   late bool _appendCoords;
+
+  List<String> _recentBatCaps = const [];
+  List<String> _recentBatTechs = const [];
+  List<String> _recentModSpecs = const [];
 
   String? _photoPath;
   String? _existingPhotoUrl;
@@ -198,22 +206,51 @@ class _LampActionSheetState extends State<LampActionSheet> {
     _existingPhotoUrl = (st?.photoDriveUrl.isNotEmpty == true) ? st!.photoDriveUrl : null;
     _savedAuthor = st?.author ?? '';
     _savedUpdatedAt = st?.updatedAt ?? '';
-    _loadCurrentAuthorPref();
+    _photoTimestamp = GoogleSyncService.extractHumanDateTimeFromText(st?.updatedAt);
+
+    _batCapCtrl.addListener(_refreshOverlay);
+    _batTechCtrl.addListener(_refreshOverlay);
+    _modSpecCtrl.addListener(_refreshOverlay);
+    _currentIdCtrl.addListener(_refreshOverlay);
+
+    _loadPrefsAndHistory();
 
     if (_existingPhotoUrl != null) {
       _tryLoadRemotePhoto(_existingPhotoUrl!);
     }
   }
 
-  Future<void> _loadCurrentAuthorPref() async {
+  void _refreshOverlay() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadPrefsAndHistory() async {
     final prefs = await SharedPreferences.getInstance();
     final prefAuthor = prefs.getString('author_name')?.trim() ?? '';
+    final caps = prefs.getStringList(_kRecentBatCapKey) ?? const [];
+    final techs = prefs.getStringList(_kRecentBatTechKey) ?? const [];
+    final mods = prefs.getStringList(_kRecentModSpecKey) ?? const [];
     if (!mounted) return;
     setState(() {
       if (prefAuthor.isNotEmpty) {
         _savedAuthor = prefAuthor;
       }
+      _recentBatCaps = caps;
+      _recentBatTechs = techs;
+      _recentModSpecs = mods;
     });
+  }
+
+  Future<void> _pushRecent(SharedPreferences prefs, String key, String value) async {
+    final clean = value.trim();
+    if (clean.isEmpty) return;
+    final current = List<String>.from(prefs.getStringList(key) ?? const []);
+    current.removeWhere((e) => e.toLowerCase() == clean.toLowerCase());
+    current.insert(0, clean);
+    if (current.length > 6) {
+      current.removeRange(6, current.length);
+    }
+    await prefs.setStringList(key, current);
   }
 
   Future<void> _tryLoadRemotePhoto(String url) async {
@@ -257,6 +294,65 @@ class _LampActionSheetState extends State<LampActionSheet> {
       _photoTimestamp = humanTs;
       _remotePhotoBytes = null;
     });
+  }
+
+  void _openZoomablePhotoDialog() {
+    final Widget? imageWidget = _photoPath != null
+        ? Image.file(File(_photoPath!), fit: BoxFit.contain)
+        : (_remotePhotoBytes != null
+            ? Image.memory(_remotePhotoBytes!, fit: BoxFit.contain)
+            : null);
+    if (imageWidget == null) return;
+
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withOpacity(0.92),
+      builder: (ctx) => Dialog.fullscreen(
+        backgroundColor: Colors.black,
+        child: Stack(
+          children: [
+            Center(
+              child: InteractiveViewer(
+                minScale: 1.0,
+                maxScale: 6.0,
+                child: imageWidget,
+              ),
+            ),
+            Positioned(
+              left: 12,
+              right: 12,
+              bottom: 24,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Colors.black.withOpacity(0.78),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: Colors.white24),
+                ),
+                child: Text(
+                  _photoOverlaySummary(),
+                  style: const TextStyle(color: Colors.white, fontSize: 12),
+                ),
+              ),
+            ),
+            Positioned(
+              top: 16,
+              right: 12,
+              child: SafeArea(
+                child: IconButton.filled(
+                  style: IconButton.styleFrom(
+                    backgroundColor: Colors.black.withOpacity(0.7),
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  icon: const Icon(Icons.close),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _pickManualPinTarget() async {
@@ -329,6 +425,14 @@ class _LampActionSheetState extends State<LampActionSheet> {
       final batTech = _batTechCtrl.text.trim();
       final modSpec = _modSpecCtrl.text.trim();
       final comment = _commentCtrl.text.trim();
+
+      if (_hasBattery) {
+        await _pushRecent(prefs, _kRecentBatCapKey, batCap);
+        await _pushRecent(prefs, _kRecentBatTechKey, batTech);
+      }
+      if (_hasModule) {
+        await _pushRecent(prefs, _kRecentModSpecKey, modSpec);
+      }
 
       double? targetX = widget.pin.centerX;
       double? targetY = widget.pin.centerY;
@@ -448,6 +552,10 @@ class _LampActionSheetState extends State<LampActionSheet> {
 
   @override
   void dispose() {
+    _batCapCtrl.removeListener(_refreshOverlay);
+    _batTechCtrl.removeListener(_refreshOverlay);
+    _modSpecCtrl.removeListener(_refreshOverlay);
+    _currentIdCtrl.removeListener(_refreshOverlay);
     _currentIdCtrl.dispose();
     _batCapCtrl.dispose();
     _batTechCtrl.dispose();
@@ -457,76 +565,159 @@ class _LampActionSheetState extends State<LampActionSheet> {
     super.dispose();
   }
 
-  Color _badgeBgColor() {
-    if (_isDeleted) return Colors.red.shade100;
-    if (_isOutOfBase) return Colors.amber.shade100;
-    if (_hasBattery || _hasModule) return Colors.teal.shade100;
-    return Colors.indigo.shade100;
-  }
+  String _photoOverlaySummary() {
+    final activeId = _currentIdCtrl.text.trim().isNotEmpty
+        ? _currentIdCtrl.text.trim()
+        : widget.pin.rawId;
+    final batSummary = [
+      if (_batCapCtrl.text.trim().isNotEmpty) _batCapCtrl.text.trim(),
+      if (_batTechCtrl.text.trim().isNotEmpty) _batTechCtrl.text.trim(),
+    ].join(' ');
+    final modSummary = _modSpecCtrl.text.trim();
+    final specPart = [
+      if (batSummary.isNotEmpty) 'Bat: $batSummary',
+      if (modSummary.isNotEmpty) 'Mod: $modSummary',
+    ].join(' • ');
+    final timePart = _photoTimestamp.trim().isNotEmpty
+        ? _photoTimestamp.trim()
+        : (_savedUpdatedAt.trim().isNotEmpty ? _savedUpdatedAt.trim() : '');
 
-  Color _badgeBorderColor() {
-    if (_isDeleted) return Colors.red.shade400;
-    if (_isOutOfBase) return Colors.amber.shade600;
-    if (_hasBattery || _hasModule) return Colors.teal.shade500;
-    return Colors.indigo.shade400;
-  }
-
-  Color _badgeTextColor() {
-    if (_isDeleted) return Colors.red.shade900;
-    if (_isOutOfBase) return Colors.amber.shade900;
-    if (_hasBattery || _hasModule) return Colors.teal.shade900;
-    return Colors.indigo.shade900;
+    return [
+      'Oprawa: $activeId',
+      if (specPart.isNotEmpty) specPart,
+      if (timePart.isNotEmpty) 'Czas: $timePart',
+    ].join(' | ');
   }
 
   Widget _buildLampNumberBadge() {
+    final bgColor = _isDeleted
+        ? Colors.red.shade100
+        : (_isOutOfBase
+            ? Colors.amber.shade100
+            : ((_hasBattery || _hasModule) ? Colors.teal.shade100 : Colors.indigo.shade100));
+    final borderColor = _isDeleted
+        ? Colors.red.shade400
+        : (_isOutOfBase
+            ? Colors.amber.shade600
+            : ((_hasBattery || _hasModule) ? Colors.teal.shade500 : Colors.indigo.shade400));
+    final textColor = _isDeleted
+        ? Colors.red.shade900
+        : (_isOutOfBase
+            ? Colors.amber.shade900
+            : ((_hasBattery || _hasModule) ? Colors.teal.shade900 : Colors.indigo.shade900));
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: _badgeBgColor(),
+        color: bgColor,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: _badgeBorderColor(), width: 1.5),
+        border: Border.all(color: borderColor, width: 1.5),
       ),
       child: Text(
         widget.pin.rawId,
         style: TextStyle(
           fontSize: 16,
           fontWeight: FontWeight.bold,
-          color: _badgeTextColor(),
+          color: textColor,
         ),
       ),
     );
   }
 
+  Widget _buildRecentChipsRow({
+    required String label,
+    required List<String> items,
+    required ValueChanged<String> onSelect,
+  }) {
+    if (items.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: TextStyle(fontSize: 11, color: Colors.grey.shade700, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: items
+                .map(
+                  (val) => ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(val, style: const TextStyle(fontSize: 12)),
+                    onPressed: () => onSelect(val),
+                  ),
+                )
+                .toList(),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildTopThumbnail() {
-    if (_photoPath != null) {
-      return Padding(
-        padding: const EdgeInsets.only(top: 8, bottom: 4),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(8),
-          child: Image.file(
+    final Widget? img = _photoPath != null
+        ? Image.file(
             File(_photoPath!),
-            height: 110,
+            height: 150,
             width: double.infinity,
             fit: BoxFit.cover,
-          ),
-        ),
-      );
-    }
-    if (_remotePhotoBytes != null) {
-      return Padding(
-        padding: const EdgeInsets.only(top: 8, bottom: 4),
+          )
+        : (_remotePhotoBytes != null
+            ? Image.memory(
+                _remotePhotoBytes!,
+                height: 150,
+                width: double.infinity,
+                fit: BoxFit.cover,
+              )
+            : null);
+
+    if (img == null) return const SizedBox.shrink();
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 4),
+      child: GestureDetector(
+        onTap: _openZoomablePhotoDialog,
         child: ClipRRect(
           borderRadius: BorderRadius.circular(8),
-          child: Image.memory(
-            _remotePhotoBytes!,
-            height: 110,
-            width: double.infinity,
-            fit: BoxFit.cover,
+          child: Stack(
+            children: [
+              img,
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  color: Colors.black.withOpacity(0.78),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _photoOverlaySummary(),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      const Icon(Icons.zoom_in, color: Colors.white70, size: 18),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
-      );
-    }
-    return const SizedBox.shrink();
+      ),
+    );
   }
 
   @override
@@ -641,6 +832,16 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 onChanged: (v) => setState(() => _hasBattery = v ?? false),
               ),
               if (_hasBattery) ...[
+                _buildRecentChipsRow(
+                  label: 'Ostatnie pojemności baterii:',
+                  items: _recentBatCaps,
+                  onSelect: (v) => setState(() => _batCapCtrl.text = v),
+                ),
+                _buildRecentChipsRow(
+                  label: 'Ostatnie technologie baterii:',
+                  items: _recentBatTechs,
+                  onSelect: (v) => setState(() => _batTechCtrl.text = v),
+                ),
                 Row(
                   children: [
                     Expanded(
@@ -725,6 +926,11 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 onChanged: (v) => setState(() => _hasModule = v ?? false),
               ),
               if (_hasModule) ...[
+                _buildRecentChipsRow(
+                  label: 'Ostatnie moduły:',
+                  items: _recentModSpecs,
+                  onSelect: (v) => setState(() => _modSpecCtrl.text = v),
+                ),
                 DropdownButtonFormField<String>(
                   value: _moduleSpecOptions.contains(_modSpecCtrl.text) ? _modSpecCtrl.text : '',
                   isExpanded: true,
