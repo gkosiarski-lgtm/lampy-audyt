@@ -100,7 +100,6 @@ class _LampActionSheetState extends State<LampActionSheet> {
   late bool _isDeleted;
   late bool _isOutOfBase;
   late bool _hasRelocatedCoords;
-  late bool _addNewExcelRow;
   late bool _appendCoords;
 
   List<String> _recentBatCaps = const [];
@@ -110,14 +109,16 @@ class _LampActionSheetState extends State<LampActionSheet> {
   String? _photoPath;
   String? _existingPhotoUrl;
   String _photoTimestamp = '';
+  int _photoQuarterTurns = 0;
   Uint8List? _remotePhotoBytes;
   bool _loadingRemotePhoto = false;
   String _savedAuthor = '';
   String _savedUpdatedAt = '';
   bool _saving = false;
+  bool _hasDirtyEdits = false;
+  late bool _isSavedInDb;
 
-  static const List<String> _batteryCapOptions = [
-    '',
+  static const List<String> _defaultBatCaps = [
     '1500mAh',
     '1800mAh',
     '3000mAh',
@@ -126,16 +127,14 @@ class _LampActionSheetState extends State<LampActionSheet> {
     '8000mAh',
   ];
 
-  static const List<String> _batteryTechOptions = [
-    '',
+  static const List<String> _defaultBatTechs = [
     'NiMH',
     'LiFePO4',
     'Li-Ion',
     'Pb',
   ];
 
-  static const List<String> _moduleSpecOptions = [
-    '',
+  static const List<String> _defaultModSpecs = [
     '1W',
     '2W',
     '3W',
@@ -165,10 +164,29 @@ class _LampActionSheetState extends State<LampActionSheet> {
     return colonMatch != null ? colonMatch.group(1)!.trim() : s;
   }
 
+  List<String> _mergeUniqueOptions(List<String> recent, List<String> fromStatuses, List<String> defaults) {
+    final result = <String>[];
+    final seen = <String>{};
+    for (final list in [recent, fromStatuses, defaults]) {
+      for (final raw in list) {
+        final v = _cleanInitialBatteryCap(raw);
+        if (v.isEmpty) continue;
+        final key = v.toLowerCase();
+        if (!seen.contains(key)) {
+          seen.add(key);
+          result.add(v);
+        }
+      }
+    }
+    return result.take(8).toList();
+  }
+
   @override
   void initState() {
     super.initState();
     final st = widget.existingStatus;
+    _isSavedInDb = st != null;
+
     final scanned = widget.prefilledScannedId?.trim() ?? '';
     final initialCurrent = scanned.isNotEmpty
         ? scanned
@@ -198,33 +216,64 @@ class _LampActionSheetState extends State<LampActionSheet> {
     _hasBattery = st?.hasBattery ?? false;
     _hasModule = st?.hasModule ?? false;
     _isDeleted = st?.isDeleted ?? false;
-    _isOutOfBase = st?.isOutOfBase ?? false;
+    _isOutOfBase = (st?.isOutOfBase ?? false) || widget.addNewExcelRowMode;
     _hasRelocatedCoords = (st?.hasRelocatedCoords ?? false) || widget.forceSaveCoords;
-    _addNewExcelRow = widget.addNewExcelRowMode;
     _appendCoords = widget.appendCoordsMode;
+
+    if (scanned.isNotEmpty || (widget.initialComment?.trim().isNotEmpty == true)) {
+      _hasDirtyEdits = true;
+    }
 
     _existingPhotoUrl = (st?.photoDriveUrl.isNotEmpty == true) ? st!.photoDriveUrl : null;
     _savedAuthor = st?.author ?? '';
     _savedUpdatedAt = st?.updatedAt ?? '';
     _photoTimestamp = GoogleSyncService.extractHumanDateTimeFromText(st?.updatedAt);
 
-    _batCapCtrl.addListener(_refreshOverlay);
-    _batTechCtrl.addListener(_refreshOverlay);
-    _modSpecCtrl.addListener(_refreshOverlay);
-    _currentIdCtrl.addListener(_refreshOverlay);
+    final statusCaps = <String>[];
+    final statusTechs = <String>[];
+    final statusMods = <String>[];
+    for (final item in widget.allStatuses.values) {
+      if (item.batteryCapacity.trim().isNotEmpty) statusCaps.add(item.batteryCapacity.trim());
+      if (item.batteryTech.trim().isNotEmpty) statusTechs.add(item.batteryTech.trim());
+      if (item.moduleSpec.trim().isNotEmpty) statusMods.add(item.moduleSpec.trim());
+    }
+    _recentBatCaps = _mergeUniqueOptions(const [], statusCaps, _defaultBatCaps);
+    _recentBatTechs = _mergeUniqueOptions(const [], statusTechs, _defaultBatTechs);
+    _recentModSpecs = _mergeUniqueOptions(const [], statusMods, _defaultModSpecs);
 
-    _loadPrefsAndHistory();
+    _batCapCtrl.addListener(_onTextChanged);
+    _batTechCtrl.addListener(_onTextChanged);
+    _modSpecCtrl.addListener(_onTextChanged);
+    _currentIdCtrl.addListener(_onTextChanged);
+    _commentCtrl.addListener(_onTextChanged);
+    _coordsCtrl.addListener(_onTextChanged);
+
+    _loadPrefsAndHistory(statusCaps, statusTechs, statusMods);
 
     if (_existingPhotoUrl != null) {
       _tryLoadRemotePhoto(_existingPhotoUrl!);
     }
   }
 
-  void _refreshOverlay() {
-    if (mounted) setState(() {});
+  void _onTextChanged() {
+    if (mounted) {
+      setState(() => _hasDirtyEdits = true);
+    }
   }
 
-  Future<void> _loadPrefsAndHistory() async {
+  void _markDirty([VoidCallback? fn]) {
+    if (!mounted) return;
+    setState(() {
+      if (fn != null) fn();
+      _hasDirtyEdits = true;
+    });
+  }
+
+  Future<void> _loadPrefsAndHistory(
+    List<String> statusCaps,
+    List<String> statusTechs,
+    List<String> statusMods,
+  ) async {
     final prefs = await SharedPreferences.getInstance();
     final prefAuthor = prefs.getString('author_name')?.trim() ?? '';
     final caps = prefs.getStringList(_kRecentBatCapKey) ?? const [];
@@ -235,9 +284,9 @@ class _LampActionSheetState extends State<LampActionSheet> {
       if (prefAuthor.isNotEmpty) {
         _savedAuthor = prefAuthor;
       }
-      _recentBatCaps = caps;
-      _recentBatTechs = techs;
-      _recentModSpecs = mods;
+      _recentBatCaps = _mergeUniqueOptions(caps, statusCaps, _defaultBatCaps);
+      _recentBatTechs = _mergeUniqueOptions(techs, statusTechs, _defaultBatTechs);
+      _recentModSpecs = _mergeUniqueOptions(mods, statusMods, _defaultModSpecs);
     });
   }
 
@@ -292,64 +341,102 @@ class _LampActionSheetState extends State<LampActionSheet> {
     setState(() {
       _photoPath = savedFile.path;
       _photoTimestamp = humanTs;
+      _photoQuarterTurns = 0;
       _remotePhotoBytes = null;
+      _hasDirtyEdits = true;
+    });
+  }
+
+  void _rotatePhoto90() {
+    if (_photoPath == null && _remotePhotoBytes == null) return;
+    setState(() {
+      _photoQuarterTurns = (_photoQuarterTurns + 1) % 4;
+      _hasDirtyEdits = true;
     });
   }
 
   void _openZoomablePhotoDialog() {
-    final Widget? imageWidget = _photoPath != null
+    final Widget? rawImage = _photoPath != null
         ? Image.file(File(_photoPath!), fit: BoxFit.contain)
         : (_remotePhotoBytes != null
             ? Image.memory(_remotePhotoBytes!, fit: BoxFit.contain)
             : null);
-    if (imageWidget == null) return;
+    if (rawImage == null) return;
+
+    int modalTurns = _photoQuarterTurns;
 
     showDialog<void>(
       context: context,
       barrierColor: Colors.black.withOpacity(0.92),
-      builder: (ctx) => Dialog.fullscreen(
-        backgroundColor: Colors.black,
-        child: Stack(
-          children: [
-            Center(
-              child: InteractiveViewer(
-                minScale: 1.0,
-                maxScale: 6.0,
-                child: imageWidget,
-              ),
-            ),
-            Positioned(
-              left: 12,
-              right: 12,
-              bottom: 24,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                decoration: BoxDecoration(
-                  color: Colors.black.withOpacity(0.78),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.white24),
-                ),
-                child: Text(
-                  _photoOverlaySummary(),
-                  style: const TextStyle(color: Colors.white, fontSize: 12),
-                ),
-              ),
-            ),
-            Positioned(
-              top: 16,
-              right: 12,
-              child: SafeArea(
-                child: IconButton.filled(
-                  style: IconButton.styleFrom(
-                    backgroundColor: Colors.black.withOpacity(0.7),
-                    foregroundColor: Colors.white,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => Dialog.fullscreen(
+          backgroundColor: Colors.black,
+          child: Stack(
+            children: [
+              Center(
+                child: InteractiveViewer(
+                  minScale: 1.0,
+                  maxScale: 6.0,
+                  child: RotatedBox(
+                    quarterTurns: modalTurns,
+                    child: rawImage,
                   ),
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  icon: const Icon(Icons.close),
                 ),
               ),
-            ),
-          ],
+              Positioned(
+                left: 12,
+                right: 12,
+                bottom: 24,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withOpacity(0.78),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.white24),
+                  ),
+                  child: Text(
+                    _photoOverlaySummary(),
+                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                  ),
+                ),
+              ),
+              Positioned(
+                top: 16,
+                right: 12,
+                child: SafeArea(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton.filled(
+                        style: IconButton.styleFrom(
+                          backgroundColor: Colors.black.withOpacity(0.7),
+                          foregroundColor: Colors.white,
+                        ),
+                        tooltip: 'Obróć o 90°',
+                        onPressed: () {
+                          setModalState(() => modalTurns = (modalTurns + 1) % 4);
+                          setState(() {
+                            _photoQuarterTurns = (_photoQuarterTurns + 1) % 4;
+                            _hasDirtyEdits = true;
+                          });
+                        },
+                        icon: const Icon(Icons.rotate_90_cw),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton.filled(
+                        style: IconButton.styleFrom(
+                          backgroundColor: Colors.black.withOpacity(0.7),
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -390,17 +477,71 @@ class _LampActionSheetState extends State<LampActionSheet> {
           picked.centerX,
           picked.centerY,
         );
+        _hasDirtyEdits = true;
       });
     }
   }
 
+  bool _isDuplicateOfOtherKnownLamp(String candidateId, String currentBaseId) {
+    final normCandidate = IdUtils.normalizeRaw(candidateId);
+    final normCurrentBase = IdUtils.normalizeRaw(currentBaseId);
+    if (normCandidate.isEmpty || normCandidate == normCurrentBase) return false;
+
+    for (final p in widget.pagePins) {
+      final samePin = p.id != null && widget.pin.id != null && p.id == widget.pin.id;
+      if (samePin) continue;
+      if (IdUtils.normalizeRaw(p.rawId) == normCandidate) return true;
+      if (p.currentId.trim().isNotEmpty && IdUtils.normalizeRaw(p.currentId) == normCandidate) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<bool> _confirmDuplicateWarning(String idToCheck) async {
+    final res = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Uwaga: numer już istnieje na planie'),
+        content: Text(
+          'Numer "$idToCheck" występuje już na rzucie PDF. Dodanie kolejnego wpisu pod tym samym numerem może utworzyć dubel. Czy na pewno zapisać?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Anuluj'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Zapisz mimo to'),
+          ),
+        ],
+      ),
+    );
+    return res ?? false;
+  }
+
   Future<void> _save() async {
     if (_saving) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    final lampMask = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
+    final rawBase = widget.pin.rawId.trim();
+    final baseId = IdUtils.extractLampIdFromText(rawBase, mask: lampMask) ?? rawBase.toUpperCase();
+    final rawAct = _currentIdCtrl.text.trim();
+    final actualId = (rawAct.isNotEmpty && rawAct.toLowerCase() != 'brak')
+        ? (IdUtils.extractLampIdFromText(rawAct, mask: lampMask) ?? rawAct.toUpperCase())
+        : '';
+
+    final idToCheck = actualId.isNotEmpty ? actualId : (_isOutOfBase ? baseId : '');
+    if (_isOutOfBase && idToCheck.isNotEmpty && _isDuplicateOfOtherKnownLamp(idToCheck, baseId)) {
+      final confirmed = await _confirmDuplicateWarning(idToCheck);
+      if (!confirmed || !mounted) return;
+    }
+
     setState(() => _saving = true);
 
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final lampMask = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
       final isCustomAuthor = prefs.getBool('author_custom_override') ?? false;
       final prefAuthor = prefs.getString('author_name')?.trim() ?? '';
       final googleEmail = prefs.getString('google_user_email')?.trim() ?? '';
@@ -413,13 +554,6 @@ class _LampActionSheetState extends State<LampActionSheet> {
       final now = DateTime.now();
       final nowStr = DateFormat('yyyy-MM-dd HH:mm').format(now);
       final effectiveTs = _photoTimestamp.trim().isNotEmpty ? _photoTimestamp.trim() : nowStr;
-
-      final rawBase = widget.pin.rawId.trim();
-      final baseId = IdUtils.extractLampIdFromText(rawBase, mask: lampMask) ?? rawBase.toUpperCase();
-      final rawAct = _currentIdCtrl.text.trim();
-      final actualId = (rawAct.isNotEmpty && rawAct.toLowerCase() != 'brak')
-          ? (IdUtils.extractLampIdFromText(rawAct, mask: lampMask) ?? rawAct.toUpperCase())
-          : '';
 
       final batCap = _batCapCtrl.text.trim();
       final batTech = _batTechCtrl.text.trim();
@@ -445,6 +579,8 @@ class _LampActionSheetState extends State<LampActionSheet> {
       final coordsEntry = _coordsCtrl.text.trim().isNotEmpty
           ? _coordsCtrl.text.trim()
           : GoogleSyncService.formatShortCoordEntry(widget.pin.pdfName, targetX, targetY);
+
+      final bool addNewRow = _isOutOfBase;
 
       final status = LampStatus(
         baseId: baseId,
@@ -518,12 +654,20 @@ class _LampActionSheetState extends State<LampActionSheet> {
         isOutOfBase: _isOutOfBase,
         hasRelocatedCoords: _hasRelocatedCoords,
         coordsEntry: coordsEntry,
-        addNewExcelRow: _addNewExcelRow,
+        addNewExcelRow: addNewRow,
         appendCoords: _appendCoords,
         createdAt: now.toIso8601String(),
       );
 
       await LocalDb.instance.enqueueAction(queueItem);
+
+      if (mounted) {
+        setState(() {
+          _isSavedInDb = true;
+          _hasDirtyEdits = false;
+          _savedUpdatedAt = effectiveTs;
+        });
+      }
 
       if (!mounted) return;
       Navigator.of(context).pop(
@@ -541,7 +685,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
           isOutOfBase: _isOutOfBase,
           hasRelocatedCoords: _hasRelocatedCoords,
           coordsEntry: coordsEntry,
-          addNewExcelRow: _addNewExcelRow,
+          addNewExcelRow: addNewRow,
           appendCoords: _appendCoords,
         ),
       );
@@ -552,10 +696,12 @@ class _LampActionSheetState extends State<LampActionSheet> {
 
   @override
   void dispose() {
-    _batCapCtrl.removeListener(_refreshOverlay);
-    _batTechCtrl.removeListener(_refreshOverlay);
-    _modSpecCtrl.removeListener(_refreshOverlay);
-    _currentIdCtrl.removeListener(_refreshOverlay);
+    _batCapCtrl.removeListener(_onTextChanged);
+    _batTechCtrl.removeListener(_onTextChanged);
+    _modSpecCtrl.removeListener(_onTextChanged);
+    _currentIdCtrl.removeListener(_onTextChanged);
+    _commentCtrl.removeListener(_onTextChanged);
+    _coordsCtrl.removeListener(_onTextChanged);
     _currentIdCtrl.dispose();
     _batCapCtrl.dispose();
     _batTechCtrl.dispose();
@@ -624,10 +770,39 @@ class _LampActionSheetState extends State<LampActionSheet> {
     );
   }
 
+  Widget _buildDbSavedBadge() {
+    final bool unsavedChanges = _hasDirtyEdits || !_isSavedInDb;
+    final Color bg = unsavedChanges ? Colors.red.shade700 : Colors.green.shade700;
+    final Color border = unsavedChanges ? Colors.red.shade900 : Colors.green.shade900;
+    const Color fg = Colors.white;
+    final IconData icon = unsavedChanges ? Icons.warning_amber_rounded : Icons.check_circle_outline;
+    final String label = unsavedChanges ? 'Nie zapisano' : 'Zapisano w bazie';
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: border, width: 1.2),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 15, color: fg),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: fg),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildRecentChipsRow({
     required String label,
     required List<String> items,
-    required ValueChanged<String> onSelect,
+    required TextEditingController targetCtrl,
   }) {
     if (items.isEmpty) return const SizedBox.shrink();
     return Padding(
@@ -643,15 +818,20 @@ class _LampActionSheetState extends State<LampActionSheet> {
           Wrap(
             spacing: 6,
             runSpacing: 4,
-            children: items
-                .map(
-                  (val) => ActionChip(
-                    visualDensity: VisualDensity.compact,
-                    label: Text(val, style: const TextStyle(fontSize: 12)),
-                    onPressed: () => onSelect(val),
-                  ),
-                )
-                .toList(),
+            children: items.map((val) {
+              final selected = targetCtrl.text.trim().toLowerCase() == val.toLowerCase();
+              return ChoiceChip(
+                selected: selected,
+                visualDensity: VisualDensity.compact,
+                label: Text(val, style: const TextStyle(fontSize: 12)),
+                onSelected: (_) {
+                  setState(() {
+                    targetCtrl.text = val;
+                    _hasDirtyEdits = true;
+                  });
+                },
+              );
+            }).toList(),
           ),
         ],
       ),
@@ -659,7 +839,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
   }
 
   Widget _buildTopThumbnail() {
-    final Widget? img = _photoPath != null
+    final Widget? rawImg = _photoPath != null
         ? Image.file(
             File(_photoPath!),
             height: 150,
@@ -675,47 +855,150 @@ class _LampActionSheetState extends State<LampActionSheet> {
               )
             : null);
 
-    if (img == null) return const SizedBox.shrink();
+    if (rawImg == null) return const SizedBox.shrink();
+
+    final rotatedImg = RotatedBox(
+      quarterTurns: _photoQuarterTurns,
+      child: rawImg,
+    );
 
     return Padding(
       padding: const EdgeInsets.only(top: 8, bottom: 4),
-      child: GestureDetector(
-        onTap: _openZoomablePhotoDialog,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(8),
-          child: Stack(
-            children: [
-              img,
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  color: Colors.black.withOpacity(0.78),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          _photoOverlaySummary(),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      const Icon(Icons.zoom_in, color: Colors.white70, size: 18),
-                    ],
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          GestureDetector(
+            onTap: _openZoomablePhotoDialog,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Stack(
+                children: [
+                  SizedBox(
+                    height: 150,
+                    width: double.infinity,
+                    child: rotatedImg,
                   ),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      color: Colors.black.withOpacity(0.78),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              _photoOverlaySummary(),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          const Icon(Icons.zoom_in, color: Colors.white70, size: 18),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                ),
+                onPressed: _saving ? null : _rotatePhoto90,
+                icon: const Icon(Icons.rotate_90_cw, size: 16),
+                label: const Text('Obróć 90°', style: TextStyle(fontSize: 12)),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Dotknij zdjęcie, aby powiększyć',
+                  style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
             ],
           ),
-        ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPinnedHeader(double topInset) {
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.fromLTRB(16, topInset > 0 ? topInset + 8 : 16, 16, 10),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surface,
+        border: Border(bottom: BorderSide(color: Colors.grey.shade300)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Oprawa:',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        _buildLampNumberBadge(),
+                        _buildDbSavedBadge(),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 115),
+                child: Text(
+                  widget.pin.pdfName,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.end,
+                  style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                ),
+              ),
+            ],
+          ),
+          if (_savedAuthor.isNotEmpty || _savedUpdatedAt.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              [
+                if (_savedAuthor.isNotEmpty) 'Autor: $_savedAuthor',
+                if (_savedUpdatedAt.isNotEmpty) 'Wpis: $_savedUpdatedAt',
+              ].join(' • '),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -727,343 +1010,224 @@ class _LampActionSheetState extends State<LampActionSheet> {
     final bottomInset = mediaQuery.viewInsets.bottom;
     final knownIds = _allKnownIds;
 
-    return SafeArea(
-      top: true,
-      bottom: false,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(16, topInset > 0 ? 8 : 16, 16, 16 + bottomInset),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Oprawa:',
-                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                        ),
-                        const SizedBox(height: 4),
-                        _buildLampNumberBadge(),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 120),
-                    child: Text(
-                      widget.pin.pdfName,
-                      maxLines: 1,
-                      softWrap: false,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.end,
-                      style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
-                    ),
-                  ),
-                ],
-              ),
-              if (_savedAuthor.isNotEmpty || _savedUpdatedAt.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Text(
-                  [
-                    if (_savedAuthor.isNotEmpty) 'Autor: $_savedAuthor',
-                    if (_savedUpdatedAt.isNotEmpty) 'Wpis: $_savedUpdatedAt',
-                  ].join(' • '),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700),
-                ),
-              ],
-              _buildTopThumbnail(),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: Autocomplete<String>(
-                      initialValue: TextEditingValue(text: _currentIdCtrl.text),
-                      optionsBuilder: (textEditingValue) {
-                        final q = textEditingValue.text.trim().toLowerCase();
-                        if (q.isEmpty) return knownIds.take(15);
-                        return knownIds
-                            .where((id) => id.toLowerCase().contains(q))
-                            .take(15);
-                      },
-                      onSelected: (selection) => _currentIdCtrl.text = selection,
-                      fieldViewBuilder: (ctx, ctrl, focusNode, onFieldSubmitted) {
-                        ctrl.addListener(() {
-                          if (_currentIdCtrl.text != ctrl.text) {
-                            _currentIdCtrl.text = ctrl.text;
-                          }
-                        });
-                        return TextField(
-                          controller: ctrl,
-                          focusNode: focusNode,
-                          decoration: const InputDecoration(
-                            labelText: 'Aktualny numer oprawy (np. po wymianie)',
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton.filledTonal(
-                    tooltip: 'Skanuj kod kreskowy / QR',
-                    onPressed: _saving
-                        ? null
-                        : () => Navigator.of(context).pop(
-                              const LampActionSheetResult(triggerScan: true),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildPinnedHeader(topInset),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(16, 10, 16, 16 + bottomInset),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildTopThumbnail(),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Autocomplete<String>(
+                        initialValue: TextEditingValue(text: _currentIdCtrl.text),
+                        optionsBuilder: (textEditingValue) {
+                          final q = textEditingValue.text.trim().toLowerCase();
+                          if (q.isEmpty) return knownIds.take(15);
+                          return knownIds
+                              .where((id) => id.toLowerCase().contains(q))
+                              .take(15);
+                        },
+                        onSelected: (selection) {
+                          setState(() {
+                            _currentIdCtrl.text = selection;
+                            _hasDirtyEdits = true;
+                          });
+                        },
+                        fieldViewBuilder: (ctx, ctrl, focusNode, onFieldSubmitted) {
+                          ctrl.addListener(() {
+                            if (_currentIdCtrl.text != ctrl.text) {
+                              _currentIdCtrl.text = ctrl.text;
+                            }
+                          });
+                          return TextField(
+                            controller: ctrl,
+                            focusNode: focusNode,
+                            decoration: const InputDecoration(
+                              labelText: 'Aktualny numer oprawy (np. po wymianie)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
                             ),
-                    icon: const Icon(Icons.qr_code_scanner),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton.filledTonal(
+                      tooltip: 'Skanuj kod kreskowy / QR',
+                      onPressed: _saving
+                          ? null
+                          : () => Navigator.of(context).pop(
+                                const LampActionSheetResult(triggerScan: true),
+                              ),
+                      icon: const Icon(Icons.qr_code_scanner),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Wymiana baterii (Ost.Wym.Bat.)'),
+                  value: _hasBattery,
+                  onChanged: (v) => _markDirty(() => _hasBattery = v ?? false),
+                ),
+                if (_hasBattery) ...[
+                  _buildRecentChipsRow(
+                    label: 'Ostatnie pojemności baterii:',
+                    items: _recentBatCaps,
+                    targetCtrl: _batCapCtrl,
                   ),
+                  TextField(
+                    controller: _batCapCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Pojemność baterii (np. 8000mAh)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  _buildRecentChipsRow(
+                    label: 'Ostatnie technologie baterii:',
+                    items: _recentBatTechs,
+                    targetCtrl: _batTechCtrl,
+                  ),
+                  TextField(
+                    controller: _batTechCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Technologia baterii (np. NiMH)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
                 ],
-              ),
-              const SizedBox(height: 12),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Wymiana baterii (Ost.Wym.Bat.)'),
-                value: _hasBattery,
-                onChanged: (v) => setState(() => _hasBattery = v ?? false),
-              ),
-              if (_hasBattery) ...[
-                _buildRecentChipsRow(
-                  label: 'Ostatnie pojemności baterii:',
-                  items: _recentBatCaps,
-                  onSelect: (v) => setState(() => _batCapCtrl.text = v),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Wymiana modułu (Ost.Wym. Mod.)'),
+                  value: _hasModule,
+                  onChanged: (v) => _markDirty(() => _hasModule = v ?? false),
                 ),
-                _buildRecentChipsRow(
-                  label: 'Ostatnie technologie baterii:',
-                  items: _recentBatTechs,
-                  onSelect: (v) => setState(() => _batTechCtrl.text = v),
-                ),
-                Row(
-                  children: [
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        value: _batteryCapOptions.contains(_batCapCtrl.text) ? _batCapCtrl.text : '',
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Pojemność',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                        items: _batteryCapOptions
-                            .map((opt) => DropdownMenuItem(
-                                  value: opt,
-                                  child: Text(opt.isEmpty ? 'Własna...' : opt),
-                                ))
-                            .toList(),
-                        onChanged: (val) {
-                          if (val != null && val.isNotEmpty) {
-                            setState(() => _batCapCtrl.text = val);
-                          }
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        value: _batteryTechOptions.contains(_batTechCtrl.text) ? _batTechCtrl.text : '',
-                        isExpanded: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Technologia',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                        items: _batteryTechOptions
-                            .map((opt) => DropdownMenuItem(
-                                  value: opt,
-                                  child: Text(opt.isEmpty ? 'Własna...' : opt),
-                                ))
-                            .toList(),
-                        onChanged: (val) {
-                          if (val != null && val.isNotEmpty) {
-                            setState(() => _batTechCtrl.text = val);
-                          }
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _batCapCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Pojemność (np. 8000mAh)',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: TextField(
-                        controller: _batTechCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Technologia (np. NiMH)',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-              ],
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Wymiana modułu (Ost.Wym. Mod.)'),
-                value: _hasModule,
-                onChanged: (v) => setState(() => _hasModule = v ?? false),
-              ),
-              if (_hasModule) ...[
-                _buildRecentChipsRow(
-                  label: 'Ostatnie moduły:',
-                  items: _recentModSpecs,
-                  onSelect: (v) => setState(() => _modSpecCtrl.text = v),
-                ),
-                DropdownButtonFormField<String>(
-                  value: _moduleSpecOptions.contains(_modSpecCtrl.text) ? _modSpecCtrl.text : '',
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Wybierz moc / typ modułu',
-                    border: OutlineInputBorder(),
-                    isDense: true,
+                if (_hasModule) ...[
+                  _buildRecentChipsRow(
+                    label: 'Ostatnie moduły:',
+                    items: _recentModSpecs,
+                    targetCtrl: _modSpecCtrl,
                   ),
-                  items: _moduleSpecOptions
-                      .map((opt) => DropdownMenuItem(
-                            value: opt,
-                            child: Text(opt.isEmpty ? 'Własna...' : opt),
-                          ))
-                      .toList(),
-                  onChanged: (val) {
-                    if (val != null && val.isNotEmpty) {
-                      setState(() => _modSpecCtrl.text = val);
-                    }
-                  },
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: _modSpecCtrl,
-                  decoration: const InputDecoration(
-                    labelText: 'Specyfikacja modułu (np. 3W)',
-                    border: OutlineInputBorder(),
-                    isDense: true,
+                  TextField(
+                    controller: _modSpecCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Specyfikacja modułu (np. 3W)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 8),
-              ],
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Lampa usunięta / zdemontowana'),
-                value: _isDeleted,
-                onChanged: (v) => setState(() => _isDeleted = v ?? false),
-              ),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Nowa oprawa poza bazą'),
-                value: _isOutOfBase,
-                onChanged: (v) => setState(() => _isOutOfBase = v ?? false),
-              ),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Zaktualizuj / przenieś współrzędne PDF'),
-                value: _hasRelocatedCoords,
-                onChanged: (v) => setState(() => _hasRelocatedCoords = v ?? false),
-              ),
-              if (_hasRelocatedCoords) ...[
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _coordsCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Współrzędne PDF',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    OutlinedButton(
-                      onPressed: _pickManualPinTarget,
-                      child: const Text('Wskaż'),
-                    ),
-                  ],
+                  const SizedBox(height: 8),
+                ],
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Lampa usunięta / zdemontowana'),
+                  value: _isDeleted,
+                  onChanged: (v) => _markDirty(() => _isDeleted = v ?? false),
                 ),
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Dopisz do istniejących współrzędnych (;)'),
-                  value: _appendCoords,
-                  onChanged: (v) => setState(() => _appendCoords = v ?? false),
+                  title: const Text('Nowa oprawa poza bazą (nowy wpis w Excelu)'),
+                  value: _isOutOfBase,
+                  onChanged: (v) => _markDirty(() => _isOutOfBase = v ?? false),
+                ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Zaktualizuj / przenieś współrzędne PDF'),
+                  value: _hasRelocatedCoords,
+                  onChanged: (v) => _markDirty(() => _hasRelocatedCoords = v ?? false),
+                ),
+                if (_hasRelocatedCoords) ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _coordsCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Współrzędne PDF',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton(
+                        onPressed: _pickManualPinTarget,
+                        child: const Text('Wskaż'),
+                      ),
+                    ],
+                  ),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Dopisz do istniejących współrzędnych (;)'),
+                    value: _appendCoords,
+                    onChanged: (v) => _markDirty(() => _appendCoords = v ?? false),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _commentCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'Uwagi',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    ElevatedButton.icon(
+                      onPressed: _saving ? null : _takePhoto,
+                      icon: const Icon(Icons.camera_alt),
+                      label: Text(_photoPath != null ? 'Zrób nowe zdjęcie' : 'Zrób zdjęcie'),
+                    ),
+                    const SizedBox(width: 12),
+                    if (_photoPath != null)
+                      Expanded(
+                        child: Text(
+                          'Nowe zdjęcie: $_photoTimestamp',
+                          style: const TextStyle(fontSize: 12, color: Colors.green),
+                        ),
+                      )
+                    else if (_existingPhotoUrl != null)
+                      Expanded(
+                        child: Text(
+                          _loadingRemotePhoto ? 'Ładowanie zdjęcia...' : 'Zdjęcie na Dysku zapisane',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: _saving ? null : _save,
+                  icon: _saving
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Icon(Icons.save),
+                  label: Text(_saving ? 'Zapisywanie...' : 'ZAPISZ DO KOLEJKI / SYNC'),
                 ),
               ],
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Dodaj jako nowy wiersz w Excelu'),
-                value: _addNewExcelRow,
-                onChanged: (v) => setState(() => _addNewExcelRow = v ?? false),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _commentCtrl,
-                maxLines: 2,
-                decoration: const InputDecoration(
-                  labelText: 'Uwagi',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  ElevatedButton.icon(
-                    onPressed: _saving ? null : _takePhoto,
-                    icon: const Icon(Icons.camera_alt),
-                    label: Text(_photoPath != null ? 'Zrób nowe zdjęcie' : 'Zrób zdjęcie'),
-                  ),
-                  const SizedBox(width: 12),
-                  if (_photoPath != null)
-                    Expanded(
-                      child: Text(
-                        'Nowe zdjęcie: $_photoTimestamp',
-                        style: const TextStyle(fontSize: 12, color: Colors.green),
-                      ),
-                    )
-                  else if (_existingPhotoUrl != null)
-                    Expanded(
-                      child: Text(
-                        _loadingRemotePhoto ? 'Ładowanie zdjęcia...' : 'Zdjęcie na Dysku zapisane',
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed: _saving ? null : _save,
-                icon: _saving
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                      )
-                    : const Icon(Icons.save),
-                label: Text(_saving ? 'Zapisywanie...' : 'ZAPISZ DO KOLEJKI / SYNC'),
-              ),
-            ],
+            ),
           ),
         ),
-      ),
+      ],
     );
   }
 }
