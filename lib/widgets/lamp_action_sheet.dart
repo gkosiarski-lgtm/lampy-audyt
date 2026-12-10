@@ -1,5 +1,7 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
@@ -225,6 +227,9 @@ class _LampActionSheetState extends State<LampActionSheet> {
     }
 
     _existingPhotoUrl = (st?.photoDriveUrl.isNotEmpty == true) ? st!.photoDriveUrl : null;
+    if (st?.photoLocalPath.isNotEmpty == true && File(st!.photoLocalPath).existsSync()) {
+      _photoPath = st.photoLocalPath;
+    }
     _savedAuthor = st?.author ?? '';
     _savedUpdatedAt = st?.updatedAt ?? '';
     _photoTimestamp = GoogleSyncService.extractHumanDateTimeFromText(st?.updatedAt);
@@ -250,7 +255,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
 
     _loadPrefsAndHistory(statusCaps, statusTechs, statusMods);
 
-    if (_existingPhotoUrl != null) {
+    if (_photoPath == null && _existingPhotoUrl != null) {
       _tryLoadRemotePhoto(_existingPhotoUrl!);
     }
   }
@@ -353,6 +358,62 @@ class _LampActionSheetState extends State<LampActionSheet> {
       _photoQuarterTurns = (_photoQuarterTurns + 1) % 4;
       _hasDirtyEdits = true;
     });
+  }
+
+  Future<String?> _persistRotatedPhotoIfNeeded(String activeId, DateTime now) async {
+    final turns = _photoQuarterTurns % 4;
+    if (turns == 0) return _photoPath;
+
+    final bool hasExistingLocalFile = _photoPath != null && File(_photoPath!).existsSync();
+    Uint8List? sourceBytes;
+    if (hasExistingLocalFile) {
+      sourceBytes = await File(_photoPath!).readAsBytes();
+    } else if (_remotePhotoBytes != null) {
+      sourceBytes = _remotePhotoBytes;
+    }
+    if (sourceBytes == null) return _photoPath;
+
+    final codec = await ui.instantiateImageCodec(sourceBytes);
+    final frame = await codec.getNextFrame();
+    final srcImage = frame.image;
+
+    final bool swapDims = turns.isOdd;
+    final int outW = swapDims ? srcImage.height : srcImage.width;
+    final int outH = swapDims ? srcImage.width : srcImage.height;
+
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    canvas.translate(outW / 2.0, outH / 2.0);
+    canvas.rotate(turns * (math.pi / 2.0));
+    canvas.drawImage(
+      srcImage,
+      Offset(-srcImage.width / 2.0, -srcImage.height / 2.0),
+      Paint()..filterQuality = FilterQuality.high,
+    );
+
+    final picture = recorder.endRecording();
+    final rotatedImage = await picture.toImage(outW, outH);
+    final byteData = await rotatedImage.toByteData(format: ui.ImageByteFormat.png);
+    srcImage.dispose();
+    rotatedImage.dispose();
+    if (byteData == null) return _photoPath;
+
+    final String targetPath;
+    if (hasExistingLocalFile) {
+      targetPath = _photoPath!;
+    } else {
+      final dir = await getApplicationDocumentsDirectory();
+      final photosDir = Directory(p.join(dir.path, 'audit_photos'));
+      if (!photosDir.existsSync()) {
+        photosDir.createSync(recursive: true);
+      }
+      final fileTs = DateFormat('yyyy-MM-dd_HHmmss').format(now);
+      final safeId = activeId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '-');
+      targetPath = p.join(photosDir.path, '${fileTs}_$safeId.png');
+    }
+
+    await File(targetPath).writeAsBytes(byteData.buffer.asUint8List(), flush: true);
+    return targetPath;
   }
 
   void _openZoomablePhotoDialog() {
@@ -555,6 +616,14 @@ class _LampActionSheetState extends State<LampActionSheet> {
       final nowStr = DateFormat('yyyy-MM-dd HH:mm').format(now);
       final effectiveTs = _photoTimestamp.trim().isNotEmpty ? _photoTimestamp.trim() : nowStr;
 
+      final activeId = actualId.isNotEmpty ? actualId : baseId;
+      final bool wasRotated = (_photoQuarterTurns % 4) != 0;
+      final String? finalPhotoPath = await _persistRotatedPhotoIfNeeded(activeId, now);
+      if (wasRotated && finalPhotoPath != null) {
+        _photoPath = finalPhotoPath;
+        _photoQuarterTurns = 0;
+      }
+
       final batCap = _batCapCtrl.text.trim();
       final batTech = _batTechCtrl.text.trim();
       final modSpec = _modSpecCtrl.text.trim();
@@ -594,7 +663,8 @@ class _LampActionSheetState extends State<LampActionSheet> {
         deletedAt: _isDeleted ? effectiveTs : '',
         comment: comment,
         author: author,
-        photoDriveUrl: _existingPhotoUrl ?? '',
+        photoLocalPath: finalPhotoPath ?? '',
+        photoDriveUrl: wasRotated ? '' : (_existingPhotoUrl ?? ''),
         isOutOfBase: _isOutOfBase,
         hasRelocatedCoords: _hasRelocatedCoords,
         coordsRaw: coordsEntry,
@@ -644,8 +714,8 @@ class _LampActionSheetState extends State<LampActionSheet> {
         deletedAt: _isDeleted ? effectiveTs : '',
         comment: comment,
         author: author,
-        photoLocalPath: _photoPath ?? '',
-        photoFileName: _photoPath != null ? p.basename(_photoPath!) : '',
+        photoLocalPath: finalPhotoPath ?? '',
+        photoFileName: finalPhotoPath != null ? p.basename(finalPhotoPath) : '',
         photoTakenAt: effectiveTs,
         pdfName: widget.pin.pdfName,
         pageIndex: widget.pin.pageIndex,
@@ -681,7 +751,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
           moduleSpec: modSpec,
           isDeleted: _isDeleted,
           comment: comment,
-          photoLocalPath: _photoPath,
+          photoLocalPath: finalPhotoPath,
           isOutOfBase: _isOutOfBase,
           hasRelocatedCoords: _hasRelocatedCoords,
           coordsEntry: coordsEntry,
