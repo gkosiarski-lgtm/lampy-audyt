@@ -122,10 +122,10 @@ class _LampActionSheetState extends State<LampActionSheet> {
 
   static const List<String> _defaultBatCaps = [
     '1500mAh',
-    '1800mAh',
+    '1600mAh',
+    '2500mAh',
     '3000mAh',
     '4000mAh',
-    '4500mAh',
     '8000mAh',
   ];
 
@@ -159,19 +159,65 @@ class _LampActionSheetState extends State<LampActionSheet> {
     return set.toList()..sort();
   }
 
-  String _cleanInitialBatteryCap(String? raw) {
+  String _normalizeBatteryCapOption(String? raw) {
     final s = (raw ?? '').trim();
     if (s.isEmpty) return '';
-    final colonMatch = RegExp(r'^[A-Za-z0-9\s]+\:\s*(.+)$').firstMatch(s);
-    return colonMatch != null ? colonMatch.group(1)!.trim() : s;
+    // Ignoruj daty i numery opraw typu 00-15-...
+    if (RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(s) && !s.contains('(')) return '';
+    if (RegExp(r'^[0-9A-Fa-f]{2}-[0-9A-Fa-f]{2}-').hasMatch(s)) return '';
+
+    final parenMatch = RegExp(r'\(([^)]+)\)').firstMatch(s);
+    final candidate = parenMatch != null ? parenMatch.group(1)!.trim() : s;
+
+    final numMatch = RegExp(r'^(\d{3,5})\s*(?:mah)?$', caseSensitive: false).firstMatch(candidate);
+    if (numMatch != null) {
+      return '${numMatch.group(1)}mAh';
+    }
+    return '';
   }
 
-  List<String> _mergeUniqueOptions(List<String> recent, List<String> fromStatuses, List<String> defaults) {
+  String _normalizeBatteryTechOption(String? raw) {
+    final s = (raw ?? '').trim();
+    if (s.isEmpty) return '';
+    if (RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(s)) return '';
+    if (RegExp(r'^[0-9A-Fa-f]{2}-[0-9A-Fa-f]{2}-').hasMatch(s)) return '';
+    if (s.length > 16) return '';
+    final clean = s.replaceAll(RegExp(r'[^A-Za-z0-9\-]'), '');
+    if (clean.length < 2) return '';
+    return clean;
+  }
+
+  String _normalizeModuleSpecOption(String? raw) {
+    final s = (raw ?? '').trim();
+    if (s.isEmpty) return '';
+    final parenMatch = RegExp(r'\(([^)]+)\)').firstMatch(s);
+    final candidate = parenMatch != null ? parenMatch.group(1)!.trim() : s;
+
+    if (RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(candidate)) return '';
+    if (RegExp(r'^[0-9A-Fa-f]{2}-[0-9A-Fa-f]{2}-').hasMatch(candidate)) return '';
+
+    final wattMatch = RegExp(r'^(\d+(?:[.,]\d+)?)\s*w$', caseSensitive: false).firstMatch(candidate);
+    if (wattMatch != null) {
+      return '${wattMatch.group(1)!.replaceAll(',', '.')}W';
+    }
+    if (RegExp(r'^[A-Za-z0-9\-]{2,10}$').hasMatch(candidate) &&
+        !RegExp(r'^(XII|XI|IX|VIII|VII|VI|IV|III|II|I|V|X)$', caseSensitive: false).hasMatch(candidate)) {
+      return candidate.toUpperCase();
+    }
+    return '';
+  }
+
+  List<String> _mergeUniqueOptions(
+    List<String> recent,
+    List<String> fromStatuses,
+    List<String> defaults,
+    String Function(String?) normalizer,
+  ) {
     final result = <String>[];
     final seen = <String>{};
     for (final list in [recent, fromStatuses, defaults]) {
       for (final raw in list) {
-        final v = _cleanInitialBatteryCap(raw);
+        final v = normalizer(raw);
         if (v.isEmpty) continue;
         final key = v.toLowerCase();
         if (!seen.contains(key)) {
@@ -180,7 +226,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
         }
       }
     }
-    return result.take(8).toList();
+    return result.take(6).toList();
   }
 
   @override
@@ -196,8 +242,11 @@ class _LampActionSheetState extends State<LampActionSheet> {
             ? st!.actualId
             : (widget.pin.currentId.isNotEmpty ? widget.pin.currentId : ''));
 
+    final initialBatCap = _normalizeBatteryCapOption(st?.batteryCapacity);
     _currentIdCtrl = TextEditingController(text: initialCurrent);
-    _batCapCtrl = TextEditingController(text: _cleanInitialBatteryCap(st?.batteryCapacity));
+    _batCapCtrl = TextEditingController(
+      text: initialBatCap.isNotEmpty ? initialBatCap : (st?.batteryCapacity ?? '').trim(),
+    );
     _batTechCtrl = TextEditingController(text: st?.batteryTech ?? '');
     _modSpecCtrl = TextEditingController(text: st?.moduleSpec ?? '');
     _commentCtrl = TextEditingController(
@@ -242,9 +291,9 @@ class _LampActionSheetState extends State<LampActionSheet> {
       if (item.batteryTech.trim().isNotEmpty) statusTechs.add(item.batteryTech.trim());
       if (item.moduleSpec.trim().isNotEmpty) statusMods.add(item.moduleSpec.trim());
     }
-    _recentBatCaps = _mergeUniqueOptions(const [], statusCaps, _defaultBatCaps);
-    _recentBatTechs = _mergeUniqueOptions(const [], statusTechs, _defaultBatTechs);
-    _recentModSpecs = _mergeUniqueOptions(const [], statusMods, _defaultModSpecs);
+    _recentBatCaps = _mergeUniqueOptions(const [], statusCaps, _defaultBatCaps, _normalizeBatteryCapOption);
+    _recentBatTechs = _mergeUniqueOptions(const [], statusTechs, _defaultBatTechs, _normalizeBatteryTechOption);
+    _recentModSpecs = _mergeUniqueOptions(const [], statusMods, _defaultModSpecs, _normalizeModuleSpecOption);
 
     _batCapCtrl.addListener(_onTextChanged);
     _batTechCtrl.addListener(_onTextChanged);
@@ -289,9 +338,9 @@ class _LampActionSheetState extends State<LampActionSheet> {
       if (prefAuthor.isNotEmpty) {
         _savedAuthor = prefAuthor;
       }
-      _recentBatCaps = _mergeUniqueOptions(caps, statusCaps, _defaultBatCaps);
-      _recentBatTechs = _mergeUniqueOptions(techs, statusTechs, _defaultBatTechs);
-      _recentModSpecs = _mergeUniqueOptions(mods, statusMods, _defaultModSpecs);
+      _recentBatCaps = _mergeUniqueOptions(caps, statusCaps, _defaultBatCaps, _normalizeBatteryCapOption);
+      _recentBatTechs = _mergeUniqueOptions(techs, statusTechs, _defaultBatTechs, _normalizeBatteryTechOption);
+      _recentModSpecs = _mergeUniqueOptions(mods, statusMods, _defaultModSpecs, _normalizeModuleSpecOption);
     });
   }
 
@@ -624,17 +673,27 @@ class _LampActionSheetState extends State<LampActionSheet> {
         _photoQuarterTurns = 0;
       }
 
-      final batCap = _batCapCtrl.text.trim();
+      final rawBatCap = _batCapCtrl.text.trim();
+      final normalizedBatCap = _normalizeBatteryCapOption(rawBatCap);
+      final batCap = normalizedBatCap.isNotEmpty ? normalizedBatCap : rawBatCap;
       final batTech = _batTechCtrl.text.trim();
       final modSpec = _modSpecCtrl.text.trim();
       final comment = _commentCtrl.text.trim();
 
       if (_hasBattery) {
-        await _pushRecent(prefs, _kRecentBatCapKey, batCap);
-        await _pushRecent(prefs, _kRecentBatTechKey, batTech);
+        if (normalizedBatCap.isNotEmpty) {
+          await _pushRecent(prefs, _kRecentBatCapKey, normalizedBatCap);
+        }
+        final normTech = _normalizeBatteryTechOption(batTech);
+        if (normTech.isNotEmpty) {
+          await _pushRecent(prefs, _kRecentBatTechKey, normTech);
+        }
       }
       if (_hasModule) {
-        await _pushRecent(prefs, _kRecentModSpecKey, modSpec);
+        final normMod = _normalizeModuleSpecOption(modSpec);
+        if (normMod.isNotEmpty) {
+          await _pushRecent(prefs, _kRecentModSpecKey, normMod);
+        }
       }
 
       double? targetX = widget.pin.centerX;
@@ -806,31 +865,71 @@ class _LampActionSheetState extends State<LampActionSheet> {
   }
 
   Widget _buildLampNumberBadge() {
-    final bgColor = _isDeleted
-        ? Colors.red.shade100
-        : (_isOutOfBase
-            ? Colors.amber.shade100
-            : ((_hasBattery || _hasModule) ? Colors.teal.shade100 : Colors.indigo.shade100));
-    final borderColor = _isDeleted
-        ? Colors.red.shade400
-        : (_isOutOfBase
-            ? Colors.amber.shade600
-            : ((_hasBattery || _hasModule) ? Colors.teal.shade500 : Colors.indigo.shade400));
-    final textColor = _isDeleted
-        ? Colors.red.shade900
-        : (_isOutOfBase
-            ? Colors.amber.shade900
-            : ((_hasBattery || _hasModule) ? Colors.teal.shade900 : Colors.indigo.shade900));
+    final String displayBase = _currentIdCtrl.text.trim().isNotEmpty
+        ? _currentIdCtrl.text.trim()
+        : widget.pin.rawId;
+
+    if (_isDeleted) {
+      return CustomPaint(
+        foregroundPainter: _StrikeCrossPainter(color: const Color(0xFFD50000)),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: const Color(0xFFD50000), width: 1.8),
+          ),
+          child: Text(
+            displayBase,
+            style: const TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: Color(0xFFD50000),
+            ),
+          ),
+        ),
+      );
+    }
+
+    final bool hasCommentOnly =
+        !_hasBattery && !_hasModule && _commentCtrl.text.trim().isNotEmpty;
+
+    final Color bgColor;
+    final Color borderColor;
+    final Color textColor;
+    final String suffix;
+
+    if (_hasBattery) {
+      bgColor = const Color(0xFFF3E5F5);
+      borderColor = const Color(0xFF7B1FA2);
+      textColor = _hasModule ? const Color(0xFFD50000) : const Color(0xFF4A148C);
+      suffix = '_B';
+    } else if (_hasModule) {
+      bgColor = const Color(0xFFFFCDD2);
+      borderColor = const Color(0xFFD32F2F);
+      textColor = const Color(0xFFB71C1C);
+      suffix = '_M';
+    } else if (hasCommentOnly) {
+      bgColor = const Color(0xFFE8F5E9);
+      borderColor = const Color(0xFF2E7D32);
+      textColor = const Color(0xFF1B5E20);
+      suffix = '_U';
+    } else {
+      bgColor = const Color(0xFFE3F2FD);
+      borderColor = const Color(0xFF1565C0);
+      textColor = const Color(0xFF0D47A1);
+      suffix = '';
+    }
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
         color: bgColor,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: borderColor, width: 1.5),
+        border: Border.all(color: borderColor, width: 1.8),
       ),
       child: Text(
-        widget.pin.rawId,
+        '$displayBase$suffix',
         style: TextStyle(
           fontSize: 16,
           fontWeight: FontWeight.bold,
@@ -1300,4 +1399,33 @@ class _LampActionSheetState extends State<LampActionSheet> {
       ],
     );
   }
+}
+
+class _StrikeCrossPainter extends CustomPainter {
+  final Color color;
+
+  const _StrikeCrossPainter({required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 2.0
+      ..strokeCap = StrokeCap.round;
+
+    const double pad = 3.0;
+    canvas.drawLine(
+      const Offset(pad, pad),
+      Offset(size.width - pad, size.height - pad),
+      paint,
+    );
+    canvas.drawLine(
+      Offset(pad, size.height - pad),
+      Offset(size.width - pad, pad),
+      paint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _StrikeCrossPainter oldDelegate) => oldDelegate.color != color;
 }
