@@ -42,6 +42,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   int? _lastHighlightedPinId;
   String? _lastHighlightedId;
+  List<LampPin> _conflictPins = const [];
+  String? _conflictQueryId;
   LampPin? _pendingVerifyPin;
   String? _pendingVerifyScannedId;
   String? _diagInfo;
@@ -399,6 +401,41 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     _pdfController.goTo(matrix);
   }
 
+  void _zoomToPins(List<LampPin> pins) {
+    if (pins.isEmpty) return;
+    if (pins.length == 1) {
+      _zoomToPin(pins.first);
+      return;
+    }
+    if (!_pdfController.isReady) return;
+    final first = pins.first;
+    final page = _pdfController.pages.where((pg) => pg.pageNumber == first.pageIndex + 1).firstOrNull;
+    if (page == null) {
+      _zoomToPin(first);
+      return;
+    }
+
+    double minX = min(first.x0, first.x1);
+    double maxX = max(first.x0, first.x1);
+    double minY = min(first.y0, first.y1);
+    double maxY = max(first.y0, first.y1);
+    for (final p in pins.skip(1)) {
+      minX = min(minX, min(p.x0, p.x1));
+      maxX = max(maxX, max(p.x0, p.x1));
+      minY = min(minY, min(p.y0, p.y1));
+      maxY = max(maxY, max(p.y0, p.y1));
+    }
+
+    const double margin = 90.0;
+    final rect = Rect.fromLTRB(
+      (minX - margin).clamp(0.0, page.width),
+      (minY - margin).clamp(0.0, page.height),
+      (maxX + margin).clamp(0.0, page.width),
+      (maxY + margin).clamp(0.0, page.height),
+    );
+    _pdfController.goTo(_pdfController.calcMatrixForRect(rect));
+  }
+
   Future<void> _locateIdOnMap(String rawQuery, {bool openSheetAfter = false}) async {
     final clean = rawQuery.trim();
     if (clean.isEmpty) return;
@@ -434,6 +471,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       }
 
       setState(() {
+        _conflictPins = const [];
+        _conflictQueryId = null;
         _lastHighlightedPinId = foundPin!.id;
         _lastHighlightedId = foundPin.rawId;
         _pendingVerifyPin = openSheetAfter ? null : foundPin;
@@ -1147,6 +1186,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     final closestPin = _hitTestPin(tapX, tapY);
     if (closestPin != null) {
       setState(() {
+        _conflictPins = const [];
+        _conflictQueryId = null;
         _lastHighlightedPinId = closestPin.id;
         _lastHighlightedId = closestPin.rawId;
         _pendingVerifyPin = null;
@@ -1206,8 +1247,24 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         continue;
       }
 
+      if (res != null && res.showConflictingPinsOnMap.isNotEmpty) {
+        final conflicts = List<LampPin>.from(res.showConflictingPinsOnMap);
+        setState(() {
+          _conflictPins = conflicts;
+          _conflictQueryId = res.conflictQueryId;
+          _lastHighlightedPinId = conflicts.first.id;
+          _lastHighlightedId = conflicts.first.rawId;
+        });
+        Future.delayed(const Duration(milliseconds: 120), () {
+          if (mounted) _zoomToPins(conflicts);
+        });
+        break;
+      }
+
       if (res?.saved == true) {
         setState(() {
+          _conflictPins = const [];
+          _conflictQueryId = null;
           _lastHighlightedPinId = activePin.id;
           _lastHighlightedId = activePin.rawId;
         });
@@ -1385,6 +1442,32 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                     tooltip: 'Skanuj kod z oprawy',
                     onPressed: () => _startScanFlow(openSheetDirect: false),
                     icon: const Icon(Icons.qr_code_scanner),
+                  ),
+                ],
+              ),
+            ),
+
+          if (_conflictPins.isNotEmpty)
+            Container(
+              width: double.infinity,
+              color: Colors.amber.shade900,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                children: [
+                  const Icon(Icons.warning_amber_rounded, color: Colors.white),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Podświetlono ${_conflictPins.length} oprawy z numerem ${_conflictQueryId ?? ""} — dotknij wybraną na planie, aby edytować',
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    onPressed: () => setState(() {
+                      _conflictPins = const [];
+                      _conflictQueryId = null;
+                    }),
                   ),
                 ],
               ),
@@ -1722,6 +1805,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                                     zoom: _currentZoom,
                                     lastHighlightedPinId: highlightedPin?.id ?? _lastHighlightedPinId,
                                     lastHighlightedId: highlightedPin?.rawId ?? _lastHighlightedId,
+                                    conflictPins: _conflictPins,
                                     dupQueue: _dupQueue,
                                     activeDupPinId: activeDupPin?.id,
                                     diagEnabled: _diagEnabled,
@@ -1764,6 +1848,7 @@ class _PinsOverlayPainter extends CustomPainter {
   final double zoom;
   final int? lastHighlightedPinId;
   final String? lastHighlightedId;
+  final List<LampPin> conflictPins;
   final List<LampPin> dupQueue;
   final int? activeDupPinId;
   final bool diagEnabled;
@@ -1779,6 +1864,7 @@ class _PinsOverlayPainter extends CustomPainter {
     required this.zoom,
     this.lastHighlightedPinId,
     this.lastHighlightedId,
+    this.conflictPins = const [],
     this.dupQueue = const [],
     this.activeDupPinId,
     this.diagEnabled = false,
@@ -1791,6 +1877,16 @@ class _PinsOverlayPainter extends CustomPainter {
       return d.rawId.toLowerCase() == pin.rawId.toLowerCase() &&
           (d.centerX - pin.centerX).abs() < 2.0 &&
           (d.centerY - pin.centerY).abs() < 2.0;
+    });
+  }
+
+  bool _isConflictPin(LampPin pin) {
+    if (conflictPins.isEmpty) return false;
+    return conflictPins.any((c) {
+      if (pin.id != null && c.id != null && pin.id == c.id) return true;
+      return c.rawId.toLowerCase() == pin.rawId.toLowerCase() &&
+          (c.centerX - pin.centerX).abs() < 2.0 &&
+          (c.centerY - pin.centerY).abs() < 2.0;
     });
   }
 
@@ -1845,8 +1941,10 @@ class _PinsOverlayPainter extends CustomPainter {
 
       final bool isDupMember = _isInDupQueue(pin);
       final bool isActiveDup = activeDupPinId != null && pin.id == activeDupPinId;
+      final bool isConflictPin = _isConflictPin(pin);
 
-      final bool isSelected = isDupMember ||
+      final bool isSelected = isConflictPin ||
+          isDupMember ||
           (lastHighlightedPinId != null && pin.id == lastHighlightedPinId) ||
           (lastHighlightedPinId == null &&
               lastHighlightedId != null &&
@@ -1989,6 +2087,7 @@ class _PinsOverlayPainter extends CustomPainter {
         oldDelegate.zoom != zoom ||
         oldDelegate.lastHighlightedPinId != lastHighlightedPinId ||
         oldDelegate.lastHighlightedId != lastHighlightedId ||
+        oldDelegate.conflictPins != conflictPins ||
         oldDelegate.dupQueue != dupQueue ||
         oldDelegate.activeDupPinId != activeDupPinId ||
         oldDelegate.diagEnabled != diagEnabled;
