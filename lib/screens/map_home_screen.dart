@@ -1769,6 +1769,7 @@ class _PinsOverlayPainter extends CustomPainter {
   final bool diagEnabled;
 
   final Paint highlightPaintCache = Paint()..style = PaintingStyle.stroke;
+  final Paint highlightFillCache = Paint()..style = PaintingStyle.fill;
 
   _PinsOverlayPainter({
     required this.pins,
@@ -1794,21 +1795,30 @@ class _PinsOverlayPainter extends CustomPainter {
   }
 
   void _drawHighlightHalo(Canvas canvas, Rect rect, double safeZoom, bool isActiveDup, bool isDupMember) {
+    final double pad = (4.5 / safeZoom).clamp(2.0, 6.0);
+    final haloRect = rect.inflate(pad);
+
     if (isActiveDup) {
+      highlightFillCache.color = const Color(0xFFFF6D00).withOpacity(0.35);
+      canvas.drawRect(haloRect, highlightFillCache);
       highlightPaintCache
         ..color = const Color(0xFFFF6D00)
-        ..strokeWidth = (3.2 / safeZoom).clamp(1.2, 3.8);
-      canvas.drawRect(rect.inflate((2.2 / safeZoom).clamp(0.8, 2.6)), highlightPaintCache);
+        ..strokeWidth = (3.6 / safeZoom).clamp(1.6, 4.4);
+      canvas.drawRect(haloRect, highlightPaintCache);
     } else if (isDupMember) {
+      highlightFillCache.color = const Color(0xFFFFEE58).withOpacity(0.42);
+      canvas.drawRect(haloRect, highlightFillCache);
       highlightPaintCache
-        ..color = const Color(0xFFFFD600)
-        ..strokeWidth = (2.6 / safeZoom).clamp(1.0, 3.2);
-      canvas.drawRect(rect.inflate((1.8 / safeZoom).clamp(0.6, 2.2)), highlightPaintCache);
+        ..color = const Color(0xFFF57F17)
+        ..strokeWidth = (3.0 / safeZoom).clamp(1.4, 3.8);
+      canvas.drawRect(haloRect, highlightPaintCache);
     } else {
+      highlightFillCache.color = const Color(0xFFFFEE58).withOpacity(0.48);
+      canvas.drawRect(haloRect, highlightFillCache);
       highlightPaintCache
-        ..color = const Color(0xFFFFD600)
-        ..strokeWidth = (2.2 / safeZoom).clamp(1.0, 3.0);
-      canvas.drawRect(rect.inflate((1.6 / safeZoom).clamp(0.6, 2.0)), highlightPaintCache);
+        ..color = const Color(0xFFF57F17)
+        ..strokeWidth = (3.2 / safeZoom).clamp(1.5, 4.0);
+      canvas.drawRect(haloRect, highlightPaintCache);
     }
   }
 
@@ -1852,7 +1862,7 @@ class _PinsOverlayPainter extends CustomPainter {
       if (isDeleted) {
         final rect = Rect.fromLTRB(left, top, right, bottom);
         delStroke
-          ..color = isSelected ? const Color(0xFFFFD600) : const Color(0xFFD50000)
+          ..color = const Color(0xFFD50000)
           ..strokeWidth = (2.0 / safeZoom).clamp(0.8, 2.8);
         canvas.drawRect(rect, delStroke);
         canvas.drawLine(rect.topLeft, rect.bottomRight, delStroke);
@@ -1900,21 +1910,21 @@ class _PinsOverlayPainter extends CustomPainter {
         borderColor = isActiveDup
             ? const Color(0xFFFF6D00)
             : (isDupMember ? const Color(0xFFF9A825) : const Color(0xFF7B1FA2));
-        suffix = ' B';
+        suffix = '_B';
         textColor = hasModule ? const Color(0xFFD50000) : Colors.black;
       } else if (hasModule) {
         pastelFill = const Color(0xFFFFCDD2).withOpacity(0.96);
         borderColor = isActiveDup
             ? const Color(0xFFFF6D00)
             : (isDupMember ? const Color(0xFFF9A825) : const Color(0xFFD32F2F));
-        suffix = ' M';
+        suffix = '_M';
         textColor = Colors.black;
       } else {
         pastelFill = const Color(0xFFE8F5E9).withOpacity(0.92);
         borderColor = isActiveDup
             ? const Color(0xFFFF6D00)
             : (isDupMember ? const Color(0xFFF9A825) : const Color(0xFF2E7D32));
-        suffix = ' U';
+        suffix = '_U';
         textColor = Colors.black;
       }
 
