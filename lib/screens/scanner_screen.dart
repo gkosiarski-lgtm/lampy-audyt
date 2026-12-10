@@ -22,6 +22,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
   String _lampMask = IdUtils.defaultLampMask;
   bool _handled = false;
   bool _isOcrBusy = false;
+  bool _isFrontCamera = false;
   String _liveHint = 'Skieruj kamerę na kod QR lub naklejkę z numerem oprawy';
 
   @override
@@ -35,6 +36,25 @@ class _ScannerScreenState extends State<ScannerScreen> {
     final m = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
     if (mounted) {
       setState(() => _lampMask = m);
+    }
+  }
+
+  Future<void> _toggleCamera() async {
+    if (_handled) return;
+    try {
+      await _scannerController.switchCamera();
+      if (!mounted) return;
+      setState(() {
+        _isFrontCamera = !_isFrontCamera;
+        _liveHint = _isFrontCamera
+            ? 'Aktywny przedni aparat — skieruj kod QR lub numer oprawy'
+            : 'Aktywny tylny aparat — skieruj kamerę na kod QR lub naklejkę';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Nie udało się przełączyć aparatu')),
+      );
     }
   }
 
@@ -72,6 +92,12 @@ class _ScannerScreenState extends State<ScannerScreen> {
         title: const Text('Skanuj oprawę (QR / Wpisz)'),
         actions: [
           IconButton(
+            tooltip: _isFrontCamera ? 'Przełącz na tylny aparat' : 'Przełącz na przedni aparat',
+            icon: Icon(_isFrontCamera ? Icons.camera_rear : Icons.camera_front),
+            onPressed: _toggleCamera,
+          ),
+          IconButton(
+            tooltip: 'Latarka',
             icon: const Icon(Icons.flash_on),
             onPressed: () => _scannerController.toggleTorch(),
           ),
@@ -177,3 +203,6 @@ class _ScannerScreenState extends State<ScannerScreen> {
     );
   }
 }
+```[cite: 8]
+
+Daj znać, jak po kompilacji działa przełączanie kamery i cała reszta formularza w terenie.
