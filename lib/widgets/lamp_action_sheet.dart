@@ -32,6 +32,8 @@ class LampActionSheetResult {
   final bool appendCoords;
   final List<LampPin> startDuplicateVerificationPins;
   final String? duplicateNewActualId;
+  final List<LampPin> showConflictingPinsOnMap;
+  final String? conflictQueryId;
 
   const LampActionSheetResult({
     this.saved = false,
@@ -52,8 +54,12 @@ class LampActionSheetResult {
     this.appendCoords = false,
     this.startDuplicateVerificationPins = const [],
     this.duplicateNewActualId,
+    this.showConflictingPinsOnMap = const [],
+    this.conflictQueryId,
   });
 }
+
+enum _DuplicateDecision { cancel, showBothOnMap, saveAnyway }
 
 class LampActionSheet extends StatefulWidget {
   final LampPin pin;
@@ -162,7 +168,6 @@ class _LampActionSheetState extends State<LampActionSheet> {
   String _normalizeBatteryCapOption(String? raw) {
     final s = (raw ?? '').trim();
     if (s.isEmpty) return '';
-    // Ignoruj daty i numery opraw typu 00-15-...
     if (RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(s) && !s.contains('(')) return '';
     if (RegExp(r'^[0-9A-Fa-f]{2}-[0-9A-Fa-f]{2}-').hasMatch(s)) return '';
 
@@ -592,43 +597,74 @@ class _LampActionSheetState extends State<LampActionSheet> {
     }
   }
 
-  bool _isDuplicateOfOtherKnownLamp(String candidateId, String currentBaseId) {
+  List<LampPin> _findConflictingPins(String candidateId, String currentBaseId) {
+    final normCandidate = IdUtils.normalizeRaw(candidateId);
+    final normCurrentBase = IdUtils.normalizeRaw(currentBaseId);
+    if (normCandidate.isEmpty || normCandidate == normCurrentBase) return const [];
+
+    final List<LampPin> matches = [];
+    for (final p in widget.pagePins) {
+      final samePin = p.id != null && widget.pin.id != null && p.id == widget.pin.id;
+      if (samePin) continue;
+      final normRaw = IdUtils.normalizeRaw(p.rawId);
+      final normCur = IdUtils.normalizeRaw(p.currentId);
+      if (normRaw == normCandidate || (normCur.isNotEmpty && normCur == normCandidate)) {
+        matches.add(p);
+      }
+    }
+    return matches;
+  }
+
+  bool _isDuplicateInOtherStatuses(String candidateId, String currentBaseId) {
     final normCandidate = IdUtils.normalizeRaw(candidateId);
     final normCurrentBase = IdUtils.normalizeRaw(currentBaseId);
     if (normCandidate.isEmpty || normCandidate == normCurrentBase) return false;
 
-    for (final p in widget.pagePins) {
-      final samePin = p.id != null && widget.pin.id != null && p.id == widget.pin.id;
-      if (samePin) continue;
-      if (IdUtils.normalizeRaw(p.rawId) == normCandidate) return true;
-      if (p.currentId.trim().isNotEmpty && IdUtils.normalizeRaw(p.currentId) == normCandidate) {
+    for (final st in widget.allStatuses.values) {
+      final normBase = IdUtils.normalizeRaw(st.baseId);
+      final normAct = IdUtils.normalizeRaw(st.actualId);
+      if (normBase == normCurrentBase) continue;
+      if (normBase == normCandidate || (normAct.isNotEmpty && normAct == normCandidate)) {
         return true;
       }
     }
     return false;
   }
 
-  Future<bool> _confirmDuplicateWarning(String idToCheck) async {
-    final res = await showDialog<bool>(
+  Future<_DuplicateDecision> _askDuplicateAction(
+    String idToCheck,
+    List<LampPin> conflictingPins,
+  ) async {
+    final res = await showDialog<_DuplicateDecision>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Uwaga: numer już istnieje na planie'),
+        title: const Text('Numer należy już do innej oprawy'),
         content: Text(
-          'Numer "$idToCheck" występuje już na rzucie PDF. Dodanie kolejnego wpisu pod tym samym numerem może utworzyć dubel. Czy na pewno zapisać?',
+          conflictingPins.isNotEmpty
+              ? 'Numer "$idToCheck" występuje już na planie (${conflictingPins.length}x). '
+                  'Możesz najpierw pokazać obie oprawy na planie, anulować albo zapisać mimo to.'
+              : 'Numer "$idToCheck" występuje już w bazie/innym rzucie. '
+                  'Możesz anulować albo zapisać mimo to.',
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
+            onPressed: () => Navigator.of(ctx).pop(_DuplicateDecision.cancel),
             child: const Text('Anuluj'),
           ),
+          if (conflictingPins.isNotEmpty)
+            OutlinedButton.icon(
+              icon: const Icon(Icons.visibility, size: 18),
+              label: const Text('Pokaż oba na planie'),
+              onPressed: () => Navigator.of(ctx).pop(_DuplicateDecision.showBothOnMap),
+            ),
           FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
+            onPressed: () => Navigator.of(ctx).pop(_DuplicateDecision.saveAnyway),
             child: const Text('Zapisz mimo to'),
           ),
         ],
       ),
     );
-    return res ?? false;
+    return res ?? _DuplicateDecision.cancel;
   }
 
   Future<void> _save() async {
@@ -644,9 +680,25 @@ class _LampActionSheetState extends State<LampActionSheet> {
         : '';
 
     final idToCheck = actualId.isNotEmpty ? actualId : (_isOutOfBase ? baseId : '');
-    if (_isOutOfBase && idToCheck.isNotEmpty && _isDuplicateOfOtherKnownLamp(idToCheck, baseId)) {
-      final confirmed = await _confirmDuplicateWarning(idToCheck);
-      if (!confirmed || !mounted) return;
+    if (idToCheck.isNotEmpty) {
+      final conflictingPins = _findConflictingPins(idToCheck, baseId);
+      final hasOtherStatusDup = _isDuplicateInOtherStatuses(idToCheck, baseId);
+      if (conflictingPins.isNotEmpty || hasOtherStatusDup) {
+        final decision = await _askDuplicateAction(idToCheck, conflictingPins);
+        if (!mounted) return;
+        if (decision == _DuplicateDecision.cancel) {
+          return;
+        }
+        if (decision == _DuplicateDecision.showBothOnMap) {
+          Navigator.of(context).pop(
+            LampActionSheetResult(
+              showConflictingPinsOnMap: [widget.pin, ...conflictingPins],
+              conflictQueryId: idToCheck,
+            ),
+          );
+          return;
+        }
+      }
     }
 
     setState(() => _saving = true);
