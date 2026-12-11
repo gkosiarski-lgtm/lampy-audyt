@@ -309,6 +309,3 @@ class LocalDb {
     await db.update('sync_queue', {'synced': 1}, where: 'id = ?', whereArgs: [id]);
   }
 }
-```[cite: 4, 9]
-
-Napisz „dalej”, a podam drugi plik (`google_sync_service.dart`) w osobnej wiadomości.
