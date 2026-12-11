@@ -436,11 +436,46 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     _pdfController.goTo(_pdfController.calcMatrixForRect(rect));
   }
 
+  String _formatPolishLampCount(int count) {
+    if (count == 1) return '1 oprawę';
+    final mod10 = count % 10;
+    final mod100 = count % 100;
+    if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) {
+      return '$count oprawy';
+    }
+    return '$count opraw';
+  }
+
   Future<void> _locateIdOnMap(String rawQuery, {bool openSheetAfter = false}) async {
     final clean = rawQuery.trim();
     if (clean.isEmpty) return;
 
     final formattedId = IdUtils.formatMacId(clean, mask: _lampMask);
+    final allMatches = await LocalDb.instance.findAllPinsByAnyId(formattedId);
+
+    if (!openSheetAfter && allMatches.length > 1) {
+      final first = allMatches.first;
+      if (_selectedPdf != first.pdfName || _selectedPage != first.pageIndex) {
+        setState(() {
+          _selectedPdf = first.pdfName;
+          _selectedPage = first.pageIndex;
+        });
+        await _loadPdfPageData(first.pdfName, first.pageIndex);
+      }
+      setState(() {
+        _conflictPins = allMatches;
+        _conflictQueryId = formattedId;
+        _lastHighlightedPinId = first.id;
+        _lastHighlightedId = first.rawId;
+        _pendingVerifyPin = null;
+        _pendingVerifyScannedId = formattedId;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _zoomToPins(allMatches);
+      });
+      return;
+    }
+
     LampPin? foundPin = await LocalDb.instance.findPinByAnyId(
       formattedId,
       preferredPdf: _selectedPdf,
@@ -1458,7 +1493,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Podświetlono ${_conflictPins.length} oprawy z numerem ${_conflictQueryId ?? ""} — dotknij wybraną na planie, aby edytować',
+                      'Podświetlono ${_formatPolishLampCount(_conflictPins.length)} z numerem ${_conflictQueryId ?? ""} — dotknij wybraną na planie, aby edytować',
                       style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
                     ),
                   ),
