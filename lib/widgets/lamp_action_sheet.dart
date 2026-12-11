@@ -1,2230 +1,1483 @@
 import 'dart:io';
-import 'dart:math';
+import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:pdfrx/pdfrx.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/lamp_record.dart';
 import '../services/google_sync_service.dart';
 import '../services/id_utils.dart';
 import '../services/local_db.dart';
-import '../widgets/lamp_action_sheet.dart';
-import 'scanner_screen.dart';
-import 'settings_screen.dart';
 
-class MapHomeScreen extends StatefulWidget {
-  const MapHomeScreen({super.key});
+class LampActionSheetResult {
+  final bool saved;
+  final bool triggerScan;
+  final String? selectedActualId;
+  final bool hasBattery;
+  final String batteryCapacity;
+  final String batteryTech;
+  final bool hasModule;
+  final String moduleSpec;
+  final bool isDeleted;
+  final String comment;
+  final String? photoLocalPath;
+  final bool isOutOfBase;
+  final bool hasRelocatedCoords;
+  final String coordsEntry;
+  final bool addNewExcelRow;
+  final bool appendCoords;
+  final List<LampPin> startDuplicateVerificationPins;
+  final String? duplicateNewActualId;
+  final List<LampPin> showConflictingPinsOnMap;
+  final String? conflictQueryId;
 
-  @override
-  State<MapHomeScreen> createState() => _MapHomeScreenState();
+  const LampActionSheetResult({
+    this.saved = false,
+    this.triggerScan = false,
+    this.selectedActualId,
+    this.hasBattery = false,
+    this.batteryCapacity = '',
+    this.batteryTech = '',
+    this.hasModule = false,
+    this.moduleSpec = '',
+    this.isDeleted = false,
+    this.comment = '',
+    this.photoLocalPath,
+    this.isOutOfBase = false,
+    this.hasRelocatedCoords = false,
+    this.coordsEntry = '',
+    this.addNewExcelRow = false,
+    this.appendCoords = false,
+    this.startDuplicateVerificationPins = const [],
+    this.duplicateNewActualId,
+    this.showConflictingPinsOnMap = const [],
+    this.conflictQueryId,
+  });
 }
 
-class _MapHomeScreenState extends State<MapHomeScreen> {
-  List<String> _pdfNames = [];
-  String _selectedPdf = '';
-  String? _selectedPdfFilePath;
-  int _selectedPage = 0;
+enum _DuplicateDecision { cancel, showBothOnMap, saveAnyway }
 
-  List<LampPin> _pagePins = [];
-  LampStatusMap _statuses = {};
-  Map<String, LampStatus> _pinStatusCache = {};
-  int _pendingSyncCount = 0;
-  bool _isSyncing = false;
+class LampActionSheet extends StatefulWidget {
+  final LampPin pin;
+  final LampStatus? existingStatus;
+  final String? prefilledScannedId;
+  final String? initialComment;
+  final List<LampPin> pagePins;
+  final Map<String, LampStatus> allStatuses;
+  final bool forceSaveCoords;
+  final bool appendCoordsMode;
+  final bool addNewExcelRowMode;
 
-  bool _deleteMode = false;
-  bool _diagEnabled = false;
-  String _lampMask = IdUtils.defaultLampMask;
-  final TextEditingController _searchCtrl = TextEditingController();
+  const LampActionSheet({
+    super.key,
+    required this.pin,
+    this.existingStatus,
+    this.prefilledScannedId,
+    this.initialComment,
+    this.pagePins = const [],
+    this.allStatuses = const {},
+    this.forceSaveCoords = false,
+    this.appendCoordsMode = false,
+    this.addNewExcelRowMode = false,
+  });
 
-  int? _lastHighlightedPinId;
-  String? _lastHighlightedId;
+  @override
+  State<LampActionSheet> createState() => _LampActionSheetState();
+}
 
-  // Nawigacja po duplikatach (z wyszukiwania lupką oraz z ostrzeżenia o konflikcie)
-  List<LampPin> _conflictPins = const [];
-  int _conflictIndex = 0;
-  String? _conflictQueryId;
-  String _lastSearchNormQuery = '';
+class _LampActionSheetState extends State<LampActionSheet> {
+  final _picker = ImagePicker();
 
-  LampPin? _pendingVerifyPin;
-  String? _pendingVerifyScannedId;
-  String? _diagInfo;
+  static const String _kRecentBatCapKey = 'recent_battery_caps';
+  static const String _kRecentBatTechKey = 'recent_battery_techs';
+  static const String _kRecentModSpecKey = 'recent_module_specs';
 
-  String? _pendingRelocateBaseId;
-  String? _pendingNewLampIdToPlace;
+  late TextEditingController _currentIdCtrl;
+  late TextEditingController _batCapCtrl;
+  late TextEditingController _batTechCtrl;
+  late TextEditingController _modSpecCtrl;
+  late TextEditingController _commentCtrl;
+  late TextEditingController _coordsCtrl;
 
-  List<LampPin> _dupQueue = [];
-  int _dupIndex = 0;
-  final List<LampPin> _dupGoodPins = [];
-  final List<LampPin> _dupBadPins = [];
-  bool _dupSummaryOpen = false;
-  bool _awaitingNewLocForRejectedDup = false;
-  String? _dupOriginalBaseId;
-  String? _dupNewActualId;
+  late bool _hasBattery;
+  late bool _hasModule;
+  late bool _isDeleted;
+  late bool _isOutOfBase;
+  late bool _hasRelocatedCoords;
+  late bool _appendCoords;
 
-  final PdfViewerController _pdfController = PdfViewerController();
-  double _currentZoom = 1.0;
+  List<String> _recentBatCaps = const [];
+  List<String> _recentBatTechs = const [];
+  List<String> _recentModSpecs = const [];
+
+  String? _photoPath;
+  String? _existingPhotoUrl;
+  String _photoTimestamp = '';
+  int _photoQuarterTurns = 0;
+  Uint8List? _remotePhotoBytes;
+  bool _loadingRemotePhoto = false;
+  String _savedAuthor = '';
+  String _savedUpdatedAt = '';
+  bool _saving = false;
+  bool _hasDirtyEdits = false;
+  late bool _isSavedInDb;
+
+  static const List<String> _defaultBatCaps = [
+    '1500mAh',
+    '1600mAh',
+    '2500mAh',
+    '3000mAh',
+    '4000mAh',
+    '8000mAh',
+  ];
+
+  static const List<String> _defaultBatTechs = [
+    'NiMH',
+    'LiFePO4',
+    'Li-Ion',
+    'Pb',
+  ];
+
+  static const List<String> _defaultModSpecs = [
+    '1W',
+    '2W',
+    '3W',
+    '5W',
+    'LED',
+  ];
+
+  List<String> get _allKnownIds {
+    final set = <String>{};
+    for (final pin in widget.pagePins) {
+      if (pin.rawId.trim().isNotEmpty) set.add(pin.rawId.trim());
+      if (pin.currentId.trim().isNotEmpty) set.add(pin.currentId.trim());
+    }
+    for (final st in widget.allStatuses.values) {
+      if (st.baseId.trim().isNotEmpty) set.add(st.baseId.trim());
+      if (st.actualId.trim().isNotEmpty && st.actualId.trim().toLowerCase() != 'brak') {
+        set.add(st.actualId.trim());
+      }
+    }
+    return set.toList()..sort();
+  }
+
+  String _normalizeBatteryCapOption(String? raw) {
+    final s = (raw ?? '').trim();
+    if (s.isEmpty) return '';
+    if (RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(s) && !s.contains('(')) return '';
+    if (RegExp(r'^[0-9A-Fa-f]{2}-[0-9A-Fa-f]{2}-').hasMatch(s)) return '';
+
+    final parenMatch = RegExp(r'\(([^)]+)\)').firstMatch(s);
+    final candidate = parenMatch != null ? parenMatch.group(1)!.trim() : s;
+
+    final numMatch = RegExp(r'^(\d{3,5})\s*(?:mah)?$', caseSensitive: false).firstMatch(candidate);
+    if (numMatch != null) {
+      return '${numMatch.group(1)}mAh';
+    }
+    return '';
+  }
+
+  String _normalizeBatteryTechOption(String? raw) {
+    final s = (raw ?? '').trim();
+    if (s.isEmpty) return '';
+    if (RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(s)) return '';
+    if (RegExp(r'^[0-9A-Fa-f]{2}-[0-9A-Fa-f]{2}-').hasMatch(s)) return '';
+    if (s.length > 16) return '';
+    final clean = s.replaceAll(RegExp(r'[^A-Za-z0-9\-]'), '');
+    if (clean.length < 2) return '';
+    return clean;
+  }
+
+  String _normalizeModuleSpecOption(String? raw) {
+    final s = (raw ?? '').trim();
+    if (s.isEmpty) return '';
+    final parenMatch = RegExp(r'\(([^)]+)\)').firstMatch(s);
+    final candidate = parenMatch != null ? parenMatch.group(1)!.trim() : s;
+
+    if (RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(candidate)) return '';
+    if (RegExp(r'^[0-9A-Fa-f]{2}-[0-9A-Fa-f]{2}-').hasMatch(candidate)) return '';
+
+    final wattMatch = RegExp(r'^(\d+(?:[.,]\d+)?)\s*w$', caseSensitive: false).firstMatch(candidate);
+    if (wattMatch != null) {
+      return '${wattMatch.group(1)!.replaceAll(',', '.')}W';
+    }
+    if (RegExp(r'^[A-Za-z0-9\-]{2,10}$').hasMatch(candidate) &&
+        !RegExp(r'^(XII|XI|IX|VIII|VII|VI|IV|III|II|I|V|X)$', caseSensitive: false).hasMatch(candidate)) {
+      return candidate.toUpperCase();
+    }
+    return '';
+  }
+
+  List<String> _mergeUniqueOptions(
+    List<String> recent,
+    List<String> fromStatuses,
+    List<String> defaults,
+    String Function(String?) normalizer,
+  ) {
+    final result = <String>[];
+    final seen = <String>{};
+    for (final list in [recent, fromStatuses, defaults]) {
+      for (final raw in list) {
+        final v = normalizer(raw);
+        if (v.isEmpty) continue;
+        final key = v.toLowerCase();
+        if (!seen.contains(key)) {
+          seen.add(key);
+          result.add(v);
+        }
+      }
+    }
+    return result.take(6).toList();
+  }
 
   @override
   void initState() {
     super.initState();
-    _pdfController.addListener(_onPdfCameraChanged);
-    _reloadAll();
+    final st = widget.existingStatus;
+    _isSavedInDb = st != null;
+
+    final scanned = widget.prefilledScannedId?.trim() ?? '';
+    final initialCurrent = scanned.isNotEmpty
+        ? scanned
+        : ((st?.actualId.isNotEmpty == true)
+            ? st!.actualId
+            : (widget.pin.currentId.isNotEmpty ? widget.pin.currentId : ''));
+
+    final initialBatCap = _normalizeBatteryCapOption(st?.batteryCapacity);
+    _currentIdCtrl = TextEditingController(text: initialCurrent);
+    _batCapCtrl = TextEditingController(
+      text: initialBatCap.isNotEmpty ? initialBatCap : (st?.batteryCapacity ?? '').trim(),
+    );
+    _batTechCtrl = TextEditingController(text: st?.batteryTech ?? '');
+    _modSpecCtrl = TextEditingController(text: st?.moduleSpec ?? '');
+    _commentCtrl = TextEditingController(
+      text: (widget.initialComment?.trim().isNotEmpty == true)
+          ? widget.initialComment!.trim()
+          : (st?.comment ?? ''),
+    );
+    _coordsCtrl = TextEditingController(
+      text: (st?.coordsRaw.isNotEmpty == true)
+          ? st!.coordsRaw
+          : GoogleSyncService.formatShortCoordEntry(
+              widget.pin.pdfName,
+              widget.pin.centerX,
+              widget.pin.centerY,
+            ),
+    );
+
+    _hasBattery = st?.hasBattery ?? false;
+    _hasModule = st?.hasModule ?? false;
+    _isDeleted = st?.isDeleted ?? false;
+    _isOutOfBase = (st?.isOutOfBase ?? false) || widget.addNewExcelRowMode;
+    _hasRelocatedCoords = (st?.hasRelocatedCoords ?? false) || widget.forceSaveCoords;
+    _appendCoords = widget.appendCoordsMode;
+
+    if (scanned.isNotEmpty || (widget.initialComment?.trim().isNotEmpty == true)) {
+      _hasDirtyEdits = true;
+    }
+
+    _existingPhotoUrl = (st?.photoDriveUrl.isNotEmpty == true) ? st!.photoDriveUrl : null;
+    if (st?.photoLocalPath.isNotEmpty == true && File(st!.photoLocalPath).existsSync()) {
+      _photoPath = st.photoLocalPath;
+    }
+    _savedAuthor = st?.author ?? '';
+    _savedUpdatedAt = st?.updatedAt ?? '';
+    _photoTimestamp = GoogleSyncService.extractHumanDateTimeFromText(st?.updatedAt);
+
+    final statusCaps = <String>[];
+    final statusTechs = <String>[];
+    final statusMods = <String>[];
+    for (final item in widget.allStatuses.values) {
+      if (item.batteryCapacity.trim().isNotEmpty) statusCaps.add(item.batteryCapacity.trim());
+      if (item.batteryTech.trim().isNotEmpty) statusTechs.add(item.batteryTech.trim());
+      if (item.moduleSpec.trim().isNotEmpty) statusMods.add(item.moduleSpec.trim());
+    }
+    _recentBatCaps = _mergeUniqueOptions(const [], statusCaps, _defaultBatCaps, _normalizeBatteryCapOption);
+    _recentBatTechs = _mergeUniqueOptions(const [], statusTechs, _defaultBatTechs, _normalizeBatteryTechOption);
+    _recentModSpecs = _mergeUniqueOptions(const [], statusMods, _defaultModSpecs, _normalizeModuleSpecOption);
+
+    _batCapCtrl.addListener(_onTextChanged);
+    _batTechCtrl.addListener(_onTextChanged);
+    _modSpecCtrl.addListener(_onTextChanged);
+    _currentIdCtrl.addListener(_onTextChanged);
+    _commentCtrl.addListener(_onTextChanged);
+    _coordsCtrl.addListener(_onTextChanged);
+
+    _loadPrefsAndHistory(statusCaps, statusTechs, statusMods);
+
+    if (_photoPath == null && _existingPhotoUrl != null) {
+      _tryLoadRemotePhoto(_existingPhotoUrl!);
+    }
   }
 
-  void _onPdfCameraChanged() {
-    if (!_pdfController.isReady) return;
-    final z = _pdfController.currentZoom;
-    if ((z - _currentZoom).abs() > 0.35 && mounted) {
-      setState(() => _currentZoom = z);
+  void _onTextChanged() {
+    if (mounted) {
+      setState(() => _hasDirtyEdits = true);
+    }
+  }
+
+  void _markDirty([VoidCallback? fn]) {
+    if (!mounted) return;
+    setState(() {
+      if (fn != null) fn();
+      _hasDirtyEdits = true;
+    });
+  }
+
+  Future<void> _loadPrefsAndHistory(
+    List<String> statusCaps,
+    List<String> statusTechs,
+    List<String> statusMods,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final prefAuthor = prefs.getString('author_name')?.trim() ?? '';
+    final caps = prefs.getStringList(_kRecentBatCapKey) ?? const [];
+    final techs = prefs.getStringList(_kRecentBatTechKey) ?? const [];
+    final mods = prefs.getStringList(_kRecentModSpecKey) ?? const [];
+    if (!mounted) return;
+    setState(() {
+      if (prefAuthor.isNotEmpty) {
+        _savedAuthor = prefAuthor;
+      }
+      _recentBatCaps = _mergeUniqueOptions(caps, statusCaps, _defaultBatCaps, _normalizeBatteryCapOption);
+      _recentBatTechs = _mergeUniqueOptions(techs, statusTechs, _defaultBatTechs, _normalizeBatteryTechOption);
+      _recentModSpecs = _mergeUniqueOptions(mods, statusMods, _defaultModSpecs, _normalizeModuleSpecOption);
+    });
+  }
+
+  Future<void> _pushRecent(SharedPreferences prefs, String key, String value) async {
+    final clean = value.trim();
+    if (clean.isEmpty) return;
+    final current = List<String>.from(prefs.getStringList(key) ?? const []);
+    current.removeWhere((e) => e.toLowerCase() == clean.toLowerCase());
+    current.insert(0, clean);
+    if (current.length > 6) {
+      current.removeRange(6, current.length);
+    }
+    await prefs.setStringList(key, current);
+  }
+
+  Future<void> _tryLoadRemotePhoto(String url) async {
+    setState(() => _loadingRemotePhoto = true);
+    final bytes = await GoogleSyncService.instance.downloadPhotoBytesByUrlOrName(url);
+    if (!mounted) return;
+    setState(() {
+      _remotePhotoBytes = bytes;
+      _loadingRemotePhoto = false;
+    });
+  }
+
+  Future<void> _takePhoto() async {
+    final XFile? shot = await _picker.pickImage(
+      source: ImageSource.camera,
+      imageQuality: 82,
+      maxWidth: 1600,
+    );
+    if (shot == null) return;
+
+    final now = DateTime.now();
+    final humanTs = DateFormat('yyyy-MM-dd HH:mm').format(now);
+    final fileTs = DateFormat('yyyy-MM-dd_HHmmss').format(now);
+    final activeId = _currentIdCtrl.text.trim().isNotEmpty
+        ? _currentIdCtrl.text.trim()
+        : widget.pin.rawId;
+    final safeId = activeId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '-');
+    final ext = p.extension(shot.path).isNotEmpty ? p.extension(shot.path) : '.jpg';
+    final fileName = '${fileTs}_$safeId$ext';
+
+    final dir = await getApplicationDocumentsDirectory();
+    final photosDir = Directory(p.join(dir.path, 'audit_photos'));
+    if (!photosDir.existsSync()) {
+      photosDir.createSync(recursive: true);
+    }
+    final savedFile = await File(shot.path).copy(p.join(photosDir.path, fileName));
+
+    if (!mounted) return;
+    setState(() {
+      _photoPath = savedFile.path;
+      _photoTimestamp = humanTs;
+      _photoQuarterTurns = 0;
+      _remotePhotoBytes = null;
+      _hasDirtyEdits = true;
+    });
+  }
+
+  void _rotatePhoto90() {
+    if (_photoPath == null && _remotePhotoBytes == null) return;
+    setState(() {
+      _photoQuarterTurns = (_photoQuarterTurns + 1) % 4;
+      _hasDirtyEdits = true;
+    });
+  }
+
+  Future<String?> _persistRotatedPhotoIfNeeded(String activeId, DateTime now) async {
+    final turns = _photoQuarterTurns % 4;
+    if (turns == 0) return _photoPath;
+
+    final bool hasExistingLocalFile = _photoPath != null && File(_photoPath!).existsSync();
+    Uint8List? sourceBytes;
+    if (hasExistingLocalFile) {
+      sourceBytes = await File(_photoPath!).readAsBytes();
+    } else if (_remotePhotoBytes != null) {
+      sourceBytes = _remotePhotoBytes;
+    }
+    if (sourceBytes == null) return _photoPath;
+
+    final codec = await ui.instantiateImageCodec(sourceBytes);
+    final frame = await codec.getNextFrame();
+    final srcImage = frame.image;
+
+    final bool swapDims = turns.isOdd;
+    final int outW = swapDims ? srcImage.height : srcImage.width;
+    final int outH = swapDims ? srcImage.width : srcImage.height;
+
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    canvas.translate(outW / 2.0, outH / 2.0);
+    canvas.rotate(turns * (math.pi / 2.0));
+    canvas.drawImage(
+      srcImage,
+      Offset(-srcImage.width / 2.0, -srcImage.height / 2.0),
+      Paint()..filterQuality = FilterQuality.high,
+    );
+
+    final picture = recorder.endRecording();
+    final rotatedImage = await picture.toImage(outW, outH);
+    final byteData = await rotatedImage.toByteData(format: ui.ImageByteFormat.png);
+    srcImage.dispose();
+    rotatedImage.dispose();
+    if (byteData == null) return _photoPath;
+
+    final String targetPath;
+    if (hasExistingLocalFile) {
+      targetPath = _photoPath!;
+    } else {
+      final dir = await getApplicationDocumentsDirectory();
+      final photosDir = Directory(p.join(dir.path, 'audit_photos'));
+      if (!photosDir.existsSync()) {
+        photosDir.createSync(recursive: true);
+      }
+      final fileTs = DateFormat('yyyy-MM-dd_HHmmss').format(now);
+      final safeId = activeId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '-');
+      targetPath = p.join(photosDir.path, '${fileTs}_$safeId.png');
+    }
+
+    await File(targetPath).writeAsBytes(byteData.buffer.asUint8List(), flush: true);
+    return targetPath;
+  }
+
+  void _openZoomablePhotoDialog() {
+    final Widget? rawImage = _photoPath != null
+        ? Image.file(File(_photoPath!), fit: BoxFit.contain)
+        : (_remotePhotoBytes != null
+            ? Image.memory(_remotePhotoBytes!, fit: BoxFit.contain)
+            : null);
+    if (rawImage == null) return;
+
+    int modalTurns = _photoQuarterTurns;
+
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withOpacity(0.92),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModalState) => Dialog.fullscreen(
+          backgroundColor: Colors.black,
+          child: Stack(
+            children: [
+              Center(
+                child: InteractiveViewer(
+                  minScale: 1.0,
+                  maxScale: 6.0,
+                  child: RotatedBox(
+                    quarterTurns: modalTurns,
+                    child: rawImage,
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 12,
+                right: 12,
+                bottom: 24,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withOpacity(0.78),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.white24),
+                  ),
+                  child: Text(
+                    _photoOverlaySummary(),
+                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                  ),
+                ),
+              ),
+              Positioned(
+                top: 16,
+                right: 12,
+                child: SafeArea(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton.filled(
+                        style: IconButton.styleFrom(
+                          backgroundColor: Colors.black.withOpacity(0.7),
+                          foregroundColor: Colors.white,
+                        ),
+                        tooltip: 'Obróć o 90°',
+                        onPressed: () {
+                          setModalState(() => modalTurns = (modalTurns + 1) % 4);
+                          setState(() {
+                            _photoQuarterTurns = (_photoQuarterTurns + 1) % 4;
+                            _hasDirtyEdits = true;
+                          });
+                        },
+                        icon: const Icon(Icons.rotate_right),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton.filled(
+                        style: IconButton.styleFrom(
+                          backgroundColor: Colors.black.withOpacity(0.7),
+                          foregroundColor: Colors.white,
+                        ),
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickManualPinTarget() async {
+    final candidates = widget.pagePins
+        .where((other) => other.id != widget.pin.id)
+        .toList();
+
+    if (candidates.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Brak innych punktów na tym rzucie PDF.')),
+      );
+      return;
+    }
+
+    final picked = await showDialog<LampPin>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: const Text('Wskaż oprawę na rzucie PDF'),
+        children: candidates.map((c) {
+          final label = c.currentId.isNotEmpty ? '${c.rawId} -> ${c.currentId}' : c.rawId;
+          return SimpleDialogOption(
+            onPressed: () => Navigator.of(ctx).pop(c),
+            child: Text('$label (${c.centerX.round()}, ${c.centerY.round()})'),
+          );
+        }).toList(),
+      ),
+    );
+
+    if (picked != null && mounted) {
+      setState(() {
+        _hasRelocatedCoords = true;
+        _coordsCtrl.text = GoogleSyncService.formatShortCoordEntry(
+          picked.pdfName,
+          picked.centerX,
+          picked.centerY,
+        );
+        _hasDirtyEdits = true;
+      });
+    }
+  }
+
+  List<LampPin> _findConflictingPins(String candidateId, String currentBaseId) {
+    final normCandidate = IdUtils.normalizeRaw(candidateId);
+    final normCurrentBase = IdUtils.normalizeRaw(currentBaseId);
+    if (normCandidate.isEmpty || normCandidate == normCurrentBase) return const [];
+
+    final List<LampPin> matches = [];
+    for (final pin in widget.pagePins) {
+      final samePin = pin.id != null && widget.pin.id != null && pin.id == widget.pin.id;
+      if (samePin) continue;
+      final normRaw = IdUtils.normalizeRaw(pin.rawId);
+      final normCur = IdUtils.normalizeRaw(pin.currentId);
+      if (normRaw == normCandidate || (normCur.isNotEmpty && normCur == normCandidate)) {
+        matches.add(pin);
+      }
+    }
+    return matches;
+  }
+
+  bool _isDuplicateInOtherStatuses(String candidateId, String currentBaseId) {
+    final normCandidate = IdUtils.normalizeRaw(candidateId);
+    final normCurrentBase = IdUtils.normalizeRaw(currentBaseId);
+    if (normCandidate.isEmpty || normCandidate == normCurrentBase) return false;
+
+    for (final st in widget.allStatuses.values) {
+      final normBase = IdUtils.normalizeRaw(st.baseId);
+      final normAct = IdUtils.normalizeRaw(st.actualId);
+      if (normBase == normCurrentBase) continue;
+      if (normBase == normCandidate || (normAct.isNotEmpty && normAct == normCandidate)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<_DuplicateDecision> _askDuplicateAction(
+    String idToCheck,
+    List<LampPin> conflictingPins,
+  ) async {
+    final res = await showDialog<_DuplicateDecision>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Numer należy już do innej oprawy'),
+        content: Text(
+          conflictingPins.isNotEmpty
+              ? 'Numer "$idToCheck" występuje już na planie (${conflictingPins.length}x). '
+                  'Możesz najpierw pokazać obie oprawy na planie, anulować albo zapisać mimo to.'
+              : 'Numer "$idToCheck" występuje już w bazie/innym rzucie. '
+                  'Możesz anulować albo zapisać mimo to.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(_DuplicateDecision.cancel),
+            child: const Text('Anuluj'),
+          ),
+          if (conflictingPins.isNotEmpty)
+            OutlinedButton.icon(
+              icon: const Icon(Icons.visibility, size: 18),
+              label: const Text('Pokaż oba na planie'),
+              onPressed: () => Navigator.of(ctx).pop(_DuplicateDecision.showBothOnMap),
+            ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(_DuplicateDecision.saveAnyway),
+            child: const Text('Zapisz mimo to'),
+          ),
+        ],
+      ),
+    );
+    return res ?? _DuplicateDecision.cancel;
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    final lampMask = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
+    final rawBase = widget.pin.rawId.trim();
+    final baseId = IdUtils.extractLampIdFromText(rawBase, mask: lampMask) ?? rawBase.toUpperCase();
+    final rawAct = _currentIdCtrl.text.trim();
+    final actualId = (rawAct.isNotEmpty && rawAct.toLowerCase() != 'brak')
+        ? (IdUtils.extractLampIdFromText(rawAct, mask: lampMask) ?? rawAct.toUpperCase())
+        : '';
+
+    final idToCheck = actualId.isNotEmpty ? actualId : (_isOutOfBase ? baseId : '');
+    if (idToCheck.isNotEmpty) {
+      final conflictingPins = _findConflictingPins(idToCheck, baseId);
+      final hasOtherStatusDup = _isDuplicateInOtherStatuses(idToCheck, baseId);
+      if (conflictingPins.isNotEmpty || hasOtherStatusDup) {
+        final decision = await _askDuplicateAction(idToCheck, conflictingPins);
+        if (!mounted) return;
+        if (decision == _DuplicateDecision.cancel) {
+          return;
+        }
+        if (decision == _DuplicateDecision.showBothOnMap) {
+          Navigator.of(context).pop(
+            LampActionSheetResult(
+              showConflictingPinsOnMap: [widget.pin, ...conflictingPins],
+              conflictQueryId: idToCheck,
+            ),
+          );
+          return;
+        }
+      }
+    }
+
+    setState(() => _saving = true);
+
+    try {
+      final isCustomAuthor = prefs.getBool('author_custom_override') ?? false;
+      final prefAuthor = prefs.getString('author_name')?.trim() ?? '';
+      final googleEmail = prefs.getString('google_user_email')?.trim() ?? '';
+      final author = isCustomAuthor
+          ? (prefAuthor.isNotEmpty ? prefAuthor : _savedAuthor.trim())
+          : (prefAuthor.isNotEmpty
+              ? prefAuthor
+              : (_savedAuthor.trim().isNotEmpty ? _savedAuthor.trim() : googleEmail));
+
+      final now = DateTime.now();
+      final nowStr = DateFormat('yyyy-MM-dd HH:mm').format(now);
+      final effectiveTs = _photoTimestamp.trim().isNotEmpty ? _photoTimestamp.trim() : nowStr;
+
+      final activeId = actualId.isNotEmpty ? actualId : baseId;
+      final bool wasRotated = (_photoQuarterTurns % 4) != 0;
+      final String? finalPhotoPath = await _persistRotatedPhotoIfNeeded(activeId, now);
+      if (wasRotated && finalPhotoPath != null) {
+        _photoPath = finalPhotoPath;
+        _photoQuarterTurns = 0;
+      }
+
+      final rawBatCap = _batCapCtrl.text.trim();
+      final normalizedBatCap = _normalizeBatteryCapOption(rawBatCap);
+      final batCap = normalizedBatCap.isNotEmpty ? normalizedBatCap : rawBatCap;
+      final batTech = _batTechCtrl.text.trim();
+      final modSpec = _modSpecCtrl.text.trim();
+      final comment = _commentCtrl.text.trim();
+
+      if (_hasBattery) {
+        if (normalizedBatCap.isNotEmpty) {
+          await _pushRecent(prefs, _kRecentBatCapKey, normalizedBatCap);
+        }
+        final normTech = _normalizeBatteryTechOption(batTech);
+        if (normTech.isNotEmpty) {
+          await _pushRecent(prefs, _kRecentBatTechKey, normTech);
+        }
+      }
+      if (_hasModule) {
+        final normMod = _normalizeModuleSpecOption(modSpec);
+        if (normMod.isNotEmpty) {
+          await _pushRecent(prefs, _kRecentModSpecKey, normMod);
+        }
+      }
+
+      double? targetX = widget.pin.centerX;
+      double? targetY = widget.pin.centerY;
+      final parsedCoords = GoogleSyncService.parseAllPdfCoords(_coordsCtrl.text);
+      if (parsedCoords.isNotEmpty) {
+        targetX = parsedCoords.last.x;
+        targetY = parsedCoords.last.y;
+      }
+
+      final coordsEntry = _coordsCtrl.text.trim().isNotEmpty
+          ? _coordsCtrl.text.trim()
+          : GoogleSyncService.formatShortCoordEntry(widget.pin.pdfName, targetX, targetY);
+
+      final bool addNewRow = _isOutOfBase;
+
+      final status = LampStatus(
+        baseId: baseId,
+        actualId: actualId,
+        hasBattery: _hasBattery,
+        batteryCapacity: batCap,
+        batteryTech: batTech,
+        hasModule: _hasModule,
+        moduleSpec: modSpec,
+        isDeleted: _isDeleted,
+        deletedAt: _isDeleted ? effectiveTs : '',
+        comment: comment,
+        author: author,
+        photoLocalPath: finalPhotoPath ?? '',
+        photoDriveUrl: wasRotated ? '' : (_existingPhotoUrl ?? ''),
+        isOutOfBase: _isOutOfBase,
+        hasRelocatedCoords: _hasRelocatedCoords,
+        coordsRaw: coordsEntry,
+        pdfName: widget.pin.pdfName,
+        pageIndex: widget.pin.pageIndex,
+        pinX: targetX,
+        pinY: targetY,
+        updatedAt: effectiveTs,
+      );
+
+      await LocalDb.instance.upsertStatus(status);
+
+      if (widget.pin.id != null && actualId.isNotEmpty) {
+        await LocalDb.instance.updateSpecificPinCurrentId(widget.pin.id!, actualId);
+      }
+
+      if (_hasRelocatedCoords && widget.pin.id != null) {
+        final halfW = (widget.pin.x1 - widget.pin.x0).abs() / 2.0;
+        final halfH = (widget.pin.y1 - widget.pin.y0).abs() / 2.0;
+        await LocalDb.instance.insertOrUpdateManualPin(
+          LampPin(
+            id: widget.pin.id,
+            pdfName: widget.pin.pdfName,
+            pageIndex: widget.pin.pageIndex,
+            rawId: baseId,
+            currentId: actualId,
+            x0: targetX - halfW,
+            y0: targetY - halfH,
+            x1: targetX + halfW,
+            y1: targetY + halfH,
+            pageWidth: widget.pin.pageWidth,
+            pageHeight: widget.pin.pageHeight,
+            isManualPin: true,
+          ),
+        );
+      }
+
+      final queueItem = SyncQueueItem(
+        baseId: baseId,
+        actualId: actualId,
+        hasBattery: _hasBattery,
+        batteryCapacity: batCap,
+        batteryTech: batTech,
+        hasModule: _hasModule,
+        moduleSpec: modSpec,
+        isDeleted: _isDeleted,
+        deletedAt: _isDeleted ? effectiveTs : '',
+        comment: comment,
+        author: author,
+        photoLocalPath: finalPhotoPath ?? '',
+        photoFileName: finalPhotoPath != null ? p.basename(finalPhotoPath) : '',
+        photoTakenAt: effectiveTs,
+        pdfName: widget.pin.pdfName,
+        pageIndex: widget.pin.pageIndex,
+        pinX: targetX,
+        pinY: targetY,
+        isOutOfBase: _isOutOfBase,
+        hasRelocatedCoords: _hasRelocatedCoords,
+        coordsEntry: coordsEntry,
+        addNewExcelRow: addNewRow,
+        appendCoords: _appendCoords,
+        createdAt: now.toIso8601String(),
+      );
+
+      await LocalDb.instance.enqueueAction(queueItem);
+
+      if (mounted) {
+        setState(() {
+          _isSavedInDb = true;
+          _hasDirtyEdits = false;
+          _savedUpdatedAt = effectiveTs;
+        });
+      }
+
+      if (!mounted) return;
+      Navigator.of(context).pop(
+        LampActionSheetResult(
+          saved: true,
+          selectedActualId: actualId.isNotEmpty ? actualId : null,
+          hasBattery: _hasBattery,
+          batteryCapacity: batCap,
+          batteryTech: batTech,
+          hasModule: _hasModule,
+          moduleSpec: modSpec,
+          isDeleted: _isDeleted,
+          comment: comment,
+          photoLocalPath: finalPhotoPath,
+          isOutOfBase: _isOutOfBase,
+          hasRelocatedCoords: _hasRelocatedCoords,
+          coordsEntry: coordsEntry,
+          addNewExcelRow: addNewRow,
+          appendCoords: _appendCoords,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 
   @override
   void dispose() {
-    _pdfController.removeListener(_onPdfCameraChanged);
-    _searchCtrl.dispose();
+    _batCapCtrl.removeListener(_onTextChanged);
+    _batTechCtrl.removeListener(_onTextChanged);
+    _modSpecCtrl.removeListener(_onTextChanged);
+    _currentIdCtrl.removeListener(_onTextChanged);
+    _commentCtrl.removeListener(_onTextChanged);
+    _coordsCtrl.removeListener(_onTextChanged);
+    _currentIdCtrl.dispose();
+    _batCapCtrl.dispose();
+    _batTechCtrl.dispose();
+    _modSpecCtrl.dispose();
+    _commentCtrl.dispose();
+    _coordsCtrl.dispose();
     super.dispose();
   }
 
-  String _pinKey(LampPin pin) {
-    return '${pin.id ?? -1}|${pin.rawId.toLowerCase()}|${pin.centerX.toStringAsFixed(1)}|${pin.centerY.toStringAsFixed(1)}';
+  String _photoOverlaySummary() {
+    final activeId = _currentIdCtrl.text.trim().isNotEmpty
+        ? _currentIdCtrl.text.trim()
+        : widget.pin.rawId;
+    final batSummary = [
+      if (_batCapCtrl.text.trim().isNotEmpty) _batCapCtrl.text.trim(),
+      if (_batTechCtrl.text.trim().isNotEmpty) _batTechCtrl.text.trim(),
+    ].join(' ');
+    final modSummary = _modSpecCtrl.text.trim();
+    final specPart = [
+      if (batSummary.isNotEmpty) 'Bat: $batSummary',
+      if (modSummary.isNotEmpty) 'Mod: $modSummary',
+    ].join(' • ');
+    final timePart = _photoTimestamp.trim().isNotEmpty
+        ? _photoTimestamp.trim()
+        : (_savedUpdatedAt.trim().isNotEmpty ? _savedUpdatedAt.trim() : '');
+
+    return [
+      'Oprawa: $activeId',
+      if (specPart.isNotEmpty) specPart,
+      if (timePart.isNotEmpty) 'Czas: $timePart',
+    ].join(' | ');
   }
 
-  Map<String, LampStatus> _buildPinStatusCache(List<LampPin> pins, List<LampStatus> allStatuses) {
-    final Map<String, LampStatus> cache = {};
-    if (pins.isEmpty || allStatuses.isEmpty) return cache;
-
-    final Map<String, List<LampStatus>> byNormId = {};
-    for (final st in allStatuses) {
-      final b = IdUtils.normalizeRaw(st.baseId).toLowerCase();
-      if (b.isNotEmpty) {
-        byNormId.putIfAbsent(b, () => []).add(st);
-      }
-      if (st.actualId.trim().isNotEmpty && st.actualId.trim().toLowerCase() != 'brak') {
-        final a = IdUtils.normalizeRaw(st.actualId).toLowerCase();
-        if (a.isNotEmpty && a != b) {
-          byNormId.putIfAbsent(a, () => []).add(st);
-        }
-      }
-    }
-
-    for (final pin in pins) {
-      final normRaw = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
-      final normCur = IdUtils.normalizeRaw(pin.currentId).toLowerCase();
-
-      final List<LampStatus> candidates = [
-        ...?byNormId[normRaw],
-        if (normCur.isNotEmpty && normCur != normRaw) ...?byNormId[normCur],
-      ];
-      if (candidates.isEmpty) continue;
-
-      if (candidates.length == 1) {
-        cache[_pinKey(pin)] = candidates.first;
-        continue;
-      }
-
-      LampStatus? best;
-      double bestScore = double.infinity;
-      for (final st in candidates) {
-        double score = 0.0;
-        if (st.pdfName.isNotEmpty) {
-          score += (st.pdfName.toLowerCase() == pin.pdfName.toLowerCase()) ? 0.0 : 5000.0;
-        }
-        final pts = GoogleSyncService.parseAllPdfCoords(st.coordsRaw);
-        if (pts.isNotEmpty) {
-          double minPtDist = double.infinity;
-          for (final pt in pts) {
-            final d = sqrt(pow(pt.x - pin.centerX, 2) + pow(pt.y - pin.centerY, 2));
-            if (d < minPtDist) minPtDist = d;
-          }
-          score += minPtDist;
-        } else if (st.pinX != null && st.pinY != null) {
-          score += sqrt(pow(st.pinX! - pin.centerX, 2) + pow(st.pinY! - pin.centerY, 2));
-        } else {
-          score += 500.0;
-        }
-        if (score < bestScore) {
-          bestScore = score;
-          best = st;
-        }
-      }
-      if (best != null) {
-        cache[_pinKey(pin)] = best;
-      }
-    }
-
-    return cache;
-  }
-
-  LampStatus? _resolveStatusForPin(LampPin pin) {
-    final cached = _pinStatusCache[_pinKey(pin)];
-    if (cached != null) return cached;
-    return _statuses[pin.rawId.toLowerCase()] ??
-        (pin.currentId.isNotEmpty ? _statuses[pin.currentId.toLowerCase()] : null);
-  }
-
-  String _buildDiagText(LampPin pin) {
-    final page = _pdfController.isReady
-        ? _pdfController.pages.where((pg) => pg.pageNumber == pin.pageIndex + 1).firstOrNull
-        : null;
-    final pdfW = page?.width;
-    final pdfH = page?.height;
-    final cx = pin.centerX;
-    final cy = pin.centerY;
-    final ratioW = (pdfW != null && pin.pageWidth > 0) ? (pdfW / pin.pageWidth) : null;
-    final ratioH = (pdfH != null && pin.pageHeight > 0) ? (pdfH / pin.pageHeight) : null;
-
-    return 'AP=${pin.rawId}${pin.currentId.isNotEmpty ? " -> ${pin.currentId}" : ""} (man=${pin.isManualPin}) | '
-        'środek=(${cx.toStringAsFixed(1)}, ${cy.toStringAsFixed(1)}) | '
-        'box=(${pin.x0.toStringAsFixed(1)}, ${pin.y0.toStringAsFixed(1)}, ${pin.x1.toStringAsFixed(1)}, ${pin.y1.toStringAsFixed(1)}) | '
-        'db=${pin.pageWidth.toStringAsFixed(0)}x${pin.pageHeight.toStringAsFixed(0)} | '
-        'pdf=${pdfW?.toStringAsFixed(0) ?? "?"}x${pdfH?.toStringAsFixed(0) ?? "?"} | '
-        'skala=${ratioW?.toStringAsFixed(3) ?? "?"}x${ratioH?.toStringAsFixed(3) ?? "?"}';
-  }
-
-  void _stepZoom(double factor) {
-    if (!_pdfController.isReady) return;
-    final current = _pdfController.currentZoom;
-    final target = (current * factor).clamp(0.5, 24.0);
-    final actualFactor = target / current;
-    if ((actualFactor - 1.0).abs() < 0.001) return;
-
-    final view = _pdfController.viewSize;
-    final pivot = Offset(view.width / 2.0, view.height / 2.0);
-    final nextMatrix = Matrix4.identity()
-      ..translate(pivot.dx, pivot.dy)
-      ..scale(actualFactor)
-      ..translate(-pivot.dx, -pivot.dy)
-      ..multiply(_pdfController.value);
-
-    _pdfController.goTo(nextMatrix);
-    setState(() => _currentZoom = target);
-  }
-
-  double _pinBoxWidth(LampPin pin) => max((pin.x1 - pin.x0).abs(), 1.0);
-  double _pinBoxHeight(LampPin pin) => max((pin.y1 - pin.y0).abs(), 1.0);
-  double _pinBoxArea(LampPin pin) => _pinBoxWidth(pin) * _pinBoxHeight(pin);
-
-  bool _isClearlyOversizedNoisePin(LampPin pin, double medianArea, double medianH) {
-    if (pin.isManualPin) return false;
-    final w = _pinBoxWidth(pin);
-    final h = _pinBoxHeight(pin);
-    final area = _pinBoxArea(pin);
-    if (w > 150.0 || h > 36.0) return true;
-    if (medianH > 0 && h > medianH * 2.2) return true;
-    if (medianArea > 0 && area > medianArea * 5.0) return true;
-    return false;
-  }
-
-  bool _shouldKeepCandidatePin(LampPin candidate, LampPin existing) {
-    final candArea = _pinBoxArea(candidate);
-    final existArea = _pinBoxArea(existing);
-    final bool candOversized = candArea > existArea * 2.2;
-    final bool existOversized = existArea > candArea * 2.2;
-
-    if (candOversized && !existOversized) return false;
-    if (existOversized && !candOversized) return true;
-    if (candidate.isManualPin && !existing.isManualPin) return true;
-    if (!candidate.isManualPin && existing.isManualPin) return false;
-    return candArea < existArea;
-  }
-
-  List<LampPin> _deduplicatePins(List<LampPin> rawPins) {
-    if (rawPins.isEmpty) return const [];
-
-    final autoPins = rawPins.where((p) => !p.isManualPin).toList();
-    final areas = autoPins.where((p) => _pinBoxArea(p) > 0).map(_pinBoxArea).toList()..sort();
-    final heights = autoPins.where((p) => _pinBoxHeight(p) > 0).map(_pinBoxHeight).toList()..sort();
-
-    final double medianArea = areas.isEmpty ? 0.0 : areas[areas.length ~/ 2];
-    final double medianH = heights.isEmpty ? 0.0 : heights[heights.length ~/ 2];
-
-    final filtered =
-        rawPins.where((p) => !_isClearlyOversizedNoisePin(p, medianArea, medianH)).toList();
-    final List<LampPin> result = [];
-
-    for (final pin in filtered) {
-      final normId = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
-      int? matchedIdx;
-
-      for (int i = 0; i < result.length; i++) {
-        final existing = result[i];
-        final existingNorm = IdUtils.normalizeRaw(existing.rawId).toLowerCase();
-        final dist = sqrt(
-          pow(pin.centerX - existing.centerX, 2) + pow(pin.centerY - existing.centerY, 2),
-        );
-
-        final bool sameId = normId.isNotEmpty && normId == existingNorm;
-        if (sameId && dist < 45.0) {
-          matchedIdx = i;
-          break;
-        }
-        if (dist < 10.0 && (sameId || normId.isEmpty || existingNorm.isEmpty)) {
-          matchedIdx = i;
-          break;
-        }
-      }
-
-      if (matchedIdx == null) {
-        result.add(pin);
-      } else {
-        final existing = result[matchedIdx];
-        if (_shouldKeepCandidatePin(pin, existing)) {
-          result[matchedIdx] = pin;
-        }
-      }
-    }
-
-    return result;
-  }
-
-  Future<String?> _findExistingPdfFile(String pdfName) async {
-    final cleanName = p.basename(pdfName.trim());
-    if (cleanName.isEmpty) return null;
-    final appDir = await getApplicationDocumentsDirectory();
-
-    final primary = File(p.join(appDir.path, 'rzuty_pdf', cleanName));
-    if (primary.existsSync()) return primary.path;
-
-    final legacyPdfs = File(p.join(appDir.path, 'pdfs', cleanName));
-    if (legacyPdfs.existsSync()) {
-      final targetDir = Directory(p.join(appDir.path, 'rzuty_pdf'));
-      if (!targetDir.existsSync()) {
-        targetDir.createSync(recursive: true);
-      }
-      final migrated = await legacyPdfs.copy(p.join(targetDir.path, cleanName));
-      return migrated.path;
-    }
-
-    final rootFile = File(p.join(appDir.path, cleanName));
-    if (rootFile.existsSync()) return rootFile.path;
-
-    return null;
-  }
-
-  Future<void> _reloadAll() async {
-    final prefs = await SharedPreferences.getInstance();
-    final diagPref = prefs.getBool('diag_coords_enabled') ?? false;
-    final maskPref = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
-    final appDir = await getApplicationDocumentsDirectory();
-    final combinedSet = <String>{};
-
-    for (final n in prefs.getStringList('loaded_pdfs') ?? const <String>[]) {
-      final clean = p.basename(n.trim());
-      if (clean.isNotEmpty) combinedSet.add(clean);
-    }
-
-    final allPins = await LocalDb.instance.getAllPins();
-    for (final pin in allPins) {
-      final clean = p.basename(pin.pdfName.trim());
-      if (clean.isNotEmpty) combinedSet.add(clean);
-    }
-
-    for (final folder in ['rzuty_pdf', 'pdfs']) {
-      final dir = Directory(p.join(appDir.path, folder));
-      if (dir.existsSync()) {
-        for (final entity in dir.listSync()) {
-          if (entity is File && entity.path.toLowerCase().endsWith('.pdf')) {
-            combinedSet.add(p.basename(entity.path));
-          }
-        }
-      }
-    }
-
-    final pdfs = combinedSet.toList()..sort();
-    await prefs.setStringList('loaded_pdfs', pdfs);
-
-    final statusesMap = await LocalDb.instance.getAllStatusesMap();
-    final uniqueStatuses = <String, LampStatus>{};
-    for (final s in statusesMap.values) {
-      uniqueStatuses[s.baseId.toLowerCase()] = s;
-    }
-    final pending = await LocalDb.instance.getPendingCount();
-
-    final selectedPdfNext = pdfs.isEmpty
-        ? ''
-        : (_selectedPdf.isEmpty || !pdfs.contains(_selectedPdf) ? pdfs.first : _selectedPdf);
-
-    List<LampPin> pagePinsNext = [];
-    String? resolvedPathNext;
-    if (selectedPdfNext.isNotEmpty) {
-      final rawPins = await LocalDb.instance.getPinsForPage(selectedPdfNext, _selectedPage);
-      pagePinsNext = _deduplicatePins(rawPins);
-      resolvedPathNext = await _findExistingPdfFile(selectedPdfNext);
-    }
-
-    final pinCacheNext = _buildPinStatusCache(pagePinsNext, uniqueStatuses.values.toList());
-
-    if (!mounted) return;
-    setState(() {
-      _diagEnabled = diagPref;
-      _lampMask = maskPref;
-      if (!_diagEnabled) _diagInfo = null;
-      _pdfNames = pdfs;
-      _selectedPdf = selectedPdfNext;
-      _selectedPdfFilePath = resolvedPathNext;
-      _pagePins = pagePinsNext;
-      _statuses = statusesMap;
-      _pinStatusCache = pinCacheNext;
-      _pendingSyncCount = pending;
-    });
-  }
-
-  Future<void> _loadPdfPageData(String pdfName, int pageIndex) async {
-    final rawPins = await LocalDb.instance.getPinsForPage(pdfName, pageIndex);
-    final pins = _deduplicatePins(rawPins);
-    final resolvedPath = await _findExistingPdfFile(pdfName);
-    final allStatuses = _statuses.values.toList();
-    final pinCache = _buildPinStatusCache(pins, allStatuses);
-
-    if (!mounted) return;
-    setState(() {
-      _pagePins = pins;
-      _selectedPdfFilePath = resolvedPath;
-      _pinStatusCache = pinCache;
-    });
-  }
-
-  void _zoomToPin(LampPin pin) {
-    if (!_pdfController.isReady) return;
-    final pageNumber = pin.pageIndex + 1;
-    final page = _pdfController.pages.where((pg) => pg.pageNumber == pageNumber).firstOrNull;
-    if (page == null) return;
-
-    const double margin = 60.0;
-    final left = (pin.x0 - margin).clamp(0.0, page.width);
-    final right = (pin.x1 + margin).clamp(0.0, page.width);
-    final top = (pin.y0 - margin).clamp(0.0, page.height);
-    final bottom = (pin.y1 + margin).clamp(0.0, page.height);
-
-    final targetRect = Rect.fromLTRB(left, top, right, bottom);
-    final matrix = _pdfController.calcMatrixForRect(targetRect);
-    _pdfController.goTo(matrix);
-  }
-
-  /// Zbiera wszystkie wystąpienia danego numeru (po rawId, currentId oraz statusach)
-  /// ze wszystkich rzutów PDF, z priorytetem bieżącego rzutu i strony.
-  Future<List<LampPin>> _findAllMatchingPinsAcrossPdfs(String rawQuery) async {
-    final clean = rawQuery.trim();
-    if (clean.isEmpty) return const [];
-
-    final formattedId = IdUtils.formatMacId(clean, mask: _lampMask);
-    final normQuery = IdUtils.normalizeRaw(formattedId).toLowerCase();
-    final normRawQuery = IdUtils.normalizeRaw(clean).toLowerCase();
-    if (normQuery.isEmpty && normRawQuery.isEmpty) return const [];
-
-    final allRawPins = await LocalDb.instance.getAllPins();
-    final allStatusesList = _statuses.values.toList();
-
-    // Grupujemy piny per (pdfName, pageIndex) i deduplikujemy tak samo jak na ekranie
-    final Map<String, List<LampPin>> groupedByPage = {};
-    for (final pin in allRawPins) {
-      final key = '${pin.pdfName}||${pin.pageIndex}';
-      groupedByPage.putIfAbsent(key, () => []).add(pin);
-    }
-
-    final List<LampPin> exactMatches = [];
-    final List<LampPin> partialMatches = [];
-
-    for (final entry in groupedByPage.entries) {
-      final deduped = _deduplicatePins(entry.value);
-      final cache = _buildPinStatusCache(deduped, allStatusesList);
-
-      for (final pin in deduped) {
-        final st = cache[_pinKey(pin)] ??
-            _statuses[pin.rawId.toLowerCase()] ??
-            (pin.currentId.isNotEmpty ? _statuses[pin.currentId.toLowerCase()] : null);
-
-        final rNorm = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
-        final cNorm = IdUtils.normalizeRaw(pin.currentId).toLowerCase();
-        final sActNorm = IdUtils.normalizeRaw(st?.actualId ?? '').toLowerCase();
-        final sBaseNorm = IdUtils.normalizeRaw(st?.baseId ?? '').toLowerCase();
-
-        final candidates = [rNorm, cNorm, sActNorm, sBaseNorm].where((e) => e.isNotEmpty);
-
-        final bool isExact = candidates.any((c) => c == normQuery || c == normRawQuery);
-        if (isExact) {
-          exactMatches.add(pin);
-        } else if (normRawQuery.length >= 3 && candidates.any((c) => c.contains(normRawQuery))) {
-          partialMatches.add(pin);
-        }
-      }
-    }
-
-    final matches = exactMatches.isNotEmpty ? exactMatches : partialMatches;
-    matches.sort((a, b) {
-      final aCur = (a.pdfName == _selectedPdf && a.pageIndex == _selectedPage) ? 0 : 1;
-      final bCur = (b.pdfName == _selectedPdf && b.pageIndex == _selectedPage) ? 0 : 1;
-      if (aCur != bCur) return aCur.compareTo(bCur);
-      final pdfCmp = a.pdfName.compareTo(b.pdfName);
-      if (pdfCmp != 0) return pdfCmp;
-      if (a.pageIndex != b.pageIndex) return a.pageIndex.compareTo(b.pageIndex);
-      final yCmp = a.centerY.compareTo(b.centerY);
-      if (yCmp != 0) return yCmp;
-      return a.centerX.compareTo(b.centerX);
-    });
-
-    return matches;
-  }
-
-  /// Przybliża widok na duplikat o podanym indeksie (z obsługą przełączenia pliku/strony PDF).
-  Future<void> _focusConflictAtIndex(int index, {bool openSheetAfter = false}) async {
-    if (_conflictPins.isEmpty) return;
-    final wrappedIndex = ((index % _conflictPins.length) + _conflictPins.length) % _conflictPins.length;
-    final targetPin = _conflictPins[wrappedIndex];
-    final bool switchedPdf = _selectedPdf != targetPin.pdfName || _selectedPage != targetPin.pageIndex;
-
-    if (switchedPdf) {
-      setState(() {
-        _selectedPdf = targetPin.pdfName;
-        _selectedPage = targetPin.pageIndex;
-      });
-      await _loadPdfPageData(targetPin.pdfName, targetPin.pageIndex);
-    }
-
-    if (!mounted) return;
-    setState(() {
-      _conflictIndex = wrappedIndex;
-      _lastHighlightedPinId = targetPin.id;
-      _lastHighlightedId = targetPin.rawId;
-      _pendingVerifyPin = (!openSheetAfter && _conflictPins.length == 1) ? targetPin : null;
-      _pendingVerifyScannedId = _conflictQueryId ?? targetPin.displayId;
-      _diagInfo = _diagEnabled ? _buildDiagText(targetPin) : null;
-    });
-
-    Future.delayed(Duration(milliseconds: switchedPdf ? 220 : 90), () {
-      if (!mounted) return;
-      if (_diagEnabled) {
-        setState(() => _diagInfo = _buildDiagText(targetPin));
-      }
-      _zoomToPin(targetPin);
-    });
-
-    if (openSheetAfter) {
-      await _openLampActionSheet(targetPin, prefilledScannedId: _conflictQueryId);
-    }
-  }
-
-  Future<void> _locateIdOnMap(String rawQuery, {bool openSheetAfter = false}) async {
-    final clean = rawQuery.trim();
-    if (clean.isEmpty) return;
-
-    final formattedId = IdUtils.formatMacId(clean, mask: _lampMask);
-    final normNow = IdUtils.normalizeRaw(formattedId).toLowerCase();
-
-    // Ponowne wciśnięcie lupki / Enter dla tego samego numeru przechodzi na kolejny duplikat!
-    if (!openSheetAfter &&
-        _conflictPins.length > 1 &&
-        normNow.isNotEmpty &&
-        normNow == _lastSearchNormQuery) {
-      await _focusConflictAtIndex(_conflictIndex + 1);
-      return;
-    }
-
-    final matches = await _findAllMatchingPinsAcrossPdfs(clean);
-
-    if (matches.isNotEmpty) {
-      _lastSearchNormQuery = normNow;
-      if (matches.length > 1) {
-        setState(() {
-          _conflictPins = matches;
-          _conflictIndex = 0;
-          _conflictQueryId = formattedId;
-          _pendingVerifyPin = null;
-        });
-        await _focusConflictAtIndex(0, openSheetAfter: openSheetAfter);
-      } else {
-        final foundPin = matches.first;
-        if (_selectedPdf != foundPin.pdfName || _selectedPage != foundPin.pageIndex) {
-          setState(() {
-            _selectedPdf = foundPin.pdfName;
-            _selectedPage = foundPin.pageIndex;
-          });
-          await _loadPdfPageData(foundPin.pdfName, foundPin.pageIndex);
-        }
-
-        setState(() {
-          _conflictPins = const [];
-          _conflictIndex = 0;
-          _conflictQueryId = null;
-          _lastHighlightedPinId = foundPin.id;
-          _lastHighlightedId = foundPin.rawId;
-          _pendingVerifyPin = openSheetAfter ? null : foundPin;
-          _pendingVerifyScannedId = formattedId;
-          _diagInfo = _diagEnabled ? _buildDiagText(foundPin) : null;
-        });
-
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _diagEnabled) {
-            setState(() => _diagInfo = _buildDiagText(foundPin));
-          }
-          _zoomToPin(foundPin);
-        });
-
-        if (openSheetAfter) {
-          await _openLampActionSheet(foundPin, prefilledScannedId: formattedId);
-        }
-      }
-    } else if (!openSheetAfter) {
-      _lastSearchNormQuery = '';
-      if (!mounted) return;
-      final choice = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text('Nie znaleziono na planie: $formattedId'),
-          content: const Text(
-            'Ten numer nie występuje na żadnym załadowanym rysunku PDF.\n\n'
-            '• Wybierz "Dodaj nową oprawę", jeśli to dodatkowa lampa spoza planu.\n'
-            '• Wybierz "Przenieś / podmień oprawę", jeśli oprawa zmieniła miejsce lub numer.',
+  Widget _buildLampNumberBadge() {
+    final String displayBase = _currentIdCtrl.text.trim().isNotEmpty
+        ? _currentIdCtrl.text.trim()
+        : widget.pin.rawId;
+
+    if (_isDeleted) {
+      return CustomPaint(
+        foregroundPainter: _StrikeCrossPainter(color: const Color(0xFFD50000)),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: const Color(0xFFD50000), width: 1.8),
           ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop('cancel'), child: const Text('Anuluj')),
-            OutlinedButton(
-              onPressed: () => Navigator.of(ctx).pop('replace_old'),
-              child: const Text('Przenieś / podmień (wskażę na planie)'),
+          child: Text(
+            displayBase,
+            style: const TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: Color(0xFFD50000),
             ),
-            ElevatedButton(
-              onPressed: () => Navigator.of(ctx).pop('new_lamp'),
-              child: const Text('Dodaj nową oprawę'),
-            ),
-          ],
+          ),
         ),
       );
-
-      if (choice == 'new_lamp') {
-        setState(() {
-          _pendingNewLampIdToPlace = formattedId;
-          _pendingRelocateBaseId = null;
-          _pendingVerifyPin = null;
-          _deleteMode = false;
-        });
-      } else if (choice == 'replace_old') {
-        setState(() {
-          _pendingRelocateBaseId = formattedId;
-          _pendingNewLampIdToPlace = null;
-          _pendingVerifyPin = null;
-          _deleteMode = false;
-        });
-      }
-    } else if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Nie znaleziono oprawy pasującej do: $clean')),
-      );
     }
-  }
 
-  Future<void> _startScanFlow({bool openSheetDirect = false}) async {
-    final scannedId = await Navigator.of(context).push<String>(
-      MaterialPageRoute(builder: (_) => const ScannerScreen()),
+    final bool hasCommentOnly =
+        !_hasBattery && !_hasModule && _commentCtrl.text.trim().isNotEmpty;
+
+    final Color bgColor;
+    final Color borderColor;
+    final Color textColor;
+    final String suffix;
+
+    if (_hasBattery) {
+      bgColor = const Color(0xFFF3E5F5);
+      borderColor = const Color(0xFF7B1FA2);
+      textColor = _hasModule ? const Color(0xFFD50000) : const Color(0xFF4A148C);
+      suffix = '_B';
+    } else if (_hasModule) {
+      bgColor = const Color(0xFFFFCDD2);
+      borderColor = const Color(0xFFD32F2F);
+      textColor = const Color(0xFFB71C1C);
+      suffix = '_M';
+    } else if (hasCommentOnly) {
+      bgColor = const Color(0xFFE8F5E9);
+      borderColor = const Color(0xFF2E7D32);
+      textColor = const Color(0xFF1B5E20);
+      suffix = '_U';
+    } else {
+      bgColor = const Color(0xFFE3F2FD);
+      borderColor = const Color(0xFF1565C0);
+      textColor = const Color(0xFF0D47A1);
+      suffix = '';
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: borderColor, width: 1.8),
+      ),
+      child: Text(
+        '$displayBase$suffix',
+        style: TextStyle(
+          fontSize: 16,
+          fontWeight: FontWeight.bold,
+          color: textColor,
+        ),
+      ),
     );
-    if (scannedId == null || scannedId.trim().isEmpty) return;
-    _searchCtrl.text = scannedId.trim();
-    await _locateIdOnMap(scannedId.trim(), openSheetAfter: openSheetDirect);
   }
 
-  LampPin? _hitTestPin(double tapX, double tapY, {bool manualOnly = false}) {
-    final double safeZoom = _currentZoom.clamp(0.5, 24.0);
-    final double pad = (16.0 / safeZoom).clamp(4.0, 24.0);
-    final double maxRadius = (26.0 / safeZoom).clamp(8.0, 34.0);
-    final double maxRadiusSq = maxRadius * maxRadius;
+  Widget _buildDbSavedBadge() {
+    final bool unsavedChanges = _hasDirtyEdits || !_isSavedInDb;
+    final Color bg = unsavedChanges ? Colors.red.shade700 : Colors.green.shade700;
+    final Color border = unsavedChanges ? Colors.red.shade900 : Colors.green.shade900;
+    const Color fg = Colors.white;
+    final IconData icon = unsavedChanges ? Icons.warning_amber_rounded : Icons.check_circle_outline;
+    final String label = unsavedChanges ? 'Nie zapisano' : 'Zapisano w bazie';
 
-    LampPin? rectHitPin;
-    double bestRectDistSq = double.infinity;
-
-    LampPin? nearestPin;
-    double bestDistSq = maxRadiusSq;
-
-    for (final pin in _pagePins) {
-      if (manualOnly && !pin.isManualPin) continue;
-
-      final left = (pin.x0 < pin.x1 ? pin.x0 : pin.x1) - pad;
-      final right = (pin.x0 > pin.x1 ? pin.x0 : pin.x1) + pad;
-      final top = (pin.y0 < pin.y1 ? pin.y0 : pin.y1) - pad;
-      final bottom = (pin.y0 > pin.y1 ? pin.y0 : pin.y1) + pad;
-
-      final dx = pin.centerX - tapX;
-      final dy = pin.centerY - tapY;
-      final distSq = dx * dx + dy * dy;
-
-      if (tapX >= left && tapX <= right && tapY >= top && tapY <= bottom) {
-        if (distSq < bestRectDistSq) {
-          bestRectDistSq = distSq;
-          rectHitPin = pin;
-        }
-      } else if (distSq < bestDistSq) {
-        bestDistSq = distSq;
-        nearestPin = pin;
-      }
-    }
-
-    return rectHitPin ?? nearestPin;
-  }
-
-  void _startDuplicateVerification(List<LampPin> pins, {String? newActualId}) {
-    if (pins.isEmpty) return;
-    setState(() {
-      _dupQueue = List<LampPin>.from(pins);
-      _dupIndex = 0;
-      _dupGoodPins.clear();
-      _dupBadPins.clear();
-      _dupSummaryOpen = false;
-      _awaitingNewLocForRejectedDup = false;
-      _dupOriginalBaseId = pins.first.rawId;
-      _dupNewActualId = newActualId;
-      _lastHighlightedPinId = pins.first.id;
-      _lastHighlightedId = pins.first.rawId;
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) => _zoomToPin(pins.first));
-  }
-
-  void _cancelDuplicateVerification() {
-    setState(() {
-      _dupQueue = [];
-      _dupIndex = 0;
-      _dupGoodPins.clear();
-      _dupBadPins.clear();
-      _dupSummaryOpen = false;
-      _awaitingNewLocForRejectedDup = false;
-      _dupOriginalBaseId = null;
-      _dupNewActualId = null;
-    });
-  }
-
-  void _recordDupDecision({required bool isGood}) {
-    if (_dupIndex >= _dupQueue.length) return;
-    final current = _dupQueue[_dupIndex];
-    setState(() {
-      if (isGood) {
-        _dupGoodPins.add(current);
-      } else {
-        _dupBadPins.add(current);
-      }
-      if (_dupIndex + 1 < _dupQueue.length) {
-        _dupIndex++;
-        final nextPin = _dupQueue[_dupIndex];
-        _lastHighlightedPinId = nextPin.id;
-        _lastHighlightedId = nextPin.rawId;
-        WidgetsBinding.instance.addPostFrameCallback((_) => _zoomToPin(nextPin));
-      } else {
-        _dupSummaryOpen = true;
-      }
-    });
-  }
-
-  Future<void> _confirmDuplicateVerification() async {
-    if (_dupGoodPins.isEmpty) {
-      setState(() {
-        _dupSummaryOpen = false;
-        _awaitingNewLocForRejectedDup = true;
-      });
-      return;
-    }
-
-    final prefs = await SharedPreferences.getInstance();
-    final author = prefs.getString('author_name') ?? '';
-    final now = DateTime.now();
-    final stamp = DateFormat('yyyy-MM-dd HH:mm').format(now);
-    final baseId = IdUtils.formatMacId(
-      _dupOriginalBaseId ?? _dupGoodPins.first.rawId,
-      mask: _lampMask,
-    );
-
-    for (int i = 0; i < _dupGoodPins.length; i++) {
-      final gp = _dupGoodPins[i];
-      final existing = _resolveStatusForPin(gp);
-      final entry = GoogleSyncService.formatShortCoordEntry(gp.pdfName, gp.centerX, gp.centerY);
-      final mergedCoords = GoogleSyncService.mergeCoordEntries(existing?.coordsRaw ?? '', entry);
-
-      final st = LampStatus(
-        baseId: baseId,
-        actualId: existing?.actualId ?? '',
-        hasBattery: existing?.hasBattery ?? false,
-        batteryCapacity: existing?.batteryCapacity ?? '',
-        batteryTech: existing?.batteryTech ?? '',
-        hasModule: existing?.hasModule ?? false,
-        moduleSpec: existing?.moduleSpec ?? '',
-        isDeleted: existing?.isDeleted ?? false,
-        deletedAt: existing?.deletedAt ?? '',
-        comment: existing?.comment ?? '',
-        author: author,
-        photoLocalPath: existing?.photoLocalPath ?? '',
-        photoDriveUrl: existing?.photoDriveUrl ?? '',
-        isOutOfBase: existing?.isOutOfBase ?? false,
-        hasRelocatedCoords: true,
-        coordsRaw: mergedCoords,
-        pdfName: gp.pdfName,
-        pageIndex: gp.pageIndex,
-        pinX: gp.centerX,
-        pinY: gp.centerY,
-        updatedAt: stamp,
-      );
-      await LocalDb.instance.upsertStatus(st);
-
-      await LocalDb.instance.enqueueAction(
-        SyncQueueItem(
-          baseId: baseId,
-          actualId: st.actualId,
-          hasBattery: st.hasBattery,
-          batteryCapacity: st.batteryCapacity,
-          batteryTech: st.batteryTech,
-          hasModule: st.hasModule,
-          moduleSpec: st.moduleSpec,
-          isDeleted: st.isDeleted,
-          deletedAt: st.deletedAt,
-          comment: st.comment,
-          author: author,
-          photoLocalPath: '',
-          photoFileName: '',
-          photoTakenAt: stamp,
-          isOutOfBase: st.isOutOfBase,
-          hasRelocatedCoords: true,
-          coordsEntry: entry,
-          appendCoords: i > 0,
-          addNewExcelRow: false,
-          pdfName: gp.pdfName,
-          pageIndex: gp.pageIndex,
-          pinX: gp.centerX,
-          pinY: gp.centerY,
-          createdAt: now.toIso8601String(),
-          synced: 0,
-        ),
-      );
-    }
-
-    _cancelDuplicateVerification();
-    await _reloadAll();
-    GoogleSyncService.instance.flushOfflineQueue().then((_) => _reloadAll()).catchError((_) {});
-  }
-
-  Future<void> _markPinDeletedWithTrace(LampPin pin) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Skreślić lampę z planu?'),
-        content: Text(
-          'Oprawa ${pin.displayId} zostanie przekreślona na czerwono na planie, '
-          'a jej data usunięcia trafi do arkusza.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Anuluj')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Skreśl oprawę'),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: border, width: 1.2),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 15, color: fg),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: fg),
           ),
         ],
       ),
     );
-    if (confirm != true) return;
+  }
 
-    final prefs = await SharedPreferences.getInstance();
-    final author = prefs.getString('author_name') ?? '';
-    final now = DateTime.now();
-    final stamp = DateFormat('yyyy-MM-dd HH:mm').format(now);
-    final existing = _resolveStatusForPin(pin);
-    const bool isRelocated = true;
-    final entry = GoogleSyncService.formatShortCoordEntry(pin.pdfName, pin.centerX, pin.centerY);
-
-    final status = LampStatus(
-      baseId: IdUtils.formatMacId(pin.rawId, mask: _lampMask),
-      actualId: existing?.actualId ?? '',
-      hasBattery: existing?.hasBattery ?? false,
-      batteryCapacity: existing?.batteryCapacity ?? '',
-      batteryTech: existing?.batteryTech ?? '',
-      hasModule: existing?.hasModule ?? false,
-      moduleSpec: existing?.moduleSpec ?? '',
-      isDeleted: true,
-      deletedAt: stamp,
-      comment: existing?.comment ?? 'Usunięto z planu',
-      author: author,
-      photoLocalPath: existing?.photoLocalPath ?? '',
-      photoDriveUrl: existing?.photoDriveUrl ?? '',
-      isOutOfBase: pin.isManualPin || (existing?.isOutOfBase ?? false),
-      hasRelocatedCoords: isRelocated,
-      coordsRaw: GoogleSyncService.mergeCoordEntries(existing?.coordsRaw ?? '', entry),
-      pdfName: pin.pdfName,
-      pageIndex: pin.pageIndex,
-      pinX: pin.centerX,
-      pinY: pin.centerY,
-      updatedAt: stamp,
-    );
-
-    await LocalDb.instance.upsertStatus(status);
-    await LocalDb.instance.enqueueAction(
-      SyncQueueItem(
-        baseId: status.baseId,
-        actualId: status.actualId,
-        hasBattery: status.hasBattery,
-        batteryCapacity: status.batteryCapacity,
-        batteryTech: status.batteryTech,
-        hasModule: status.hasModule,
-        moduleSpec: status.moduleSpec,
-        isDeleted: true,
-        deletedAt: stamp,
-        comment: status.comment,
-        author: author,
-        photoLocalPath: '',
-        photoFileName: '',
-        photoTakenAt: stamp,
-        isOutOfBase: status.isOutOfBase,
-        hasRelocatedCoords: isRelocated,
-        coordsEntry: entry,
-        appendCoords: false,
-        addNewExcelRow: false,
-        pdfName: pin.pdfName,
-        pageIndex: pin.pageIndex,
-        pinX: pin.centerX,
-        pinY: pin.centerY,
-        createdAt: now.toIso8601String(),
-        synced: 0,
+  Widget _buildRecentChipsRow({
+    required String label,
+    required List<String> items,
+    required TextEditingController targetCtrl,
+  }) {
+    if (items.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: TextStyle(fontSize: 11, color: Colors.grey.shade700, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: items.map((val) {
+              final selected = targetCtrl.text.trim().toLowerCase() == val.toLowerCase();
+              return ChoiceChip(
+                selected: selected,
+                visualDensity: VisualDensity.compact,
+                label: Text(val, style: const TextStyle(fontSize: 12)),
+                onSelected: (_) {
+                  setState(() {
+                    targetCtrl.text = val;
+                    _hasDirtyEdits = true;
+                  });
+                },
+              );
+            }).toList(),
+          ),
+        ],
       ),
     );
-
-    setState(() {
-      _deleteMode = false;
-      _lastHighlightedPinId = pin.id;
-      _lastHighlightedId = pin.rawId;
-    });
-    await _reloadAll();
-    GoogleSyncService.instance.flushOfflineQueue().then((_) => _reloadAll()).catchError((_) {});
   }
 
-  Future<void> _handleLongPressOnPage(Offset localPosition, Size overlaySize, PdfPage page) async {
-    final scaleX = page.width / overlaySize.width;
-    final scaleY = page.height / overlaySize.height;
-    final tapX = localPosition.dx * scaleX;
-    final tapY = localPosition.dy * scaleY;
+  Widget _buildTopThumbnail() {
+    final Widget? rawImg = _photoPath != null
+        ? Image.file(
+            File(_photoPath!),
+            height: 150,
+            width: double.infinity,
+            fit: BoxFit.cover,
+          )
+        : (_remotePhotoBytes != null
+            ? Image.memory(
+                _remotePhotoBytes!,
+                height: 150,
+                width: double.infinity,
+                fit: BoxFit.cover,
+              )
+            : null);
 
-    final hitPin = _hitTestPin(tapX, tapY);
-    if (hitPin == null) return;
+    if (rawImg == null) return const SizedBox.shrink();
 
-    if (hitPin.isManualPin) {
-      final confirm = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Usunąć ręczny znacznik z mapy?'),
-          content: Text('Czy usunąć z rysunku ręcznie dodaną oprawę ${hitPin.displayId}?'),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Anuluj')),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Usuń znacznik'),
+    final rotatedImg = RotatedBox(
+      quarterTurns: _photoQuarterTurns,
+      child: rawImg,
+    );
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          GestureDetector(
+            onTap: _openZoomablePhotoDialog,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Stack(
+                children: [
+                  SizedBox(
+                    height: 150,
+                    width: double.infinity,
+                    child: rotatedImg,
+                  ),
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      color: Colors.black.withOpacity(0.78),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              _photoOverlaySummary(),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          const Icon(Icons.zoom_in, color: Colors.white70, size: 18),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                ),
+                onPressed: _saving ? null : _rotatePhoto90,
+                icon: const Icon(Icons.rotate_right, size: 16),
+                label: const Text('Obróć 90°', style: TextStyle(fontSize: 12)),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Dotknij zdjęcie, aby powiększyć',
+                  style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPinnedHeader(double topInset) {
+    return Container(
+      width: double.infinity,
+      padding: EdgeInsets.fromLTRB(16, topInset > 0 ? topInset + 8 : 16, 16, 10),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surface,
+        border: Border(bottom: BorderSide(color: Colors.grey.shade300)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Oprawa:',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        _buildLampNumberBadge(),
+                        _buildDbSavedBadge(),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 115),
+                child: Text(
+                  widget.pin.pdfName,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.end,
+                  style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                ),
+              ),
+            ],
+          ),
+          if (_savedAuthor.isNotEmpty || _savedUpdatedAt.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              [
+                if (_savedAuthor.isNotEmpty) 'Autor: $_savedAuthor',
+                if (_savedUpdatedAt.isNotEmpty) 'Wpis: $_savedUpdatedAt',
+              ].join(' • '),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700),
             ),
           ],
-        ),
-      );
-      if (confirm == true) {
-        await LocalDb.instance.deleteManualPin(hitPin.rawId, hitPin.pdfName, hitPin.pageIndex);
-        if (_lastHighlightedPinId == hitPin.id) {
-          _lastHighlightedPinId = null;
-          _lastHighlightedId = null;
-        }
-        await _reloadAll();
-      }
-    } else {
-      await _markPinDeletedWithTrace(hitPin);
-    }
-  }
-
-  Future<void> _handleTapOnPage(Offset localPosition, Size overlaySize, PdfPage page) async {
-    final scaleX = page.width / overlaySize.width;
-    final scaleY = page.height / overlaySize.height;
-    final tapX = localPosition.dx * scaleX;
-    final tapY = localPosition.dy * scaleY;
-
-    if (_deleteMode) {
-      final targetPin = _hitTestPin(tapX, tapY);
-      if (targetPin != null) {
-        await _markPinDeletedWithTrace(targetPin);
-      }
-      return;
-    }
-
-    if (_dupQueue.isNotEmpty && !_dupSummaryOpen && !_awaitingNewLocForRejectedDup) {
-      final activeDup = _dupQueue[_dupIndex];
-      final choice = await showModalBottomSheet<String>(
-        context: context,
-        builder: (ctx) => SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                title: Text(
-                  'Duplikat ${_dupIndex + 1}/${_dupQueue.length}: ${activeDup.rawId}',
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-                subtitle: Text('Rysunek: ${activeDup.pdfName}'),
-              ),
-              const Divider(height: 1),
-              ListTile(
-                leading: const Icon(Icons.check_circle, color: Colors.green),
-                title: const Text('Dobra lokalizacja'),
-                subtitle: const Text('Zapisuje koordynaty tego wystąpienia'),
-                onTap: () => Navigator.of(ctx).pop('good'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.help_outline, color: Colors.orange),
-                title: const Text('Błędna lokalizacja'),
-                subtitle: const Text('Nie zapisuje koordynatów ani nie skreśla'),
-                onTap: () => Navigator.of(ctx).pop('bad'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.close),
-                title: const Text('Anuluj weryfikację'),
-                onTap: () => Navigator.of(ctx).pop('cancel'),
-              ),
-            ],
-          ),
-        ),
-      );
-      if (choice == 'good') {
-        _recordDupDecision(isGood: true);
-      } else if (choice == 'bad') {
-        _recordDupDecision(isGood: false);
-      } else if (choice == 'cancel') {
-        _cancelDuplicateVerification();
-      }
-      return;
-    }
-
-    if (_awaitingNewLocForRejectedDup) {
-      final existingUnderTap = _hitTestPin(tapX, tapY);
-      if (existingUnderTap != null) {
-        if (!mounted) return;
-        final editExisting = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('Wskazano istniejącą oprawę'),
-            content: Text(
-              'W tym miejscu znajduje się oprawa ${existingUnderTap.displayId}'
-              '${_dupOriginalBaseId != null ? " (pierwotny numer $_dupOriginalBaseId występował jako dubel)" : ""}.\n\n'
-              'Czy chcesz edytować wskazaną oprawę?',
-            ),
-            actions: [
-              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Nie, wskażę inne miejsce')),
-              ElevatedButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Tak, edytuj')),
-            ],
-          ),
-        );
-        if (editExisting == true) {
-          final origBase = _dupOriginalBaseId;
-          final newAct = _dupNewActualId;
-          _cancelDuplicateVerification();
-          await _openLampActionSheet(
-            existingUnderTap,
-            prefilledScannedId: newAct,
-            initialComment: origBase != null
-                ? 'Dubel pierwotnego numeru $origBase — potwierdzenie nowego numeru'
-                : null,
-            forceSaveCoords: true,
-          );
-        }
-        return;
-      }
-
-      final newId = IdUtils.formatMacId(
-        _dupNewActualId ?? _dupOriginalBaseId ?? '',
-        mask: _lampMask,
-      );
-      final newPin = LampPin(
-        pdfName: _selectedPdf,
-        pageIndex: _selectedPage,
-        rawId: _dupOriginalBaseId ?? newId,
-        currentId: newId,
-        x0: tapX - 10,
-        y0: tapY - 3.5,
-        x1: tapX + 10,
-        y1: tapY + 3.5,
-        pageWidth: page.width,
-        pageHeight: page.height,
-        isManualPin: true,
-      );
-      await LocalDb.instance.insertOrUpdateManualPin(newPin);
-      final updatedPins =
-          _deduplicatePins(await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage));
-      _cancelDuplicateVerification();
-      if (!mounted) return;
-      setState(() {
-        _pagePins = updatedPins;
-        _pinStatusCache = _buildPinStatusCache(updatedPins, _statuses.values.toList());
-        _lastHighlightedId = newPin.rawId;
-      });
-      await _openLampActionSheet(
-        newPin,
-        prefilledScannedId: newId,
-        forceSaveCoords: true,
-        addNewExcelRowMode: true,
-      );
-      return;
-    }
-
-    if (_pendingNewLampIdToPlace != null) {
-      final newId = IdUtils.formatMacId(_pendingNewLampIdToPlace!, mask: _lampMask);
-      final existingUnderTap = _hitTestPin(tapX, tapY);
-      if (existingUnderTap != null) {
-        if (!mounted) return;
-        final editExisting = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('Wskazano istniejącą oprawę'),
-            content: Text(
-              'W tym miejscu znajduje się już oprawa ${existingUnderTap.displayId}. '
-              'Czy chcesz edytować istniejącą oprawę?',
-            ),
-            actions: [
-              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Nie, wskażę inne miejsce')),
-              ElevatedButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Tak, edytuj')),
-            ],
-          ),
-        );
-        if (editExisting == true) {
-          setState(() => _pendingNewLampIdToPlace = null);
-          await _openLampActionSheet(
-            existingUnderTap,
-            prefilledScannedId: newId,
-            forceSaveCoords: true,
-          );
-        }
-        return;
-      }
-
-      double halfW = 10.0;
-      double halfH = 3.5;
-      final autoPins = _pagePins.where((p) => !p.isManualPin).toList();
-      if (autoPins.isNotEmpty) {
-        final avgW = autoPins.map((p) => (p.x1 - p.x0).abs()).reduce((a, b) => a + b) / autoPins.length;
-        final avgH = autoPins.map((p) => (p.y1 - p.y0).abs()).reduce((a, b) => a + b) / autoPins.length;
-        halfW = (avgW / 2).clamp(6.0, 24.0);
-        halfH = (avgH / 2).clamp(2.5, 9.0);
-      }
-
-      final newPin = LampPin(
-        pdfName: _selectedPdf,
-        pageIndex: _selectedPage,
-        rawId: newId,
-        currentId: newId,
-        x0: tapX - halfW,
-        y0: tapY - halfH,
-        x1: tapX + halfW,
-        y1: tapY + halfH,
-        pageWidth: page.width,
-        pageHeight: page.height,
-        isManualPin: true,
-      );
-
-      await LocalDb.instance.insertOrUpdateManualPin(newPin);
-      final updatedPins = _deduplicatePins(await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage));
-
-      if (!mounted) return;
-      setState(() {
-        _pendingNewLampIdToPlace = null;
-        _pagePins = updatedPins;
-        _pinStatusCache = _buildPinStatusCache(updatedPins, _statuses.values.toList());
-        _lastHighlightedId = newId;
-        _diagInfo = _diagEnabled ? _buildDiagText(newPin) : null;
-      });
-
-      await _openLampActionSheet(newPin, prefilledScannedId: newId, forceSaveCoords: true);
-      return;
-    }
-
-    if (_pendingRelocateBaseId != null) {
-      final targetId = IdUtils.formatMacId(_pendingRelocateBaseId!, mask: _lampMask);
-      final existingUnderTap = _hitTestPin(tapX, tapY);
-      if (existingUnderTap != null) {
-        if (!mounted) return;
-        final editExisting = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('Wskazano istniejącą oprawę'),
-            content: Text(
-              'W tym miejscu znajduje się już oprawa ${existingUnderTap.displayId}. '
-              'Czy chcesz edytować istniejącą oprawę?',
-            ),
-            actions: [
-              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Nie, wskażę inne miejsce')),
-              ElevatedButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Tak, edytuj')),
-            ],
-          ),
-        );
-        if (editExisting == true) {
-          setState(() => _pendingRelocateBaseId = null);
-          await _openLampActionSheet(
-            existingUnderTap,
-            prefilledScannedId: targetId,
-            forceSaveCoords: true,
-          );
-        }
-        return;
-      }
-
-      final oldPin = await LocalDb.instance.findPinByAnyId(
-        targetId,
-        preferredPdf: _selectedPdf,
-        preferredPage: _selectedPage,
-      );
-      final now = DateTime.now();
-      final stamp = DateFormat('yyyy-MM-dd HH:mm').format(now);
-      final prefs = await SharedPreferences.getInstance();
-      final author = prefs.getString('author_name') ?? '';
-
-      if (oldPin != null) {
-        final existingOldSt = _resolveStatusForPin(oldPin);
-        final oldStatus = LampStatus(
-          baseId: IdUtils.formatMacId(oldPin.rawId, mask: _lampMask),
-          actualId: existingOldSt?.actualId ?? '',
-          hasBattery: false,
-          batteryCapacity: '',
-          batteryTech: '',
-          hasModule: false,
-          moduleSpec: '',
-          isDeleted: true,
-          deletedAt: stamp,
-          comment: 'Przeniesiono do (${tapX.round()}, ${tapY.round()})',
-          author: author,
-          photoLocalPath: '',
-          photoDriveUrl: '',
-          isOutOfBase: oldPin.isManualPin,
-          hasRelocatedCoords: false,
-          coordsRaw: existingOldSt?.coordsRaw ?? '',
-          pdfName: oldPin.pdfName,
-          pageIndex: oldPin.pageIndex,
-          pinX: oldPin.centerX,
-          pinY: oldPin.centerY,
-          updatedAt: stamp,
-        );
-        await LocalDb.instance.upsertStatus(oldStatus);
-        await LocalDb.instance.enqueueAction(
-          SyncQueueItem(
-            baseId: oldStatus.baseId,
-            actualId: oldStatus.actualId,
-            hasBattery: false,
-            batteryCapacity: '',
-            batteryTech: '',
-            hasModule: false,
-            moduleSpec: '',
-            isDeleted: true,
-            deletedAt: stamp,
-            comment: 'Przeniesiono do (${tapX.round()}, ${tapY.round()})',
-            author: author,
-            photoLocalPath: '',
-            photoFileName: '',
-            photoTakenAt: stamp,
-            isOutOfBase: oldPin.isManualPin,
-            hasRelocatedCoords: false,
-            pdfName: oldPin.pdfName,
-            pageIndex: oldPin.pageIndex,
-            pinX: oldPin.centerX,
-            pinY: oldPin.centerY,
-            createdAt: now.toIso8601String(),
-            synced: 0,
-          ),
-        );
-      }
-
-      final newId = oldPin != null ? IdUtils.formatMacId(oldPin.rawId, mask: _lampMask) : targetId;
-      final newPin = LampPin(
-        pdfName: _selectedPdf,
-        pageIndex: _selectedPage,
-        rawId: newId,
-        currentId: targetId != newId ? targetId : '',
-        x0: tapX - 10,
-        y0: tapY - 3.5,
-        x1: tapX + 10,
-        y1: tapY + 3.5,
-        pageWidth: page.width,
-        pageHeight: page.height,
-        isManualPin: true,
-      );
-
-      await LocalDb.instance.insertOrUpdateManualPin(newPin);
-      final updatedPins = _deduplicatePins(await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage));
-
-      if (!mounted) return;
-      setState(() {
-        _pendingRelocateBaseId = null;
-        _pagePins = updatedPins;
-        _pinStatusCache = _buildPinStatusCache(updatedPins, _statuses.values.toList());
-        _lastHighlightedId = newPin.rawId;
-        _diagInfo = _diagEnabled ? _buildDiagText(newPin) : null;
-      });
-
-      await _openLampActionSheet(
-        newPin,
-        prefilledScannedId: targetId,
-        initialComment: 'Nowe miejsce po przeniesieniu (poprzednie skreślone)',
-        forceSaveCoords: true,
-      );
-      return;
-    }
-
-    final closestPin = _hitTestPin(tapX, tapY);
-    if (closestPin != null) {
-      setState(() {
-        _lastHighlightedPinId = closestPin.id;
-        _lastHighlightedId = closestPin.rawId;
-        _pendingVerifyPin = null;
-        _diagInfo = _diagEnabled ? _buildDiagText(closestPin) : null;
-      });
-      await _openLampActionSheet(closestPin);
-    } else if (_diagEnabled) {
-      setState(() {
-        _diagInfo = 'Punkt mapy (${tapX.toStringAsFixed(1)}, ${tapY.toStringAsFixed(1)}) pt | '
-            'strona ${page.width.toStringAsFixed(0)}x${page.height.toStringAsFixed(0)} pt';
-      });
-    }
-  }
-
-  Future<void> _openLampActionSheet(
-    LampPin pin, {
-    String? prefilledScannedId,
-    String? initialComment,
-    bool forceSaveCoords = false,
-    bool appendCoordsMode = false,
-    bool addNewExcelRowMode = false,
-  }) async {
-    LampPin activePin = pin;
-    String? activeScannedId = prefilledScannedId;
-    String? activeComment = initialComment;
-    bool activeForceCoords = forceSaveCoords;
-    bool activeAppendCoords = appendCoordsMode;
-    bool activeAddNewRow = addNewExcelRowMode;
-
-    while (mounted) {
-      final existing = _resolveStatusForPin(activePin);
-
-      final res = await showModalBottomSheet<LampActionSheetResult>(
-        context: context,
-        isScrollControlled: true,
-        builder: (_) => LampActionSheet(
-          pin: activePin,
-          existingStatus: existing,
-          prefilledScannedId: activeScannedId,
-          initialComment: activeComment,
-          pagePins: _pagePins,
-          allStatuses: _statuses,
-          forceSaveCoords: activeForceCoords,
-          appendCoordsMode: activeAppendCoords,
-          addNewExcelRowMode: activeAddNewRow,
-        ),
-      );
-
-      if (res?.triggerScan == true) {
-        final scanned = await Navigator.of(context).push<String>(
-          MaterialPageRoute(builder: (_) => const ScannerScreen()),
-        );
-        if (!mounted) return;
-        if (scanned != null && scanned.trim().isNotEmpty) {
-          activeScannedId = scanned.trim();
-        }
-        continue;
-      }
-
-      if (res != null && res.showConflictingPinsOnMap.isNotEmpty) {
-        final conflicts = List<LampPin>.from(res.showConflictingPinsOnMap);
-        setState(() {
-          _conflictPins = conflicts;
-          _conflictIndex = 0;
-          _conflictQueryId = res.conflictQueryId;
-          _lastSearchNormQuery = IdUtils.normalizeRaw(res.conflictQueryId ?? '').toLowerCase();
-        });
-        await _focusConflictAtIndex(0);
-        break;
-      }
-
-      if (res?.saved == true) {
-        setState(() {
-          _conflictPins = const [];
-          _conflictIndex = 0;
-          _conflictQueryId = null;
-          _lastSearchNormQuery = '';
-          _lastHighlightedPinId = activePin.id;
-          _lastHighlightedId = activePin.rawId;
-        });
-        await _reloadAll();
-        if (res!.startDuplicateVerificationPins.isNotEmpty) {
-          _startDuplicateVerification(
-            res.startDuplicateVerificationPins,
-            newActualId: res.duplicateNewActualId,
-          );
-        } else {
-          GoogleSyncService.instance.flushOfflineQueue().then((_) => _reloadAll()).catchError((_) {});
-        }
-      }
-      break;
-    }
-  }
-
-  Future<void> _triggerManualSync() async {
-    if (_isSyncing) return;
-    setState(() => _isSyncing = true);
-    try {
-      final msg = await GoogleSyncService.instance.flushOfflineQueue();
-      await _reloadAll();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
-      }
-    } catch (e, st) {
-      await GoogleSyncService.saveLastError('$e\n\n--- STACKTRACE ---\n$st');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Błąd synchronizacji: $e (szczegóły w Ustawieniach)'),
-            action: SnackBarAction(
-              label: 'Ustawienia',
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const SettingsScreen()),
-              ),
-            ),
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _isSyncing = false);
-    }
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final activeDupPin =
-        (_dupQueue.isNotEmpty && !_dupSummaryOpen && !_awaitingNewLocForRejectedDup)
-            ? _dupQueue[_dupIndex]
-            : null;
+    final mediaQuery = MediaQuery.of(context);
+    final topInset = mediaQuery.padding.top;
+    final bottomInset = mediaQuery.viewInsets.bottom;
+    final knownIds = _allKnownIds;
 
-    final activeConflictPin = (_conflictPins.isNotEmpty && _conflictIndex < _conflictPins.length)
-        ? _conflictPins[_conflictIndex]
-        : null;
-
-    final highlightedPin = activeDupPin ??
-        activeConflictPin ??
-        _pendingVerifyPin ??
-        _pagePins.where((p) {
-          if (_lastHighlightedPinId != null && p.id == _lastHighlightedPinId) return true;
-          return _lastHighlightedId != null &&
-              p.rawId.toLowerCase() == _lastHighlightedId!.toLowerCase();
-        }).firstOrNull;
-    final highlightedStatus =
-        highlightedPin != null ? _resolveStatusForPin(highlightedPin) : null;
-
-    return Scaffold(
-      appBar: AppBar(
-        title: Text('Audyt (${_pagePins.length})'),
-        actions: [
-          IconButton(
-            tooltip: 'Przybliż',
-            icon: const Icon(Icons.zoom_in),
-            onPressed: () => _stepZoom(1.5),
-          ),
-          IconButton(
-            tooltip: 'Oddal',
-            icon: const Icon(Icons.zoom_out),
-            onPressed: () => _stepZoom(1 / 1.5),
-          ),
-          IconButton(
-            tooltip: _deleteMode ? 'Wyłącz tryb skreślania' : 'Skreśl lampę z planu',
-            icon: Icon(
-              Icons.cancel_presentation,
-              color: _deleteMode ? Colors.red : null,
-            ),
-            onPressed: () {
-              setState(() {
-                _deleteMode = !_deleteMode;
-                _pendingVerifyPin = null;
-                _pendingNewLampIdToPlace = null;
-                _pendingRelocateBaseId = null;
-              });
-            },
-          ),
-          Stack(
-            alignment: Alignment.center,
-            children: [
-              IconButton(
-                tooltip: 'Synchronizuj z Google Drive',
-                icon: _isSyncing
-                    ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Icon(Icons.cloud_upload),
-                onPressed: _triggerManualSync,
-              ),
-              if (_pendingSyncCount > 0)
-                Positioned(
-                  right: 6,
-                  top: 6,
-                  child: Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: const BoxDecoration(color: Colors.red, shape: BoxShape.circle),
-                    child: Text('$_pendingSyncCount', style: const TextStyle(color: Colors.white, fontSize: 10)),
-                  ),
-                ),
-            ],
-          ),
-          IconButton(
-            tooltip: 'Ustawienia',
-            icon: const Icon(Icons.settings),
-            onPressed: () async {
-              await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
-              await _reloadAll();
-            },
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          if (_pdfNames.isNotEmpty)
-            Container(
-              color: Colors.grey.shade200,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              child: DropdownButton<String>(
-                isExpanded: true,
-                value: _pdfNames.contains(_selectedPdf) ? _selectedPdf : _pdfNames.first,
-                items: _pdfNames.map((n) => DropdownMenuItem(value: n, child: Text(n, overflow: TextOverflow.ellipsis))).toList(),
-                onChanged: (val) async {
-                  if (val == null) return;
-                  setState(() {
-                    _selectedPdf = val;
-                    _selectedPage = 0;
-                    _pendingVerifyPin = null;
-                  });
-                  await _loadPdfPageData(val, 0);
-                },
-              ),
-            ),
-
-          if (_pdfNames.isNotEmpty)
-            Container(
-              color: Colors.indigo.shade50,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _searchCtrl,
-                      decoration: const InputDecoration(
-                        hintText: 'Wyszukaj kod oprawy (wpisz ręcznie)...',
-                        isDense: true,
-                        filled: true,
-                        fillColor: Colors.white,
-                        border: OutlineInputBorder(),
-                        contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildPinnedHeader(topInset),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(16, 10, 16, 16 + bottomInset),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildTopThumbnail(),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Autocomplete<String>(
+                        initialValue: TextEditingValue(text: _currentIdCtrl.text),
+                        optionsBuilder: (textEditingValue) {
+                          final q = textEditingValue.text.trim().toLowerCase();
+                          if (q.isEmpty) return knownIds.take(15);
+                          return knownIds
+                              .where((id) => id.toLowerCase().contains(q))
+                              .take(15);
+                        },
+                        onSelected: (selection) {
+                          setState(() {
+                            _currentIdCtrl.text = selection;
+                            _hasDirtyEdits = true;
+                          });
+                        },
+                        fieldViewBuilder: (ctx, ctrl, focusNode, onFieldSubmitted) {
+                          ctrl.addListener(() {
+                            if (_currentIdCtrl.text != ctrl.text) {
+                              _currentIdCtrl.text = ctrl.text;
+                            }
+                          });
+                          return TextField(
+                            controller: ctrl,
+                            focusNode: focusNode,
+                            decoration: const InputDecoration(
+                              labelText: 'Aktualny numer oprawy (np. po wymianie)',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                          );
+                        },
                       ),
-                      onSubmitted: (val) => _locateIdOnMap(val, openSheetAfter: false),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton.filledTonal(
+                      tooltip: 'Skanuj kod kreskowy / QR',
+                      onPressed: _saving
+                          ? null
+                          : () => Navigator.of(context).pop(
+                                const LampActionSheetResult(triggerScan: true),
+                              ),
+                      icon: const Icon(Icons.qr_code_scanner),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Wymiana baterii (Ost.Wym.Bat.)'),
+                  value: _hasBattery,
+                  onChanged: (v) => _markDirty(() => _hasBattery = v ?? false),
+                ),
+                if (_hasBattery) ...[
+                  _buildRecentChipsRow(
+                    label: 'Ostatnie pojemności baterii:',
+                    items: _recentBatCaps,
+                    targetCtrl: _batCapCtrl,
+                  ),
+                  TextField(
+                    controller: _batCapCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Pojemność baterii (np. 8000mAh)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  IconButton.filled(
-                    tooltip: _conflictPins.length > 1 ? 'Szukaj / następny duplikat' : 'Szukaj na planie',
-                    onPressed: () => _locateIdOnMap(_searchCtrl.text, openSheetAfter: false),
-                    icon: const Icon(Icons.search),
+                  const SizedBox(height: 10),
+                  _buildRecentChipsRow(
+                    label: 'Ostatnie technologie baterii:',
+                    items: _recentBatTechs,
+                    targetCtrl: _batTechCtrl,
                   ),
-                  const SizedBox(width: 4),
-                  IconButton.filledTonal(
-                    tooltip: 'Skanuj kod z oprawy',
-                    onPressed: () => _startScanFlow(openSheetDirect: false),
-                    icon: const Icon(Icons.qr_code_scanner),
+                  TextField(
+                    controller: _batTechCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Technologia baterii (np. NiMH)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
                   ),
+                  const SizedBox(height: 8),
                 ],
-              ),
-            ),
-
-          if (_conflictPins.isNotEmpty && activeConflictPin != null)
-            Container(
-              width: double.infinity,
-              color: Colors.amber.shade900,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Wymiana modułu (Ost.Wym. Mod.)'),
+                  value: _hasModule,
+                  onChanged: (v) => _markDirty(() => _hasModule = v ?? false),
+                ),
+                if (_hasModule) ...[
+                  _buildRecentChipsRow(
+                    label: 'Ostatnie moduły:',
+                    items: _recentModSpecs,
+                    targetCtrl: _modSpecCtrl,
+                  ),
+                  TextField(
+                    controller: _modSpecCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Specyfikacja modułu (np. 3W)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Lampa usunięta / zdemontowana'),
+                  value: _isDeleted,
+                  onChanged: (v) => _markDirty(() => _isDeleted = v ?? false),
+                ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Nowa oprawa poza bazą (nowy wpis w Excelu)'),
+                  value: _isOutOfBase,
+                  onChanged: (v) => _markDirty(() => _isOutOfBase = v ?? false),
+                ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Zaktualizuj / przenieś współrzędne PDF'),
+                  value: _hasRelocatedCoords,
+                  onChanged: (v) => _markDirty(() => _hasRelocatedCoords = v ?? false),
+                ),
+                if (_hasRelocatedCoords) ...[
                   Row(
                     children: [
-                      const Icon(Icons.warning_amber_rounded, color: Colors.white, size: 18),
-                      const SizedBox(width: 6),
+                      Expanded(
+                        child: TextField(
+                          controller: _coordsCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Współrzędne PDF',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton(
+                        onPressed: _pickManualPinTarget,
+                        child: const Text('Wskaż'),
+                      ),
+                    ],
+                  ),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Dopisz do istniejących współrzędnych (;)'),
+                    value: _appendCoords,
+                    onChanged: (v) => _markDirty(() => _appendCoords = v ?? false),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                TextField(
+                  controller: _commentCtrl,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'Uwagi',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    ElevatedButton.icon(
+                      onPressed: _saving ? null : _takePhoto,
+                      icon: const Icon(Icons.camera_alt),
+                      label: Text(_photoPath != null ? 'Zrób nowe zdjęcie' : 'Zrób zdjęcie'),
+                    ),
+                    const SizedBox(width: 12),
+                    if (_photoPath != null)
                       Expanded(
                         child: Text(
-                          'Duplikat ${_conflictIndex + 1} z ${_conflictPins.length}'
-                          ' (${_conflictQueryId ?? activeConflictPin.displayId}) • ${activeConflictPin.pdfName}',
-                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
-                          overflow: TextOverflow.ellipsis,
+                          'Nowe zdjęcie: $_photoTimestamp',
+                          style: const TextStyle(fontSize: 12, color: Colors.green),
                         ),
-                      ),
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(),
-                        icon: const Icon(Icons.close, color: Colors.white, size: 20),
-                        onPressed: () => setState(() {
-                          _conflictPins = const [];
-                          _conflictIndex = 0;
-                          _conflictQueryId = null;
-                          _lastSearchNormQuery = '';
-                        }),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.white,
-                          side: const BorderSide(color: Colors.white70),
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        ),
-                        icon: const Icon(Icons.arrow_back, size: 16),
-                        label: const Text('Poprzedni', style: TextStyle(fontSize: 12)),
-                        onPressed: () => _focusConflictAtIndex(_conflictIndex - 1),
-                      ),
-                      ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.white,
-                          foregroundColor: Colors.amber.shade900,
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        ),
-                        icon: const Icon(Icons.arrow_forward, size: 16),
-                        label: const Text('Następny duplikat', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                        onPressed: () => _focusConflictAtIndex(_conflictIndex + 1),
-                      ),
-                      ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.green,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        ),
-                        icon: const Icon(Icons.edit, size: 16),
-                        label: const Text('Edytuj ten', style: TextStyle(fontSize: 12)),
-                        onPressed: () => _openLampActionSheet(activeConflictPin),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-
-          if (activeDupPin != null)
-            Container(
-              width: double.infinity,
-              color: Colors.amber.shade900,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Duplikat ${_dupIndex + 1} z ${_dupQueue.length}: ${activeDupPin.rawId}',
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(backgroundColor: Colors.green, foregroundColor: Colors.white),
-                        icon: const Icon(Icons.check, size: 16),
-                        label: const Text('Dobra lokalizacja', style: TextStyle(fontSize: 12)),
-                        onPressed: () => _recordDupDecision(isGood: true),
-                      ),
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.white,
-                          side: const BorderSide(color: Colors.white70),
-                        ),
-                        icon: const Icon(Icons.close, size: 16),
-                        label: const Text('Błędna lokalizacja', style: TextStyle(fontSize: 12)),
-                        onPressed: () => _recordDupDecision(isGood: false),
-                      ),
-                      TextButton(
-                        onPressed: _cancelDuplicateVerification,
-                        child: const Text('Anuluj', style: TextStyle(color: Colors.white70, fontSize: 12)),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-
-          if (_dupSummaryOpen)
-            Container(
-              width: double.infinity,
-              color: Colors.indigo.shade900,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Podsumowanie dubli (${_dupOriginalBaseId ?? ""}): '
-                    'dobre=${_dupGoodPins.length}, błędne=${_dupBadPins.length}',
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(backgroundColor: Colors.green, foregroundColor: Colors.white),
-                        icon: const Icon(Icons.done_all, size: 16),
-                        label: Text(
-                          _dupGoodPins.isEmpty ? 'Wskaż nową lokalizację' : 'Zatwierdź',
+                      )
+                    else if (_existingPhotoUrl != null)
+                      Expanded(
+                        child: Text(
+                          _loadingRemotePhoto ? 'Ładowanie zdjęcia...' : 'Zdjęcie na Dysku zapisane',
                           style: const TextStyle(fontSize: 12),
                         ),
-                        onPressed: _confirmDuplicateVerification,
                       ),
-                      OutlinedButton(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.white,
-                          side: const BorderSide(color: Colors.white70),
-                        ),
-                        onPressed: () {
-                          setState(() {
-                            _dupSummaryOpen = false;
-                            _dupIndex = 0;
-                            _dupGoodPins.clear();
-                            _dupBadPins.clear();
-                          });
-                        },
-                        child: const Text('Wróć', style: TextStyle(fontSize: 12)),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                FilledButton.icon(
+                  onPressed: _saving ? null : _save,
+                  icon: _saving
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        )
+                      : const Icon(Icons.save),
+                  label: Text(_saving ? 'Zapisywanie...' : 'ZAPISZ DO KOLEJKI / SYNC'),
+                ),
+              ],
             ),
-
-          if (_awaitingNewLocForRejectedDup)
-            Container(
-              width: double.infinity,
-              color: Colors.deepPurple.shade800,
-              padding: const EdgeInsets.all(8),
-              child: Row(
-                children: [
-                  const Icon(Icons.add_location_alt, color: Colors.white),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Wszystkie duble odrzucone — wskaż nową lokalizację na planie dla ${_dupNewActualId ?? _dupOriginalBaseId ?? ""}',
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close, color: Colors.white),
-                    onPressed: _cancelDuplicateVerification,
-                  ),
-                ],
-              ),
-            ),
-
-          if (_diagEnabled && _diagInfo != null)
-            Container(
-              width: double.infinity,
-              decoration: BoxDecoration(
-                color: Colors.amber.shade100,
-                border: Border.all(color: Colors.amber.shade700, width: 1.5),
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              child: Row(
-                children: [
-                  Icon(Icons.gps_fixed, size: 15, color: Colors.amber.shade900),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: SelectableText(
-                      _diagInfo!,
-                      style: const TextStyle(fontSize: 10.5, fontFamily: 'monospace', color: Colors.black87),
-                    ),
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    tooltip: 'Kopiuj dane diagnostyczne',
-                    icon: const Icon(Icons.copy, size: 15),
-                    onPressed: () async {
-                      await Clipboard.setData(ClipboardData(text: _diagInfo!));
-                      if (!context.mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Skopiowano dane współrzędnych')),
-                      );
-                    },
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    tooltip: 'Ukryj pasek diagnostyczny',
-                    icon: const Icon(Icons.close, size: 15),
-                    onPressed: () => setState(() => _diagInfo = null),
-                  ),
-                ],
-              ),
-            ),
-
-          if (_deleteMode)
-            Container(
-              width: double.infinity,
-              color: Colors.red.shade800,
-              padding: const EdgeInsets.all(8),
-              child: Row(
-                children: [
-                  const Icon(Icons.block, color: Colors.white),
-                  const SizedBox(width: 8),
-                  const Expanded(
-                    child: Text(
-                      'Dotknij na planie lampę, którą chcesz skreślić na czerwono',
-                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close, color: Colors.white),
-                    onPressed: () => setState(() => _deleteMode = false),
-                  ),
-                ],
-              ),
-            ),
-
-          if (_pendingVerifyPin != null && activeDupPin == null && _conflictPins.isEmpty)
-            Container(
-              width: double.infinity,
-              color: Colors.blue.shade900,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Oprawa: ${_pendingVerifyPin!.displayId}'
-                    '${highlightedStatus != null && highlightedStatus.hasBattery ? " • Bateria: ${highlightedStatus.batteryCapacity}" : ""}'
-                    '${highlightedStatus != null && highlightedStatus.hasModule ? " • Moduł: ${highlightedStatus.moduleSpec.isNotEmpty ? highlightedStatus.moduleSpec : "OK"}" : ""}',
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.green,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        ),
-                        icon: const Icon(Icons.check, size: 16),
-                        label: const Text('Szczegóły / Edytuj', style: TextStyle(fontSize: 12)),
-                        onPressed: () async {
-                          final pin = _pendingVerifyPin!;
-                          final scanned = _pendingVerifyScannedId;
-                          setState(() => _pendingVerifyPin = null);
-                          await _openLampActionSheet(pin, prefilledScannedId: scanned);
-                        },
-                      ),
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.amberAccent,
-                          side: const BorderSide(color: Colors.amberAccent),
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        ),
-                        icon: const Icon(Icons.wrong_location, size: 16),
-                        label: const Text('Złe miejsce / skreśl stare', style: TextStyle(fontSize: 12)),
-                        onPressed: () {
-                          final pin = _pendingVerifyPin!;
-                          setState(() {
-                            _pendingRelocateBaseId = pin.rawId;
-                            _pendingVerifyPin = null;
-                          });
-                        },
-                      ),
-                      TextButton(
-                        onPressed: () => setState(() => _pendingVerifyPin = null),
-                        child: const Text('Ukryj', style: TextStyle(color: Colors.white70, fontSize: 12)),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-
-          if (_pendingNewLampIdToPlace != null)
-            Container(
-              width: double.infinity,
-              color: Colors.amber.shade800,
-              padding: const EdgeInsets.all(8),
-              child: Row(
-                children: [
-                  const Icon(Icons.touch_app, color: Colors.white),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Dotknij na rzucie miejsce nowej oprawy $_pendingNewLampIdToPlace',
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close, color: Colors.white),
-                    onPressed: () => setState(() => _pendingNewLampIdToPlace = null),
-                  ),
-                ],
-              ),
-            ),
-
-          if (_pendingRelocateBaseId != null)
-            Container(
-              width: double.infinity,
-              color: Colors.deepOrange.shade800,
-              padding: const EdgeInsets.all(8),
-              child: Row(
-                children: [
-                  const Icon(Icons.edit_location_alt, color: Colors.white),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Dotknij nowe miejsce dla oprawy $_pendingRelocateBaseId (stare zostanie skreślone)',
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close, color: Colors.white),
-                    onPressed: () => setState(() => _pendingRelocateBaseId = null),
-                  ),
-                ],
-              ),
-            ),
-
-          Expanded(
-            child: _pdfNames.isEmpty || _selectedPdfFilePath == null
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.map_outlined, size: 64, color: Colors.grey),
-                          const SizedBox(height: 12),
-                          const Text('Brak wczytanych rzutów PDF.\nWejdź w Ustawienia i dodaj pliki PDF.', textAlign: TextAlign.center),
-                          const SizedBox(height: 16),
-                          ElevatedButton.icon(
-                            onPressed: () async {
-                              await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
-                              await _reloadAll();
-                            },
-                            icon: const Icon(Icons.settings),
-                            label: const Text('Otwórz Ustawienia'),
-                          ),
-                        ],
-                      ),
-                    ),
-                  )
-                : PdfViewer.file(
-                    _selectedPdfFilePath!,
-                    key: ValueKey(_selectedPdfFilePath),
-                    controller: _pdfController,
-                    params: PdfViewerParams(
-                      panEnabled: true,
-                      scaleEnabled: true,
-                      backgroundColor: Colors.white,
-                      pageOverlaysBuilder: (context, pageRect, page) {
-                        if (page.pageNumber != _selectedPage + 1) {
-                          return const [];
-                        }
-                        final scale = pageRect.width / page.width;
-                        return [
-                          Positioned.fill(
-                            child: IgnorePointer(
-                              child: RepaintBoundary(
-                                child: CustomPaint(
-                                  painter: _PinsOverlayPainter(
-                                    pins: _pagePins,
-                                    pinStatusCache: _pinStatusCache,
-                                    statuses: _statuses,
-                                    scale: scale,
-                                    zoom: _currentZoom,
-                                    lastHighlightedPinId: highlightedPin?.id ?? _lastHighlightedPinId,
-                                    lastHighlightedId: highlightedPin?.rawId ?? _lastHighlightedId,
-                                    conflictPins: _conflictPins,
-                                    activeConflictPin: activeConflictPin,
-                                    dupQueue: _dupQueue,
-                                    activeDupPinId: activeDupPin?.id,
-                                    diagEnabled: _diagEnabled,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          Positioned.fill(
-                            child: GestureDetector(
-                              behavior: HitTestBehavior.translucent,
-                              onTapUp: (details) => _handleTapOnPage(
-                                details.localPosition,
-                                pageRect.size,
-                                page,
-                              ),
-                              onLongPressStart: (details) => _handleLongPressOnPage(
-                                details.localPosition,
-                                pageRect.size,
-                                page,
-                              ),
-                            ),
-                          ),
-                        ];
-                      },
-                    ),
-                  ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
 
-class _PinsOverlayPainter extends CustomPainter {
-  final List<LampPin> pins;
-  final Map<String, LampStatus> pinStatusCache;
-  final LampStatusMap statuses;
-  final double scale;
-  final double zoom;
-  final int? lastHighlightedPinId;
-  final String? lastHighlightedId;
-  final List<LampPin> conflictPins;
-  final LampPin? activeConflictPin;
-  final List<LampPin> dupQueue;
-  final int? activeDupPinId;
-  final bool diagEnabled;
+class _StrikeCrossPainter extends CustomPainter {
+  final Color color;
 
-  final Paint highlightPaintCache = Paint()..style = PaintingStyle.stroke;
-  final Paint highlightFillCache = Paint()..style = PaintingStyle.fill;
-
-  _PinsOverlayPainter({
-    required this.pins,
-    required this.pinStatusCache,
-    required this.statuses,
-    required this.scale,
-    required this.zoom,
-    this.lastHighlightedPinId,
-    this.lastHighlightedId,
-    this.conflictPins = const [],
-    this.activeConflictPin,
-    this.dupQueue = const [],
-    this.activeDupPinId,
-    this.diagEnabled = false,
-  });
-
-  bool _samePin(LampPin a, LampPin b) {
-    if (a.id != null && b.id != null && a.id == b.id) return true;
-    return a.rawId.toLowerCase() == b.rawId.toLowerCase() &&
-        (a.centerX - b.centerX).abs() < 2.0 &&
-        (a.centerY - b.centerY).abs() < 2.0;
-  }
-
-  bool _isInDupQueue(LampPin pin) {
-    if (dupQueue.isEmpty) return false;
-    return dupQueue.any((d) => _samePin(pin, d));
-  }
-
-  bool _isConflictPin(LampPin pin) {
-    if (conflictPins.isEmpty) return false;
-    return conflictPins.any((c) => _samePin(pin, c));
-  }
-
-  void _drawHighlightHalo(Canvas canvas, Rect rect, double safeZoom, bool isActiveDup, bool isDupMember) {
-    final double pad = (4.5 / safeZoom).clamp(2.0, 6.0);
-    final haloRect = rect.inflate(pad);
-
-    if (isActiveDup) {
-      highlightFillCache.color = const Color(0xFFFF6D00).withOpacity(0.35);
-      canvas.drawRect(haloRect, highlightFillCache);
-      highlightPaintCache
-        ..color = const Color(0xFFFF6D00)
-        ..strokeWidth = (3.6 / safeZoom).clamp(1.6, 4.4);
-      canvas.drawRect(haloRect, highlightPaintCache);
-    } else if (isDupMember) {
-      highlightFillCache.color = const Color(0xFFFFEE58).withOpacity(0.42);
-      canvas.drawRect(haloRect, highlightFillCache);
-      highlightPaintCache
-        ..color = const Color(0xFFF57F17)
-        ..strokeWidth = (3.0 / safeZoom).clamp(1.4, 3.8);
-      canvas.drawRect(haloRect, highlightPaintCache);
-    } else {
-      highlightFillCache.color = const Color(0xFFFFEE58).withOpacity(0.48);
-      canvas.drawRect(haloRect, highlightFillCache);
-      highlightPaintCache
-        ..color = const Color(0xFFF57F17)
-        ..strokeWidth = (3.2 / safeZoom).clamp(1.5, 4.0);
-      canvas.drawRect(haloRect, highlightPaintCache);
-    }
-  }
+  const _StrikeCrossPainter({required this.color});
 
   @override
   void paint(Canvas canvas, Size size) {
-    final safeZoom = zoom.clamp(1.0, 24.0);
-    final Paint strokePaint = Paint()..style = PaintingStyle.stroke;
-    final Paint fillPaint = Paint()..style = PaintingStyle.fill;
-    final Paint delStroke = Paint()..style = PaintingStyle.stroke;
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 2.0
+      ..strokeCap = StrokeCap.round;
 
-    for (final pin in pins) {
-      final key =
-          '${pin.id ?? -1}|${pin.rawId.toLowerCase()}|${pin.centerX.toStringAsFixed(1)}|${pin.centerY.toStringAsFixed(1)}';
-      final st = pinStatusCache[key] ??
-          statuses[pin.rawId.toLowerCase()] ??
-          (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null);
-
-      double left = (pin.x0 < pin.x1 ? pin.x0 : pin.x1) * scale;
-      double right = (pin.x0 > pin.x1 ? pin.x0 : pin.x1) * scale;
-      double top = (pin.y0 < pin.y1 ? pin.y0 : pin.y1) * scale;
-      double bottom = (pin.y0 > pin.y1 ? pin.y0 : pin.y1) * scale;
-
-      if (right <= left || bottom <= top) continue;
-
-      final bool isConflictPin = _isConflictPin(pin);
-      final bool isActiveConflict = activeConflictPin != null && _samePin(pin, activeConflictPin!);
-      final bool isDupMember = _isInDupQueue(pin) || isConflictPin;
-      final bool isActiveDup =
-          (activeDupPinId != null && pin.id == activeDupPinId) || isActiveConflict;
-
-      final bool isSelected = isConflictPin ||
-          isDupMember ||
-          (lastHighlightedPinId != null && pin.id == lastHighlightedPinId) ||
-          (lastHighlightedPinId == null &&
-              lastHighlightedId != null &&
-              (pin.rawId.toLowerCase() == lastHighlightedId!.toLowerCase() ||
-                  pin.currentId.toLowerCase() == lastHighlightedId!.toLowerCase()));
-
-      final bool isDeleted = st?.isDeleted ?? false;
-      final bool hasBattery = !isDeleted && (st?.hasBattery ?? false);
-      final bool hasModule = !isDeleted && (st?.hasModule ?? false);
-      final bool hasCommentOnly =
-          !isDeleted && !hasBattery && !hasModule && st != null && st.comment.trim().isNotEmpty;
-
-      if (isDeleted) {
-        final rect = Rect.fromLTRB(left, top, right, bottom);
-        delStroke
-          ..color = const Color(0xFFD50000)
-          ..strokeWidth = (2.0 / safeZoom).clamp(0.8, 2.8);
-        canvas.drawRect(rect, delStroke);
-        canvas.drawLine(rect.topLeft, rect.bottomRight, delStroke);
-        canvas.drawLine(rect.bottomLeft, rect.topRight, delStroke);
-        if (isSelected) {
-          _drawHighlightHalo(canvas, rect, safeZoom, isActiveDup, isDupMember);
-        }
-        continue;
-      }
-
-      final double cx = (left + right) / 2.0;
-      final double cy = (top + bottom) / 2.0;
-      final double origW = right - left;
-      final double origH = bottom - top;
-
-      if (!hasBattery && !hasModule && !hasCommentOnly) {
-        final double compactW = origW.clamp(12.0, 88.0);
-        final double compactH = origH.clamp(5.0, 11.0);
-        final rect = Rect.fromCenter(
-          center: Offset(cx, cy - (1.2 * scale).clamp(0.5, 2.0)),
-          width: compactW,
-          height: compactH,
-        );
-
-        strokePaint
-          ..color = isActiveDup
-              ? const Color(0xFFFF6D00)
-              : (isDupMember ? const Color(0xFFF9A825) : const Color(0xFF1565C0))
-          ..strokeWidth = (1.8 / safeZoom).clamp(0.8, 2.6);
-        canvas.drawRect(rect, strokePaint);
-
-        if (isSelected) {
-          _drawHighlightHalo(canvas, rect, safeZoom, isActiveDup, isDupMember);
-        }
-        continue;
-      }
-
-      Color pastelFill;
-      Color borderColor;
-      String suffix;
-      Color textColor = Colors.black;
-
-      if (hasBattery) {
-        pastelFill = const Color(0xFFF3E5F5).withOpacity(0.92);
-        borderColor = isActiveDup
-            ? const Color(0xFFFF6D00)
-            : (isDupMember ? const Color(0xFFF9A825) : const Color(0xFF7B1FA2));
-        suffix = '_B';
-        textColor = hasModule ? const Color(0xFFD50000) : Colors.black;
-      } else if (hasModule) {
-        pastelFill = const Color(0xFFFFCDD2).withOpacity(0.96);
-        borderColor = isActiveDup
-            ? const Color(0xFFFF6D00)
-            : (isDupMember ? const Color(0xFFF9A825) : const Color(0xFFD32F2F));
-        suffix = '_M';
-        textColor = Colors.black;
-      } else {
-        pastelFill = const Color(0xFFE8F5E9).withOpacity(0.92);
-        borderColor = isActiveDup
-            ? const Color(0xFFFF6D00)
-            : (isDupMember ? const Color(0xFFF9A825) : const Color(0xFF2E7D32));
-        suffix = '_U';
-        textColor = Colors.black;
-      }
-
-      final String displayNum = (st != null &&
-              st.actualId.trim().isNotEmpty &&
-              st.actualId.trim().toLowerCase() != 'brak')
-          ? st.actualId.trim()
-          : (pin.currentId.trim().isNotEmpty ? pin.currentId.trim() : pin.rawId.trim());
-
-      final double fontSize = (origH * 0.65).clamp(6.5, 10.5);
-      final String fullLabel = '$displayNum$suffix';
-
-      final textPainter = TextPainter(
-        text: TextSpan(
-          text: fullLabel,
-          style: TextStyle(
-            color: textColor,
-            fontSize: fontSize,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        textDirection: ui.TextDirection.ltr,
-        ellipsis: '…',
-        maxLines: 1,
-      )..layout();
-
-      final double maxLabelWidth = max(origW * 1.85, 138.0);
-      final double desiredWidth =
-          (textPainter.width + (8.0 * scale).clamp(4.0, 12.0)).clamp(origW, maxLabelWidth);
-      final double boxHeight = origH.clamp(6.0, 15.0);
-
-      final rect = Rect.fromCenter(
-        center: Offset(cx, cy - (0.8 * scale).clamp(0.0, 1.5)),
-        width: desiredWidth,
-        height: boxHeight,
-      );
-
-      fillPaint.color = pastelFill;
-      canvas.drawRect(rect, fillPaint);
-
-      strokePaint
-        ..color = borderColor
-        ..strokeWidth = (1.8 / safeZoom).clamp(0.8, 2.8);
-      canvas.drawRect(rect, strokePaint);
-
-      textPainter.layout(maxWidth: max(0.0, rect.width - 4.0));
-      final double tx = rect.left + ((rect.width - textPainter.width) / 2.0).clamp(0.0, double.infinity);
-      final double ty = rect.top + ((rect.height - textPainter.height) / 2.0).clamp(0.0, double.infinity);
-      textPainter.paint(canvas, Offset(tx, ty));
-
-      if (isSelected) {
-        _drawHighlightHalo(canvas, rect, safeZoom, isActiveDup, isDupMember);
-      }
-    }
+    const double pad = 3.0;
+    canvas.drawLine(
+      const Offset(pad, pad),
+      Offset(size.width - pad, size.height - pad),
+      paint,
+    );
+    canvas.drawLine(
+      Offset(pad, size.height - pad),
+      Offset(size.width - pad, pad),
+      paint,
+    );
   }
 
   @override
-  bool shouldRepaint(covariant _PinsOverlayPainter oldDelegate) {
-    return oldDelegate.pins != pins ||
-        oldDelegate.pinStatusCache != pinStatusCache ||
-        oldDelegate.scale != scale ||
-        oldDelegate.zoom != zoom ||
-        oldDelegate.lastHighlightedPinId != lastHighlightedPinId ||
-        oldDelegate.lastHighlightedId != lastHighlightedId ||
-        oldDelegate.conflictPins != conflictPins ||
-        oldDelegate.activeConflictPin != activeConflictPin ||
-        oldDelegate.dupQueue != dupQueue ||
-        oldDelegate.activeDupPinId != activeDupPinId ||
-        oldDelegate.diagEnabled != diagEnabled;
-  }
+  bool shouldRepaint(covariant _StrikeCrossPainter oldDelegate) => oldDelegate.color != color;
 }
