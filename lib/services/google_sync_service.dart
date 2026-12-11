@@ -334,7 +334,7 @@ class GoogleSyncService {
   }
 
   String _extractUrlFromCell(String rawCell) {
-    final trimmed = rawCell.trim();
+    final trimmed = rawCell.trim().replaceFirst(RegExp(r'^=+'), '').trim();
     if (trimmed.isEmpty) return '';
     final hypMatch = RegExp(r'HYPERLINK\s*\(\s*"([^"]+)"', caseSensitive: false).firstMatch(trimmed);
     if (hypMatch != null) {
@@ -348,7 +348,7 @@ class GoogleSyncService {
   }
 
   String _extractLabelFromCell(String rawCell) {
-    final trimmed = rawCell.trim();
+    final trimmed = rawCell.trim().replaceFirst(RegExp(r'^=+'), '').trim();
     if (trimmed.isEmpty) return '';
     final hypLabelMatch = RegExp(
       r'HYPERLINK\s*\(\s*"[^"]+"\s*[,;]\s*"([^"]+)"',
@@ -1071,7 +1071,7 @@ class GoogleSyncService {
       } else if (matchingRows.length == 1) {
         targetRow = matchingRows.first;
       } else {
-        targetRow = matchingRows.first;
+        targetRow = -1;
         if (item.pinX != null && item.pinY != null && cols.pdfCoords != -1) {
           double bestDist = double.infinity;
           for (final r in matchingRows) {
@@ -1083,6 +1083,38 @@ class GoogleSyncService {
                 targetRow = r;
               }
             }
+          }
+        }
+        if (targetRow == -1 && item.pdfName.trim().isNotEmpty && cols.drawingName != -1) {
+          final itemPdfNorm = item.pdfName.trim().toLowerCase();
+          for (final r in matchingRows) {
+            final rowPdfNorm = _cellStr(sheet.row(r), cols.drawingName).toLowerCase();
+            if (rowPdfNorm.isNotEmpty &&
+                (rowPdfNorm == itemPdfNorm ||
+                    rowPdfNorm.contains(itemPdfNorm) ||
+                    itemPdfNorm.contains(rowPdfNorm))) {
+              targetRow = r;
+              break;
+            }
+          }
+        }
+        if (targetRow == -1) {
+          targetRow = _findNextInsertRow(sheet, cols);
+          _setPlainTextCell(sheet, cols.oldNumber, targetRow, 'brak-nowa oprawa');
+          if (actualId.isNotEmpty) {
+            _setPlainTextCell(sheet, cols.actualNumber, targetRow, actualId);
+          } else {
+            _setPlainTextCell(sheet, cols.actualNumber, targetRow, baseId);
+          }
+          if (cols.notes != -1) {
+            final prevNote = _cellStr(sheet.row(targetRow), cols.notes);
+            final conflictNote = 'Konflikt wielu wierszy dla $baseId — dopisano osobno';
+            _setPlainTextCell(
+              sheet,
+              cols.notes,
+              targetRow,
+              prevNote.isEmpty ? conflictNote : '$prevNote | $conflictNote',
+            );
           }
         }
       }
