@@ -187,7 +187,7 @@ class GoogleSyncService {
     await prefs.setString(_kSheetRowCountsKey, jsonEncode(counts));
   }
 
-  static Future> getSheetRowCounts() async {
+  static Future<Map<String, int>> getSheetRowCounts() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_kSheetRowCountsKey) ?? '';
     if (raw.isEmpty) return <String, int>{};
