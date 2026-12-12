@@ -1,4 +1,4 @@
-import 'dart:async';
+import 'dart:async' as dart_async;
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -540,7 +540,7 @@ class GoogleSyncService {
 
     final created = await api.files.create(
       newMeta,
-      uploadMedia: drive.Media(Stream.value(sourceBytes), sourceBytes.length),
+      uploadMedia: drive.Media(dart_async.Stream.value(sourceBytes), sourceBytes.length),
       supportsAllDrives: true,
       $fields: 'id, name',
     );
@@ -636,7 +636,7 @@ class GoogleSyncService {
     Set<String> expectedTokens,
   ) async {
     final uploadMedia = drive.Media(
-      Stream.value(Uint8List.fromList(updatedBytes)),
+      dart_async.Stream.value(Uint8List.fromList(updatedBytes)),
       updatedBytes.length,
     );
     await api.files.update(
