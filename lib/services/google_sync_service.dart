@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -177,6 +178,32 @@ class GoogleSyncService {
   static Future<void> clearLastError() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_kLastErrorKey);
+  }
+
+  static const String _kSheetRowCountsKey = 'sheet_id_row_counts_json';
+
+  static Future<void> saveSheetRowCounts(Map<String, int> counts) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kSheetRowCountsKey, jsonEncode(counts));
+  }
+
+  static Future> getSheetRowCounts() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_kSheetRowCountsKey) ?? '';
+    if (raw.isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(raw) as Map<String, dynamic>;
+      return decoded.map((k, v) => MapEntry(k.toString(), (v as num?)?.toInt() ?? 0));
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  static Future<int> getSheetRowCountForId(String id) async {
+    final counts = await getSheetRowCounts();
+    final norm = IdUtils.normalizeRaw(id).toLowerCase();
+    if (norm.isEmpty) return 0;
+    return counts[norm] ?? 0;
   }
 
   static Future<void> setCustomAuthor(String author) async {
@@ -800,6 +827,19 @@ class GoogleSyncService {
     };
 
     int importedCount = 0;
+    final Map<String, int> sheetRowCountsByNormId = {};
+
+    void bumpSheetCount(String rawVal) {
+      final t = rawVal.trim();
+      if (t.isEmpty || t.toLowerCase() == 'brak' || t.toLowerCase().startsWith('brak-nowa')) {
+        return;
+      }
+      final resolved = _resolveLampToken(t, lampMask) ?? t;
+      final norm = IdUtils.normalizeRaw(resolved).toLowerCase();
+      if (norm.isNotEmpty) {
+        sheetRowCountsByNormId[norm] = (sheetRowCountsByNormId[norm] ?? 0) + 1;
+      }
+    }
 
     for (int r = 1; r < sheet.maxRows; r++) {
       final row = sheet.row(r);
@@ -809,6 +849,10 @@ class GoogleSyncService {
 
       final isNewOutOfBase = oldRaw.toLowerCase().contains('brak-nowa') || oldRaw.isEmpty;
       final primaryRaw = !isNewOutOfBase ? oldRaw : actRaw;
+      bumpSheetCount(oldRaw);
+      if (_isValidNewActualId(actRaw)) {
+        bumpSheetCount(actRaw);
+      }
       if (primaryRaw.isEmpty || primaryRaw.toLowerCase() == 'brak') continue;
 
       final extractedBase = _resolveLampToken(primaryRaw, lampMask);
@@ -927,6 +971,8 @@ class GoogleSyncService {
       }
       importedCount++;
     }
+
+    await saveSheetRowCounts(sheetRowCountsByNormId);
 
     final activeName = prefs.getString('daily_excel_file_name') ?? '';
     return 'Zalogowano (${_googleSignIn.currentUser?.email}) i zsynchronizowano $importedCount opraw z pliku ${activeName.isNotEmpty ? activeName : "Excel"}.';
