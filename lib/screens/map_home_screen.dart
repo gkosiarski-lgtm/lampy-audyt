@@ -91,6 +91,14 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     return '${pin.id ?? -1}|${pin.rawId.toLowerCase()}|${pin.centerX.toStringAsFixed(1)}|${pin.centerY.toStringAsFixed(1)}';
   }
 
+  bool _isSamePin(LampPin a, LampPin b) {
+    if (a.id != null && b.id != null && a.id == b.id) return true;
+    return (a.centerX - b.centerX).abs() < 0.5 &&
+        (a.centerY - b.centerY).abs() < 0.5 &&
+        a.pdfName == b.pdfName &&
+        a.pageIndex == b.pageIndex;
+  }
+
   Map<String, LampStatus> _buildPinStatusCache(List<LampPin> pins, List<LampStatus> allStatuses) {
     final Map<String, LampStatus> cache = {};
     if (pins.isEmpty || allStatuses.isEmpty) return cache;
@@ -1218,9 +1226,16 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
     final closestPin = _hitTestPin(tapX, tapY);
     if (closestPin != null) {
+      final idxInConflict = _conflictPins.indexWhere((p) => _isSamePin(p, closestPin));
       setState(() {
-        _conflictPins = const [];
-        _conflictQueryId = null;
+        if (idxInConflict >= 0) {
+          _conflictIndex = idxInConflict;
+        } else {
+          _conflictPins = const [];
+          _conflictQueryId = null;
+          _conflictIndex = 0;
+          _conflictSheetCount = null;
+        }
         _lastHighlightedPinId = closestPin.id;
         _lastHighlightedId = closestPin.rawId;
         _pendingVerifyPin = null;
@@ -1276,11 +1291,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     while (mounted) {
       final existing = _resolveStatusForPin(activePin);
 
-      final dupGroup = _conflictPins.any((p) =>
-              (p.id != null && activePin.id != null && p.id == activePin.id) ||
-              ((p.centerX - activePin.centerX).abs() < 0.5 &&
-                  (p.centerY - activePin.centerY).abs() < 0.5 &&
-                  p.pdfName == activePin.pdfName))
+      final dupGroup = _conflictPins.any((p) => _isSamePin(p, activePin))
           ? _conflictPins
           : const <LampPin>[];
 
@@ -1301,6 +1312,18 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         ),
       );
 
+      if (res?.backToMapWithDuplicates == true) {
+        final currentPin = activePin;
+        setState(() {
+          _lastHighlightedPinId = currentPin.id;
+          _lastHighlightedId = currentPin.rawId;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _zoomToPin(currentPin);
+        });
+        break;
+      }
+
       if (res?.navigateToDuplicatePin != null) {
         final nextPin = res!.navigateToDuplicatePin!;
         if (_selectedPdf != nextPin.pdfName || _selectedPage != nextPin.pageIndex) {
@@ -1310,11 +1333,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
           });
           await _loadPdfPageData(nextPin.pdfName, nextPin.pageIndex);
         }
-        final idxInConflicts = _conflictPins.indexWhere((p) =>
-            (p.id != null && nextPin.id != null && p.id == nextPin.id) ||
-            ((p.centerX - nextPin.centerX).abs() < 0.5 &&
-                (p.centerY - nextPin.centerY).abs() < 0.5 &&
-                p.pdfName == nextPin.pdfName));
+        final idxInConflicts = _conflictPins.indexWhere((p) => _isSamePin(p, nextPin));
         if (!mounted) return;
         setState(() {
           if (idxInConflicts >= 0) _conflictIndex = idxInConflicts;
