@@ -190,14 +190,21 @@ class GoogleSyncService {
   static dart_async.Future> getSheetRowCounts() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_kSheetRowCountsKey) ?? '';
-    if (raw.isEmpty) return const {};
+    if (raw.isEmpty) return <String, int>{};
     try {
-      final decoded = jsonDecode(raw) as Map<String, dynamic>;
-      return decoded.map<String, int>(
-        (k, v) => MapEntry<String, int>(k.toString(), (v as num?)?.toInt() ?? 0),
-      );
+      final dynamic decoded = jsonDecode(raw);
+      if (decoded is! Map) return <String, int>{};
+      final Map<String, int> result = <String, int>{};
+      decoded.forEach((dynamic key, dynamic value) {
+        final String k = key.toString();
+        final int v = value is int
+            ? value
+            : (value is num ? value.toInt() : (int.tryParse(value.toString()) ?? 0));
+        result[k] = v;
+      });
+      return result;
     } catch (_) {
-      return const {};
+      return <String, int>{};
     }
   }
 
