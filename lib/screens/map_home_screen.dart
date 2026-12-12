@@ -44,6 +44,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   String? _lastHighlightedId;
   List<LampPin> _conflictPins = const [];
   String? _conflictQueryId;
+  int _conflictIndex = 0;
+  int? _conflictSheetCount;
   LampPin? _pendingVerifyPin;
   String? _pendingVerifyScannedId;
   String? _diagInfo;
@@ -454,6 +456,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     final allMatches = await LocalDb.instance.findAllPinsByAnyId(formattedId);
 
     if (!openSheetAfter && allMatches.length > 1) {
+      final sheetCount = await GoogleSyncService.getSheetRowCountForId(formattedId);
       final first = allMatches.first;
       if (_selectedPdf != first.pdfName || _selectedPage != first.pageIndex) {
         setState(() {
@@ -465,13 +468,15 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       setState(() {
         _conflictPins = allMatches;
         _conflictQueryId = formattedId;
+        _conflictIndex = 0;
+        _conflictSheetCount = sheetCount;
         _lastHighlightedPinId = first.id;
         _lastHighlightedId = first.rawId;
         _pendingVerifyPin = null;
         _pendingVerifyScannedId = formattedId;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _zoomToPins(allMatches);
+        if (mounted) _zoomToPin(first);
       });
       return;
     }
@@ -1237,6 +1242,29 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     }
   }
 
+  Future<void> _stepConflictPin(int delta) async {
+    if (_conflictPins.isEmpty) return;
+    final nextIdx = (_conflictIndex + delta).clamp(0, _conflictPins.length - 1);
+    final target = _conflictPins[nextIdx];
+    if (_selectedPdf != target.pdfName || _selectedPage != target.pageIndex) {
+      setState(() {
+        _selectedPdf = target.pdfName;
+        _selectedPage = target.pageIndex;
+      });
+      await _loadPdfPageData(target.pdfName, target.pageIndex);
+    }
+    if (!mounted) return;
+    setState(() {
+      _conflictIndex = nextIdx;
+      _lastHighlightedPinId = target.id;
+      _lastHighlightedId = target.rawId;
+      if (_diagEnabled) _diagInfo = _buildDiagText(target);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _zoomToPin(target);
+    });
+  }
+
   Future<void> _openLampActionSheet(
     LampPin pin, {
     String? prefilledScannedId,
@@ -1255,6 +1283,14 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     while (mounted) {
       final existing = _resolveStatusForPin(activePin);
 
+      final dupGroup = _conflictPins.any((p) =>
+              (p.id != null && activePin.id != null && p.id == activePin.id) ||
+              ((p.centerX - activePin.centerX).abs() < 0.5 &&
+                  (p.centerY - activePin.centerY).abs() < 0.5 &&
+                  p.pdfName == activePin.pdfName))
+          ? _conflictPins
+          : const <LampPin>[];
+
       final res = await showModalBottomSheet<LampActionSheetResult>(
         context: context,
         isScrollControlled: true,
@@ -1268,8 +1304,41 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
           forceSaveCoords: activeForceCoords,
           appendCoordsMode: activeAppendCoords,
           addNewExcelRowMode: activeAddNewRow,
+          duplicateGroupPins: dupGroup,
         ),
       );
+
+      if (res?.navigateToDuplicatePin != null) {
+        final nextPin = res!.navigateToDuplicatePin!;
+        if (_selectedPdf != nextPin.pdfName || _selectedPage != nextPin.pageIndex) {
+          setState(() {
+            _selectedPdf = nextPin.pdfName;
+            _selectedPage = nextPin.pageIndex;
+          });
+          await _loadPdfPageData(nextPin.pdfName, nextPin.pageIndex);
+        }
+        final idxInConflicts = _conflictPins.indexWhere((p) =>
+            (p.id != null && nextPin.id != null && p.id == nextPin.id) ||
+            ((p.centerX - nextPin.centerX).abs() < 0.5 &&
+                (p.centerY - nextPin.centerY).abs() < 0.5 &&
+                p.pdfName == nextPin.pdfName));
+        if (!mounted) return;
+        setState(() {
+          if (idxInConflicts >= 0) _conflictIndex = idxInConflicts;
+          _lastHighlightedPinId = nextPin.id;
+          _lastHighlightedId = nextPin.rawId;
+        });
+        activePin = nextPin;
+        activeScannedId = null;
+        activeComment = null;
+        activeForceCoords = false;
+        activeAppendCoords = false;
+        activeAddNewRow = false;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _zoomToPin(nextPin);
+        });
+        continue;
+      }
 
       if (res?.triggerScan == true) {
         final scanned = await Navigator.of(context).push<String>(
@@ -1486,22 +1555,39 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
             Container(
               width: double.infinity,
               color: Colors.amber.shade900,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               child: Row(
                 children: [
-                  const Icon(Icons.warning_amber_rounded, color: Colors.white),
-                  const SizedBox(width: 8),
+                  const Icon(Icons.warning_amber_rounded, color: Colors.white, size: 20),
+                  const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      'Podświetlono ${_formatPolishLampCount(_conflictPins.length)} z numerem ${_conflictQueryId ?? ""} — dotknij wybraną na planie, aby edytować',
+                      'Duplikat (${_conflictIndex + 1}/${_conflictPins.length}) dla ${_conflictQueryId ?? ""}'
+                      '${_conflictSheetCount != null ? ' • Arkusz: $_conflictSheetCount wiersz${_conflictSheetCount == 1 ? '' : 'e'}' : ''}'
+                      ' — strzałki przełączają, dotknięcie otwiera',
                       style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
                     ),
                   ),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: 'Poprzedni duplikat',
+                    icon: const Icon(Icons.arrow_back, color: Colors.white),
+                    onPressed: _conflictIndex > 0 ? () => _stepConflictPin(-1) : null,
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: 'Następny duplikat',
+                    icon: const Icon(Icons.arrow_forward, color: Colors.white),
+                    onPressed: _conflictIndex < _conflictPins.length - 1 ? () => _stepConflictPin(1) : null,
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
                     icon: const Icon(Icons.close, color: Colors.white),
                     onPressed: () => setState(() {
                       _conflictPins = const [];
                       _conflictQueryId = null;
+                      _conflictIndex = 0;
+                      _conflictSheetCount = null;
                     }),
                   ),
                 ],
