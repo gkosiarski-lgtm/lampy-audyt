@@ -164,10 +164,14 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
         (pin.currentId.isNotEmpty ? _statuses[pin.currentId.toLowerCase()] : null);
   }
 
+  PdfPage? _findControllerPage(int pageIndex) {
+    if (!_pdfController.isReady) return null;
+    // ignore: deprecated_member_use
+    return _pdfController.pages.where((pg) => pg.pageNumber == pageIndex + 1).firstOrNull;
+  }
+
   String _buildDiagText(LampPin pin) {
-    final page = _pdfController.isReady
-        ? _pdfController.pages.where((pg) => pg.pageNumber == pin.pageIndex + 1).firstOrNull
-        : null;
+    final page = _findControllerPage(pin.pageIndex);
     final pdfW = page?.width;
     final pdfH = page?.height;
     final cx = pin.centerX;
@@ -388,8 +392,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   void _zoomToPin(LampPin pin) {
     if (!_pdfController.isReady) return;
-    final pageNumber = pin.pageIndex + 1;
-    final page = _pdfController.pages.where((pg) => pg.pageNumber == pageNumber).firstOrNull;
+    final page = _findControllerPage(pin.pageIndex);
     if (page == null) return;
 
     const double margin = 60.0;
@@ -411,7 +414,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     }
     if (!_pdfController.isReady) return;
     final first = pins.first;
-    final page = _pdfController.pages.where((pg) => pg.pageNumber == first.pageIndex + 1).firstOrNull;
+    final page = _findControllerPage(first.pageIndex);
     if (page == null) {
       _zoomToPin(first);
       return;
@@ -436,16 +439,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
       (maxY + margin).clamp(0.0, page.height),
     );
     _pdfController.goTo(_pdfController.calcMatrixForRect(rect));
-  }
-
-  String _formatPolishLampCount(int count) {
-    if (count == 1) return '1 oprawę';
-    final mod10 = count % 10;
-    final mod100 = count % 100;
-    if (mod10 >= 2 && mod10 <= 4 && !(mod100 >= 12 && mod100 <= 14)) {
-      return '$count oprawy';
-    }
-    return '$count opraw';
   }
 
   Future<void> _locateIdOnMap(String rawQuery, {bool openSheetAfter = false}) async {
