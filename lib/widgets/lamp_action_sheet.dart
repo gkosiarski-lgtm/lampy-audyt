@@ -34,6 +34,7 @@ class LampActionSheetResult {
   final String? duplicateNewActualId;
   final List<LampPin> showConflictingPinsOnMap;
   final String? conflictQueryId;
+  final LampPin? navigateToDuplicatePin;
 
   const LampActionSheetResult({
     this.saved = false,
@@ -56,6 +57,7 @@ class LampActionSheetResult {
     this.duplicateNewActualId,
     this.showConflictingPinsOnMap = const [],
     this.conflictQueryId,
+    this.navigateToDuplicatePin,
   });
 }
 
@@ -71,6 +73,7 @@ class LampActionSheet extends StatefulWidget {
   final bool forceSaveCoords;
   final bool appendCoordsMode;
   final bool addNewExcelRowMode;
+  final List<LampPin> duplicateGroupPins;
 
   const LampActionSheet({
     super.key,
@@ -83,6 +86,7 @@ class LampActionSheet extends StatefulWidget {
     this.forceSaveCoords = false,
     this.appendCoordsMode = false,
     this.addNewExcelRowMode = false,
+    this.duplicateGroupPins = const [],
   });
 
   @override
@@ -1217,6 +1221,66 @@ class _LampActionSheetState extends State<LampActionSheet> {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 12, color: Colors.blueGrey.shade700),
+            ),
+          ],
+          if (widget.duplicateGroupPins.length > 1) ...[
+            const SizedBox(height: 8),
+            Builder(
+              builder: (ctx) {
+                final list = widget.duplicateGroupPins;
+                int currentIdx = list.indexWhere((p) =>
+                    (p.id != null && widget.pin.id != null && p.id == widget.pin.id) ||
+                    (p.centerX - widget.pin.centerX).abs() < 0.5 &&
+                        (p.centerY - widget.pin.centerY).abs() < 0.5 &&
+                        p.pdfName == widget.pin.pdfName);
+                if (currentIdx < 0) currentIdx = 0;
+                final hasPrev = currentIdx > 0;
+                final hasNext = currentIdx < list.length - 1;
+                return Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.shade100,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.amber.shade700),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Icons.copy_all, size: 16, color: Colors.amber.shade900),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Duplikat na planie: ${currentIdx + 1} / ${list.length}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.amber.shade950,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        tooltip: 'Poprzedni duplikat',
+                        onPressed: !_saving && hasPrev
+                            ? () => Navigator.of(context).pop(
+                                  LampActionSheetResult(navigateToDuplicatePin: list[currentIdx - 1]),
+                                )
+                            : null,
+                        icon: const Icon(Icons.arrow_back),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        tooltip: 'Następny duplikat',
+                        onPressed: !_saving && hasNext
+                            ? () => Navigator.of(context).pop(
+                                  LampActionSheetResult(navigateToDuplicatePin: list[currentIdx + 1]),
+                                )
+                            : null,
+                        icon: const Icon(Icons.arrow_forward),
+                      ),
+                    ],
+                  ),
+                );
+              },
             ),
           ],
         ],
