@@ -52,7 +52,7 @@ class _GoogleAuthClient extends http.BaseClient {
   _GoogleAuthClient(this._headers);
 
   @override
-  Future<http.StreamedResponse> send(http.BaseRequest request) {
+  dart_async.Future<http.StreamedResponse> send(http.BaseRequest request) {
     request.headers.addAll(_headers);
     return _client.send(request);
   }
@@ -167,27 +167,27 @@ class GoogleSyncService {
   static const String _kAuthorCustomKey = 'author_custom_override';
   static const String _kSheetRowCountsKey = 'sheet_id_row_counts_json';
 
-  static Future<void> saveLastError(String text) async {
+  static dart_async.Future<void> saveLastError(String text) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kLastErrorKey, text);
   }
 
-  static Future<String> getLastError() async {
+  static dart_async.Future<String> getLastError() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getString(_kLastErrorKey) ?? '';
   }
 
-  static Future<void> clearLastError() async {
+  static dart_async.Future<void> clearLastError() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_kLastErrorKey);
   }
 
-  static Future<void> saveSheetRowCounts(Map<String, int> counts) async {
+  static dart_async.Future<void> saveSheetRowCounts(Map<String, int> counts) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kSheetRowCountsKey, jsonEncode(counts));
   }
 
-  static Future> getSheetRowCounts() async {
+  static dart_async.Future> getSheetRowCounts() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_kSheetRowCountsKey) ?? '';
     if (raw.isEmpty) return const {};
@@ -201,14 +201,14 @@ class GoogleSyncService {
     }
   }
 
-  static Future<int> getSheetRowCountForId(String id) async {
+  static dart_async.Future<int> getSheetRowCountForId(String id) async {
     final counts = await getSheetRowCounts();
     final norm = IdUtils.normalizeRaw(id).toLowerCase();
     if (norm.isEmpty) return 0;
     return counts[norm] ?? 0;
   }
 
-  static Future<void> setCustomAuthor(String author) async {
+  static dart_async.Future<void> setCustomAuthor(String author) async {
     final prefs = await SharedPreferences.getInstance();
     final trimmed = author.trim();
     if (trimmed.isNotEmpty) {
@@ -221,7 +221,7 @@ class GoogleSyncService {
     }
   }
 
-  static Future<void> _applyAccountEmailAsAuthor(GoogleSignInAccount? acc) async {
+  static dart_async.Future<void> _applyAccountEmailAsAuthor(GoogleSignInAccount? acc) async {
     final email = acc?.email.trim() ?? '';
     if (email.isEmpty) return;
     final prefs = await SharedPreferences.getInstance();
@@ -334,19 +334,19 @@ class GoogleSyncService {
 
   GoogleSignInAccount? get currentUser => _googleSignIn.currentUser;
 
-  Future<GoogleSignInAccount?> signInInteractive() async {
+  dart_async.Future<GoogleSignInAccount?> signInInteractive() async {
     final acc = await _googleSignIn.signIn();
     await _applyAccountEmailAsAuthor(acc);
     return acc;
   }
 
-  Future<void> signOut() async {
+  dart_async.Future<void> signOut() async {
     await _googleSignIn.disconnect();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('google_user_email');
   }
 
-  Future<drive.DriveApi> _getDriveApi() async {
+  dart_async.Future<drive.DriveApi> _getDriveApi() async {
     GoogleSignInAccount? account = _googleSignIn.currentUser;
     account ??= await _googleSignIn.signInSilently();
     account ??= await _googleSignIn.signIn();
@@ -401,11 +401,11 @@ class GoogleSyncService {
     return null;
   }
 
-  Future<Uint8List?> downloadPhotoBytesByUrl(String rawUrl) async {
+  dart_async.Future<Uint8List?> downloadPhotoBytesByUrl(String rawUrl) async {
     return downloadPhotoBytesByUrlOrName(rawUrl);
   }
 
-  Future<Uint8List?> downloadPhotoBytesByUrlOrName(String rawValue) async {
+  dart_async.Future<Uint8List?> downloadPhotoBytesByUrlOrName(String rawValue) async {
     final trimmed = rawValue.trim();
     if (trimmed.isEmpty) return null;
 
@@ -440,7 +440,7 @@ class GoogleSyncService {
     return null;
   }
 
-  Future<List<DriveItemInfo>> listDriveFolders() async {
+  dart_async.Future<List<DriveItemInfo>> listDriveFolders() async {
     final api = await _getDriveApi();
     final res = await api.files.list(
       q: "mimeType = 'application/vnd.google-apps.folder' and trashed = false",
@@ -458,7 +458,7 @@ class GoogleSyncService {
         .toList();
   }
 
-  Future<List<DriveItemInfo>> listExcelFiles({String? insideFolderId}) async {
+  dart_async.Future<List<DriveItemInfo>> listExcelFiles({String? insideFolderId}) async {
     final api = await _getDriveApi();
     final folderFilter = (insideFolderId != null && insideFolderId.trim().isNotEmpty)
         ? " and '${insideFolderId.trim()}' in parents"
@@ -479,7 +479,7 @@ class GoogleSyncService {
         .toList();
   }
 
-  Future<String> _resolveTargetExcelFileId(
+  dart_async.Future<String> _resolveTargetExcelFileId(
     drive.DriveApi api,
     String folderId,
     String baseExcelId,
@@ -552,7 +552,7 @@ class GoogleSyncService {
     return createdId;
   }
 
-  Future<Uint8List> _downloadDriveFileBytes(drive.DriveApi api, String fileId) async {
+  dart_async.Future<Uint8List> _downloadDriveFileBytes(drive.DriveApi api, String fileId) async {
     final media = await api.files.get(
       fileId,
       downloadOptions: drive.DownloadOptions.fullMedia,
@@ -629,7 +629,7 @@ class GoogleSyncService {
     }
   }
 
-  Future<void> _uploadAndVerifyExcel(
+  dart_async.Future<void> _uploadAndVerifyExcel(
     drive.DriveApi api,
     String targetFileId,
     List<int> updatedBytes,
@@ -731,7 +731,7 @@ class GoogleSyncService {
     return t.toUpperCase();
   }
 
-  Future<String> updateDrawingNamesInExcel() async {
+  dart_async.Future<String> updateDrawingNamesInExcel() async {
     final prefs = await SharedPreferences.getInstance();
     final folderId = prefs.getString('drive_folder_id') ?? '';
     final baseExcelId = prefs.getString('base_excel_id') ?? '';
@@ -797,7 +797,7 @@ class GoogleSyncService {
     return 'Zaktualizowano i zweryfikowano kolumnę "Nazwa rysunku" dla $updatedRows opraw w pliku ${activeName.isNotEmpty ? activeName : "Excel"}.';
   }
 
-  Future<String> pullExcelStateToLocal() async {
+  dart_async.Future<String> pullExcelStateToLocal() async {
     final prefs = await SharedPreferences.getInstance();
     final folderId = prefs.getString('drive_folder_id') ?? '';
     final baseExcelId = prefs.getString('base_excel_id') ?? '';
@@ -978,7 +978,7 @@ class GoogleSyncService {
     return 'Zalogowano (${_googleSignIn.currentUser?.email}) i zsynchronizowano $importedCount opraw z pliku ${activeName.isNotEmpty ? activeName : "Excel"}.';
   }
 
-  Future<String> flushOfflineQueue() async {
+  dart_async.Future<String> flushOfflineQueue() async {
     final pending = await LocalDb.instance.getPendingQueue();
     if (pending.isEmpty) {
       return 'Wszystkie dane są już zsynchronizowane.';
