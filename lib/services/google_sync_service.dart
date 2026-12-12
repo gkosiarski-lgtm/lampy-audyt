@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -58,18 +59,18 @@ class _GoogleAuthClient extends http.BaseClient {
 }
 
 class _SheetColumns {
-  final int drawingName; // Nazwa rysunku
-  final int oldNumber; // Stary numer (czerwony)
-  final int actualNumber; // Aktualny numer
-  final int lastModDate; // Ost.Wym. Mod.
-  final int ostWymBat; // Ost.Wym.Bat.
-  final List<int> monthCols; // IX 2026, X 2026, XI 2026, XII 26
-  final int notes; // Uwagi
-  final int photoUrl; // Weryfikacja zdjęciowa
-  final int batComment; // Komentarz
-  final int deletedLamps; // lampy usunięte
-  final int author; // Autor
-  final int pdfCoords; // współrzędne PDF
+  final int drawingName;
+  final int oldNumber;
+  final int actualNumber;
+  final int lastModDate;
+  final int ostWymBat;
+  final List<int> monthCols;
+  final int notes;
+  final int photoUrl;
+  final int batComment;
+  final int deletedLamps;
+  final int author;
+  final int pdfCoords;
 
   _SheetColumns({
     required this.drawingName,
@@ -164,6 +165,7 @@ class GoogleSyncService {
 
   static const String _kLastErrorKey = 'last_sync_error_log';
   static const String _kAuthorCustomKey = 'author_custom_override';
+  static const String _kSheetRowCountsKey = 'sheet_id_row_counts_json';
 
   static Future<void> saveLastError(String text) async {
     final prefs = await SharedPreferences.getInstance();
@@ -180,8 +182,6 @@ class GoogleSyncService {
     await prefs.remove(_kLastErrorKey);
   }
 
-  static const String _kSheetRowCountsKey = 'sheet_id_row_counts_json';
-
   static Future<void> saveSheetRowCounts(Map<String, int> counts) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kSheetRowCountsKey, jsonEncode(counts));
@@ -193,7 +193,9 @@ class GoogleSyncService {
     if (raw.isEmpty) return const {};
     try {
       final decoded = jsonDecode(raw) as Map<String, dynamic>;
-      return decoded.map((k, v) => MapEntry(k.toString(), (v as num?)?.toInt() ?? 0));
+      return decoded.map<String, int>(
+        (k, v) => MapEntry<String, int>(k.toString(), (v as num?)?.toInt() ?? 0),
+      );
     } catch (_) {
       return const {};
     }
@@ -595,8 +597,6 @@ class GoogleSyncService {
     final cell = sheet.cell(CellIndex.indexByColumnRow(columnIndex: colIdx, rowIndex: rowIdx));
     final safeUrl = url.trim().replaceAll('"', '%22');
     final safeLabel = label.trim().replaceAll('"', "'");
-    // OpenXML wymaga angielskiego separatora argumentów (przecinek),
-    // Excel w wersji PL automatycznie wyświetla go jako średnik na pasku formuły.
     cell.value = FormulaCellValue('=HYPERLINK("$safeUrl","$safeLabel")');
     try {
       cell.cellStyle = _linkTextStyle;
