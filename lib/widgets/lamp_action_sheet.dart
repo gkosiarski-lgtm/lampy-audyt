@@ -35,6 +35,7 @@ class LampActionSheetResult {
   final List<LampPin> showConflictingPinsOnMap;
   final String? conflictQueryId;
   final LampPin? navigateToDuplicatePin;
+  final bool backToMapWithDuplicates;
 
   const LampActionSheetResult({
     this.saved = false,
@@ -58,6 +59,7 @@ class LampActionSheetResult {
     this.showConflictingPinsOnMap = const [],
     this.conflictQueryId,
     this.navigateToDuplicatePin,
+    this.backToMapWithDuplicates = false,
   });
 }
 
@@ -1257,6 +1259,22 @@ class _LampActionSheetState extends State<LampActionSheet> {
                           ),
                         ),
                       ),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          foregroundColor: Colors.amber.shade900,
+                          side: BorderSide(color: Colors.amber.shade800),
+                        ),
+                        onPressed: !_saving
+                            ? () => Navigator.of(context).pop(
+                                  const LampActionSheetResult(backToMapWithDuplicates: true),
+                                )
+                            : null,
+                        icon: const Icon(Icons.map_outlined, size: 15),
+                        label: const Text('Mapa', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                      ),
+                      const SizedBox(width: 2),
                       IconButton(
                         visualDensity: VisualDensity.compact,
                         tooltip: 'Poprzedni duplikat',
