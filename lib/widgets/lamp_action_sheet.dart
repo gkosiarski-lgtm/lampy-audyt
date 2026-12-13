@@ -105,6 +105,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
   static const String _kRecentModSpecKey = 'recent_module_specs';
 
   late TextEditingController _currentIdCtrl;
+  late TextEditingController _modelCtrl;
   late TextEditingController _batCapCtrl;
   late TextEditingController _batTechCtrl;
   late TextEditingController _modSpecCtrl;
@@ -264,6 +265,10 @@ class _LampActionSheetState extends State<LampActionSheet> {
 
     final initialBatCap = _normalizeBatteryCapOption(st?.batteryCapacity);
     _currentIdCtrl = TextEditingController(text: initialCurrent);
+    final initialModel = (st?.lampModel.trim().isNotEmpty == true)
+        ? st!.lampModel.trim()
+        : widget.pin.detectedModel.trim();
+    _modelCtrl = TextEditingController(text: initialModel);
     _batCapCtrl = TextEditingController(
       text: initialBatCap.isNotEmpty ? initialBatCap : (st?.batteryCapacity ?? '').trim(),
     );
@@ -326,6 +331,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
     _batTechCtrl.addListener(_onTextChanged);
     _modSpecCtrl.addListener(_onTextChanged);
     _currentIdCtrl.addListener(_onTextChanged);
+    _modelCtrl.addListener(_onTextChanged);
     _commentCtrl.addListener(_onTextChanged);
     _coordsCtrl.addListener(_onTextChanged);
 
@@ -805,6 +811,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
       final batCap = normalizedBatCap.isNotEmpty ? normalizedBatCap : rawBatCap;
       final batTech = _batTechCtrl.text.trim();
       final modSpec = _modSpecCtrl.text.trim();
+      final lampModel = _modelCtrl.text.trim();
       final comment = _commentCtrl.text.trim();
 
       if (_hasBattery) {
@@ -840,6 +847,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
       final status = LampStatus(
         baseId: baseId,
         actualId: actualId,
+        lampModel: lampModel,
         hasBattery: _hasBattery,
         batteryCapacity: batCap,
         batteryTech: batTech,
@@ -893,6 +901,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
       final queueItem = SyncQueueItem(
         baseId: baseId,
         actualId: actualId,
+        lampModel: lampModel,
         hasBattery: _hasBattery,
         batteryCapacity: batCap,
         batteryTech: batTech,
@@ -962,9 +971,11 @@ class _LampActionSheetState extends State<LampActionSheet> {
     _batTechCtrl.removeListener(_onTextChanged);
     _modSpecCtrl.removeListener(_onTextChanged);
     _currentIdCtrl.removeListener(_onTextChanged);
+    _modelCtrl.removeListener(_onTextChanged);
     _commentCtrl.removeListener(_onTextChanged);
     _coordsCtrl.removeListener(_onTextChanged);
     _currentIdCtrl.dispose();
+    _modelCtrl.dispose();
     _batCapCtrl.dispose();
     _batTechCtrl.dispose();
     _modSpecCtrl.dispose();
@@ -1467,6 +1478,15 @@ class _LampActionSheetState extends State<LampActionSheet> {
                   ],
                 ),
                 const SizedBox(height: 10),
+                TextField(
+                  controller: _modelCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Model oprawy (np. q1, q2, q5)',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Wymiana baterii (Ost.Wym.Bat.)'),
@@ -1565,7 +1585,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 ),
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Nowa oprawa poza bazą (nowy wpis w Excelu)'),
+                  title: const Text('Nowa oprawa poza bazą (nowy wiersz w Google Sheets)'),
                   value: _isOutOfBase,
                   onChanged: (v) => _markDirty(() => _isOutOfBase = v ?? false),
                 ),
