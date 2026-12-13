@@ -541,9 +541,9 @@ class GoogleSyncService {
   }
 
   String _formatHyperlinkFormula(String url, String label) {
-    final safeUrl = url.trim().replaceAll('"', '%22');
-    final safeLabel = label.trim().replaceAll('"', "'");
-    return '=HYPERLINK("$safeUrl","$safeLabel")';
+    final safeUrl = url.trim().replaceAll('"', '%22').replaceAll(RegExp(r'[\r\n]+'), '');
+    final safeLabel = label.trim().replaceAll('"', "'").replaceAll(RegExp(r'[\r\n]+'), ' ');
+    return '=HYPERLINK("$safeUrl";"$safeLabel")';
   }
 
   String _normalizeBatteryCapacityToMah(String raw) {
@@ -836,7 +836,7 @@ class GoogleSyncService {
       final bool hasModEntry = modDateVal.isNotEmpty || modPowerVal.isNotEmpty || rawModPhotoCell.isNotEmpty;
       final String effectiveModSpec = modPowerVal.isNotEmpty
           ? modPowerVal
-          : (RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(modDateVal) ? '' : modDateVal);
+          : (modDateVal.isNotEmpty ? extractHumanDateTimeFromText(modDateVal) : '');
 
       final parsedCoordsList = parseAllPdfCoords(coordsRaw);
       final firstCoord = parsedCoordsList.isNotEmpty ? parsedCoordsList.first : null;

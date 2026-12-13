@@ -24,7 +24,7 @@ class PdfIndexerService {
   static const double defaultOffsetX = 7.0;
   static const double defaultOffsetY = -13.0;
 
-  static final RegExp _modelRegex = RegExp(r'q\s*([125])', caseSensitive: false);
+  static final RegExp _modelRegex = RegExp(r'(?:^|[^a-zA-Z0-9])q\s*([125])(?:[^a-zA-Z0-9]|$)', caseSensitive: false);
 
   static double _median(List<double> values) {
     if (values.isEmpty) return 0.0;
@@ -167,7 +167,7 @@ class PdfIndexerService {
 
           String resolvedModel = _extractModelLabel(rawTxt) ?? lineModel ?? '';
           if (resolvedModel.isEmpty && modelTokens.isNotEmpty) {
-            double bestDist = 42.0;
+            double bestDist = 90.0;
             for (final tok in modelTokens) {
               final d = sqrt(pow(tok.cx - rawCx, 2) + pow(tok.cy - rawCy, 2));
               if (d < bestDist) {
