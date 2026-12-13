@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
@@ -23,7 +24,7 @@ class MapHomeScreen extends StatefulWidget {
   State<MapHomeScreen> createState() => _MapHomeScreenState();
 }
 
-class _MapHomeScreenState extends State<MapHomeScreen> {
+class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserver {
   List<String> _pdfNames = [];
   String _selectedPdf = '';
   String? _selectedPdfFilePath;
@@ -65,11 +66,47 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
   final PdfViewerController _pdfController = PdfViewerController();
   double _currentZoom = 1.0;
 
+  bool _autoPullInFlight = false;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _pdfController.addListener(_onPdfCameraChanged);
-    _reloadAll();
+    _reloadAll().then((_) => _autoPullSheetIfClean());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      _autoPullSheetIfClean();
+    }
+  }
+
+  Future<void> _autoPullSheetIfClean() async {
+    if (_autoPullInFlight || !mounted) return;
+    _autoPullInFlight = true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final sheetId = prefs.getString('base_excel_id')?.trim() ?? '';
+      if (sheetId.isEmpty) return;
+
+      final pending = await LocalDb.instance.getPendingCount();
+      if (pending > 0) return;
+
+      final connList = await Connectivity().checkConnectivity();
+      final hasNet = connList.any((c) => c != ConnectivityResult.none);
+      if (!hasNet) return;
+
+      await GoogleSyncService.instance.pullSheetStateToLocal();
+      if (mounted) {
+        await _reloadAll();
+      }
+    } catch (_) {
+      // Cichy fallback w tle — nie przerywamy pracy w terenie
+    } finally {
+      _autoPullInFlight = false;
+    }
   }
 
   void _onPdfCameraChanged() {
@@ -82,6 +119,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _pdfController.removeListener(_onPdfCameraChanged);
     _searchCtrl.dispose();
     super.dispose();
@@ -1361,6 +1399,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
           activeScannedId = scanned.trim();
         }
         continue;
+      }
+
+      if (res?.saved == true && mounted) {
+        await _reloadAll();
+        break;
       }
 
       if (res != null && res.showConflictingPinsOnMap.isNotEmpty) {
