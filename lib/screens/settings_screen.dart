@@ -325,7 +325,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final picked = await showDialog<DriveItemInfo>(
         context: context,
         builder: (ctx) => _DrivePickerDialog(
-          title: forPhotos ? 'Wybierz folder na zdjęcia' : 'Wybierz folder roboczy (na Excel)',
+          title: forPhotos ? 'Wybierz folder na zdjęcia' : 'Wybierz folder roboczy na Dysku Google',
           items: folders,
           icon: Icons.folder,
         ),
@@ -363,28 +363,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _pickBaseExcelFromDrive() async {
     setState(() {
       _busy = true;
-      _statusLog = 'Szukanie plików Excel (.xlsx) na Dysku Google...';
+      _statusLog = 'Szukanie arkuszy Google Sheets na Dysku Google...';
     });
     try {
       final folderId = _folderIdCtrl.text.trim();
-      var files = await GoogleSyncService.instance.listExcelFiles(
+      var files = await GoogleSyncService.instance.listGoogleSpreadsheets(
         insideFolderId: folderId.isNotEmpty ? folderId : null,
       );
       if (files.isEmpty && folderId.isNotEmpty) {
-        files = await GoogleSyncService.instance.listExcelFiles();
+        files = await GoogleSyncService.instance.listGoogleSpreadsheets();
       }
       if (!mounted) return;
       setState(() => _busy = false);
 
       if (files.isEmpty) {
-        setState(() => _statusLog = 'Nie znaleziono plików .xlsx na Dysku Google.');
+        setState(() => _statusLog = 'Nie znaleziono arkuszy Google Sheets na Dysku Google.');
         return;
       }
 
       final picked = await showDialog<DriveItemInfo>(
         context: context,
         builder: (ctx) => _DrivePickerDialog(
-          title: 'Wybierz bazowy plik Excel (.xlsx)',
+          title: 'Wybierz arkusz bazy (Google Sheets)',
           items: files,
           icon: Icons.table_chart,
         ),
@@ -396,7 +396,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         await _persistDriveSelection(prefs, baseExcelName: picked.name);
         if (!mounted) return;
         setState(() {
-          _statusLog = 'Wybrano i zapisano plik Excel: ${picked.name}';
+          _statusLog = 'Wybrano i zapisano arkusz Google Sheets: ${picked.name}';
         });
       }
     } catch (e, st) {
@@ -404,7 +404,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _statusLog = 'Błąd pobierania listy plików Excel:\n$e';
+          _statusLog = 'Błąd pobierania listy arkuszy Google Sheets:\n$e';
         });
       }
     }
@@ -413,7 +413,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _saveAndSync() async {
     setState(() {
       _busy = true;
-      _statusLog = 'Zapisywanie ustawień i pobieranie danych z Excela...';
+      _statusLog = 'Zapisywanie ustawień i pobieranie danych z Google Sheets...';
     });
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -422,7 +422,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       await prefs.setBool('diag_coords_enabled', _diagEnabled);
       await _persistDriveSelection(prefs);
 
-      final msg = await GoogleSyncService.instance.pullExcelStateToLocal();
+      final msg = await GoogleSyncService.instance.pullSheetStateToLocal();
       await _clearErrorLog();
       if (!mounted) return;
       setState(() {
@@ -489,12 +489,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       await prefs.setStringList('loaded_pdfs', sortedPdfs);
 
       String excelMsg = '';
-      if (_folderIdCtrl.text.trim().isNotEmpty && _baseExcelIdCtrl.text.trim().isNotEmpty) {
+      if (_baseExcelIdCtrl.text.trim().isNotEmpty) {
         try {
-          excelMsg = '\n${await GoogleSyncService.instance.updateDrawingNamesInExcel()}';
+          excelMsg = '\n${await GoogleSyncService.instance.updateDrawingNamesAndModelsInSheet()}';
         } catch (e, st) {
           await _recordError(e, st);
-          excelMsg = '\n(Nie zaktualizowano kolumny Nazwa rysunku w Excelu: $e)';
+          excelMsg = '\n(Nie zaktualizowano arkusza Google Sheets: $e)';
         }
       }
 
@@ -643,7 +643,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  const Text('Folder roboczy na Dysku Google (na kopie dzienne Excela):', style: TextStyle(fontWeight: FontWeight.w600)),
+                  const Text('Folder roboczy na Dysku Google (opcjonalny filtr arkuszy):', style: TextStyle(fontWeight: FontWeight.w600)),
                   const SizedBox(height: 4),
                   Row(
                     children: [
@@ -685,7 +685,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ],
                   ),
                   const SizedBox(height: 10),
-                  const Text('Bazowy plik Excel (.xlsx) z Dysku Google:', style: TextStyle(fontWeight: FontWeight.w600)),
+                  const Text('Arkusz bazy danych (Google Sheets):', style: TextStyle(fontWeight: FontWeight.w600)),
                   const SizedBox(height: 4),
                   Row(
                     children: [
@@ -800,7 +800,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       TextField(
                         controller: _folderIdCtrl,
                         decoration: const InputDecoration(
-                          labelText: 'ID folderu Google Drive (na Excel)',
+                          labelText: 'ID folderu roboczego Google Drive',
                           border: OutlineInputBorder(),
                         ),
                       ),
@@ -816,7 +816,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       TextField(
                         controller: _baseExcelIdCtrl,
                         decoration: const InputDecoration(
-                          labelText: 'ID bazowego pliku Excel (.xlsx)',
+                          labelText: 'ID arkusza Google Sheets (spreadsheetId)',
                           border: OutlineInputBorder(),
                         ),
                       ),
@@ -829,7 +829,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     child: FilledButton.icon(
                       onPressed: _busy ? null : _saveAndSync,
                       icon: const Icon(Icons.cloud_download),
-                      label: const Text('ZAPISZ USTAWIENIA I POBIERZ STAN Z EXCELA'),
+                      label: const Text('ZAPISZ USTAWIENIA I POBIERZ Z GOOGLE SHEETS'),
                     ),
                   ),
                 ],
