@@ -64,7 +64,11 @@ class _SheetColumns {
   final int oldNumber;
   final int actualNumber;
   final int lastModDate;
+  final int modulePower;
+  final int modulePhoto;
   final int ostWymBat;
+  final int batCapacity;
+  final int batTech;
   final List<int> monthCols;
   final int notes;
   final int photoUrl;
@@ -78,7 +82,11 @@ class _SheetColumns {
     required this.oldNumber,
     required this.actualNumber,
     required this.lastModDate,
+    required this.modulePower,
+    required this.modulePhoto,
     required this.ostWymBat,
+    required this.batCapacity,
+    required this.batTech,
     required this.monthCols,
     required this.notes,
     required this.photoUrl,
@@ -126,6 +134,8 @@ class _SheetColumns {
     const markers = [
       'ix 2026', 'x 2026', 'xi 2026', 'xii 2026',
       'ix 26', 'x 26', 'xi 26', 'xii 26',
+      'ix2026', 'x2026', 'xi2026', 'xii2026',
+      'ix26', 'x26', 'xi26', 'xii26',
     ];
     for (int c = 0; c < headerRow.length; c++) {
       final norm = _normHeader(headerRow[c]?.value?.toString() ?? '');
@@ -143,7 +153,11 @@ class _SheetColumns {
       oldNumber: _findColumn(sheet, ['stary numer']),
       actualNumber: _findColumn(sheet, ['aktualny numer']),
       lastModDate: _findColumn(sheet, ['ost.wym. mod', 'ost. wym. mod', 'ost.wym.mod']),
+      modulePower: _findColumn(sheet, ['moc modułu', 'moc modulu']),
+      modulePhoto: _findColumn(sheet, ['zdjęcie modułu', 'zdjecie modulu']),
       ostWymBat: _findColumn(sheet, ['ost.wym.bat', 'ost. wym. bat', 'ost.wym.bat.']),
+      batCapacity: _findColumn(sheet, ['pojemność bat', 'pojemnosc bat']),
+      batTech: _findColumn(sheet, ['technologia bat']),
       monthCols: _findMonthColumns(sheet),
       notes: _findColumn(sheet, ['uwagi']),
       photoUrl: _findExactOrPrefixColumn(sheet, [
@@ -597,27 +611,27 @@ class GoogleSyncService {
 
   void _applyPhotoColumnEntry({
     required Sheet sheet,
-    required _SheetColumns cols,
+    required int colIdx,
     required int rowIdx,
     required String uploadedPhotoUrl,
     required String timestampLabel,
   }) {
-    if (cols.photoUrl < 0) return;
+    if (colIdx < 0) return;
     final cleanTs = timestampLabel.trim().isNotEmpty
         ? timestampLabel.trim()
         : DateFormat('yyyy-MM-dd HH:mm').format(DateTime.now());
 
     if (uploadedPhotoUrl.trim().isNotEmpty) {
-      _setPhotoHyperlinkCell(sheet, cols.photoUrl, rowIdx, uploadedPhotoUrl.trim(), cleanTs);
+      _setPhotoHyperlinkCell(sheet, colIdx, rowIdx, uploadedPhotoUrl.trim(), cleanTs);
       return;
     }
 
-    final existingRaw = _cellStr(sheet.row(rowIdx), cols.photoUrl);
+    final existingRaw = _cellStr(sheet.row(rowIdx), colIdx);
     final existingUrl = _extractUrlFromCell(existingRaw);
     if (existingUrl.isNotEmpty) {
-      _setPhotoHyperlinkCell(sheet, cols.photoUrl, rowIdx, existingUrl, cleanTs);
+      _setPhotoHyperlinkCell(sheet, colIdx, rowIdx, existingUrl, cleanTs);
     } else {
-      _setPlainTextCell(sheet, cols.photoUrl, rowIdx, cleanTs);
+      _setPlainTextCell(sheet, colIdx, rowIdx, cleanTs);
     }
   }
 
@@ -931,8 +945,15 @@ class GoogleSyncService {
           ? (_resolveLampToken(actRaw, lampMask) ?? '')
           : '';
 
-      final modVal = cols.lastModDate != -1 ? _cellStr(row, cols.lastModDate) : '';
+      final modDateVal = cols.lastModDate != -1 ? _cellStr(row, cols.lastModDate) : '';
+      final modPowerVal = cols.modulePower != -1 ? _cellStr(row, cols.modulePower) : '';
+      final rawModPhotoCell = cols.modulePhoto != -1 ? _cellStr(row, cols.modulePhoto) : '';
+      final modPhotoUrl = _extractUrlFromCell(rawModPhotoCell);
+      final modPhotoLabel = _extractLabelFromCell(rawModPhotoCell);
+
       final ostBatVal = cols.ostWymBat != -1 ? _cellStr(row, cols.ostWymBat) : '';
+      final batCapColVal = cols.batCapacity != -1 ? _cellStr(row, cols.batCapacity) : '';
+      final batTechColVal = cols.batTech != -1 ? _cellStr(row, cols.batTech) : '';
       final batCommVal = cols.batComment != -1 ? _cellStr(row, cols.batComment) : '';
 
       String anyMonthVal = '';
@@ -955,36 +976,49 @@ class GoogleSyncService {
       final coordsRaw = cols.pdfCoords != -1 ? _cellStr(row, cols.pdfCoords) : '';
 
       final isDeleted = delDate.isNotEmpty;
-      final bool hasBatEntry = ostBatVal.isNotEmpty || anyMonthVal.isNotEmpty;
-      final rawEffectiveBat = ostBatVal.isNotEmpty
-          ? ostBatVal
-          : (anyMonthVal.isNotEmpty ? anyMonthVal : batCommVal);
-      final effectiveBatCap = _normalizeBatteryCapacityToMah(rawEffectiveBat);
+      final bool hasBatEntry = ostBatVal.isNotEmpty || batCapColVal.isNotEmpty || anyMonthVal.isNotEmpty;
+      final rawEffectiveBatCap = batCapColVal.isNotEmpty
+          ? batCapColVal
+          : (ostBatVal.isNotEmpty
+              ? ostBatVal
+              : (anyMonthVal.isNotEmpty ? anyMonthVal : batCommVal));
+      final effectiveBatCap = _normalizeBatteryCapacityToMah(rawEffectiveBatCap);
+
+      final bool hasModEntry = modDateVal.isNotEmpty || modPowerVal.isNotEmpty || rawModPhotoCell.isNotEmpty;
+      final String effectiveModSpec = modPowerVal.isNotEmpty
+          ? modPowerVal
+          : (RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(modDateVal) ? '' : modDateVal);
+
       final parsedCoordsList = parseAllPdfCoords(coordsRaw);
       final firstCoord = parsedCoordsList.isNotEmpty ? parsedCoordsList.first : null;
 
       final photoDate = extractHumanDateTimeFromText(photoLabel).isNotEmpty
           ? extractHumanDateTimeFromText(photoLabel)
-          : extractHumanDateTimeFromText(photoUrl);
+          : (extractHumanDateTimeFromText(photoUrl).isNotEmpty
+              ? extractHumanDateTimeFromText(photoUrl)
+              : extractHumanDateTimeFromText(modPhotoLabel));
       final resolvedDate = photoDate.isNotEmpty
           ? photoDate
           : (delDate.isNotEmpty
               ? extractHumanDateTimeFromText(delDate)
-              : extractHumanDateTimeFromText(ostBatVal));
+              : (extractHumanDateTimeFromText(ostBatVal).isNotEmpty
+                  ? extractHumanDateTimeFromText(ostBatVal)
+                  : extractHumanDateTimeFromText(modDateVal)));
 
       final status = LampStatus(
         baseId: extractedBase,
         actualId: extractedActual,
         hasBattery: hasBatEntry,
         batteryCapacity: effectiveBatCap,
-        batteryTech: '',
-        hasModule: modVal.isNotEmpty,
-        moduleSpec: modVal,
+        batteryTech: batTechColVal,
+        hasModule: hasModEntry,
+        moduleSpec: effectiveModSpec,
         isDeleted: isDeleted,
         deletedAt: delDate.isNotEmpty ? extractHumanDateTimeFromText(delDate) : '',
         comment: notes,
         author: author,
         photoDriveUrl: photoUrl.isNotEmpty ? photoUrl : photoLabel,
+        modulePhotoDriveUrl: modPhotoUrl.isNotEmpty ? modPhotoUrl : modPhotoLabel,
         isOutOfBase: isNewOutOfBase,
         hasRelocatedCoords: parsedCoordsList.isNotEmpty,
         coordsRaw: coordsRaw,
@@ -1047,6 +1081,50 @@ class GoogleSyncService {
     return 'Zalogowano (${_googleSignIn.currentUser?.email}) i zsynchronizowano $importedCount opraw z pliku ${activeName.isNotEmpty ? activeName : "Excel"}.';
   }
 
+  Future<String> _uploadSinglePhotoToDrive(
+    drive.DriveApi api,
+    String localPath,
+    String preferredFileName,
+    String fallbackId,
+    String photosFolderId,
+  ) async {
+    final cleanPath = localPath.trim();
+    if (cleanPath.isEmpty || !File(cleanPath).existsSync()) return '';
+    final photoFile = File(cleanPath);
+    final ts = DateFormat('yyyy-MM-dd_HHmmss').format(DateTime.now());
+    final idForName = fallbackId.replaceAll(':', '-');
+    final drivePhotoName = preferredFileName.trim().isNotEmpty
+        ? preferredFileName.trim()
+        : '${ts}_$idForName${p.extension(cleanPath)}';
+
+    final drivePhotoMeta = drive.File()
+      ..name = drivePhotoName
+      ..parents = [if (photosFolderId.isNotEmpty) photosFolderId];
+
+    final media = drive.Media(photoFile.openRead(), await photoFile.length());
+    final createdPhoto = await api.files.create(
+      drivePhotoMeta,
+      uploadMedia: media,
+      supportsAllDrives: true,
+      $fields: 'id, webViewLink',
+    );
+
+    final fileId = createdPhoto.id;
+    if (fileId != null && fileId.isNotEmpty) {
+      try {
+        await api.permissions.create(
+          drive.Permission()
+            ..type = 'anyone'
+            ..role = 'reader',
+          fileId,
+          supportsAllDrives: true,
+        );
+      } catch (_) {}
+      return 'https://drive.google.com/file/d/$fileId/view?usp=sharing';
+    }
+    return createdPhoto.webViewLink ?? '';
+  }
+
   Future<String> flushOfflineQueue() async {
     final pending = await LocalDb.instance.getPendingQueue();
     if (pending.isEmpty) {
@@ -1090,6 +1168,8 @@ class GoogleSyncService {
           ? (_resolveLampToken(item.actualId, lampMask) ?? item.actualId.trim().toUpperCase())
           : '';
       final String localPhotoPath = item.photoLocalPath.trim();
+      final String localModulePhotoPath = item.modulePhotoLocalPath.trim();
+      final String idForPhoto = actualId.isNotEmpty ? actualId : baseId;
 
       final fromPhotoName = extractHumanDateTimeFromText(
         item.photoFileName.isNotEmpty ? item.photoFileName : p.basename(localPhotoPath),
@@ -1102,43 +1182,32 @@ class GoogleSyncService {
                   ? extractHumanDateTimeFromText(item.createdAt)
                   : DateFormat('yyyy-MM-dd HH:mm').format(DateTime.now())));
 
-      String uploadedPhotoUrl = '';
-      if (localPhotoPath.isNotEmpty && File(localPhotoPath).existsSync()) {
-        final photoFile = File(localPhotoPath);
-        final ts = DateFormat('yyyy-MM-dd_HHmmss').format(DateTime.now());
-        final idForName = (actualId.isNotEmpty ? actualId : baseId).replaceAll(':', '-');
-        final drivePhotoName = item.photoFileName.trim().isNotEmpty
-            ? item.photoFileName.trim()
-            : '${ts}_$idForName${p.extension(localPhotoPath)}';
+      final fromModPhotoName = extractHumanDateTimeFromText(
+        item.modulePhotoFileName.isNotEmpty
+            ? item.modulePhotoFileName
+            : p.basename(localModulePhotoPath),
+      );
+      final String modTimestamp = fromModPhotoName.isNotEmpty
+          ? fromModPhotoName
+          : (extractHumanDateTimeFromText(item.modulePhotoTakenAt).isNotEmpty
+              ? extractHumanDateTimeFromText(item.modulePhotoTakenAt)
+              : entryTimestamp);
 
-        final drivePhotoMeta = drive.File()
-          ..name = drivePhotoName
-          ..parents = [if (photosFolderId.isNotEmpty) photosFolderId];
+      final uploadedPhotoUrl = await _uploadSinglePhotoToDrive(
+        api,
+        localPhotoPath,
+        item.photoFileName,
+        idForPhoto,
+        photosFolderId,
+      );
 
-        final media = drive.Media(photoFile.openRead(), await photoFile.length());
-        final createdPhoto = await api.files.create(
-          drivePhotoMeta,
-          uploadMedia: media,
-          supportsAllDrives: true,
-          $fields: 'id, webViewLink',
-        );
-
-        final fileId = createdPhoto.id;
-        if (fileId != null && fileId.isNotEmpty) {
-          try {
-            await api.permissions.create(
-              drive.Permission()
-                ..type = 'anyone'
-                ..role = 'reader',
-              fileId,
-              supportsAllDrives: true,
-            );
-          } catch (_) {}
-          uploadedPhotoUrl = 'https://drive.google.com/file/d/$fileId/view?usp=sharing';
-        } else {
-          uploadedPhotoUrl = createdPhoto.webViewLink ?? '';
-        }
-      }
+      final uploadedModulePhotoUrl = await _uploadSinglePhotoToDrive(
+        api,
+        localModulePhotoPath,
+        item.modulePhotoFileName,
+        '${idForPhoto}_MOD',
+        photosFolderId,
+      );
 
       final normBase = IdUtils.normalizeRaw(baseId);
       final normActual = actualId.isNotEmpty ? IdUtils.normalizeRaw(actualId) : '';
@@ -1246,28 +1315,64 @@ class GoogleSyncService {
 
       if (item.hasModule) {
         final modSpec = item.moduleSpec.trim().isNotEmpty ? item.moduleSpec.trim() : 'wymieniony';
-        _setPlainTextCell(sheet, cols.lastModDate, targetRow, modSpec);
-        expectedTokens.add(modSpec);
+        if (cols.modulePower != -1) {
+          _setPlainTextCell(sheet, cols.lastModDate, targetRow, modTimestamp);
+          _setPlainTextCell(sheet, cols.modulePower, targetRow, modSpec);
+          expectedTokens.add(modTimestamp);
+          expectedTokens.add(modSpec);
+        } else {
+          _setPlainTextCell(sheet, cols.lastModDate, targetRow, modSpec);
+          expectedTokens.add(modSpec);
+        }
+
+        if (cols.modulePhoto != -1 &&
+            (uploadedModulePhotoUrl.isNotEmpty || localModulePhotoPath.isNotEmpty)) {
+          _applyPhotoColumnEntry(
+            sheet: sheet,
+            colIdx: cols.modulePhoto,
+            rowIdx: targetRow,
+            uploadedPhotoUrl: uploadedModulePhotoUrl,
+            timestampLabel: modTimestamp,
+          );
+          expectedTokens.add(modTimestamp);
+        }
       }
 
       if (item.hasBattery) {
         final normCap = _normalizeBatteryCapacityToMah(item.batteryCapacity);
-        final batParts = <String>[];
-        if (normCap.isNotEmpty) batParts.add(normCap);
-        if (item.batteryTech.trim().isNotEmpty) batParts.add(item.batteryTech.trim());
-        final batSpec = batParts.isNotEmpty ? batParts.join(' ') : 'wymieniona';
-        _setPlainTextCell(sheet, cols.ostWymBat, targetRow, batSpec);
-        expectedTokens.add(batSpec);
+        final cleanTech = item.batteryTech.trim();
+        if (cols.batCapacity != -1 || cols.batTech != -1) {
+          _setPlainTextCell(sheet, cols.ostWymBat, targetRow, entryTimestamp);
+          expectedTokens.add(entryTimestamp);
+          if (normCap.isNotEmpty && cols.batCapacity != -1) {
+            _setPlainTextCell(sheet, cols.batCapacity, targetRow, normCap);
+            expectedTokens.add(normCap);
+          }
+          if (cleanTech.isNotEmpty && cols.batTech != -1) {
+            _setPlainTextCell(sheet, cols.batTech, targetRow, cleanTech);
+            expectedTokens.add(cleanTech);
+          }
+        } else {
+          final batParts = <String>[];
+          if (normCap.isNotEmpty) batParts.add(normCap);
+          if (cleanTech.isNotEmpty) batParts.add(cleanTech);
+          final batSpec = batParts.isNotEmpty ? batParts.join(' ') : 'wymieniona';
+          _setPlainTextCell(sheet, cols.ostWymBat, targetRow, batSpec);
+          expectedTokens.add(batSpec);
+        }
       }
 
-      _applyPhotoColumnEntry(
-        sheet: sheet,
-        cols: cols,
-        rowIdx: targetRow,
-        uploadedPhotoUrl: uploadedPhotoUrl,
-        timestampLabel: entryTimestamp,
-      );
-      expectedTokens.add(entryTimestamp);
+      final bool hasLampPhoto = uploadedPhotoUrl.isNotEmpty || localPhotoPath.isNotEmpty;
+      if (hasLampPhoto || !item.hasModule || cols.modulePhoto == -1) {
+        _applyPhotoColumnEntry(
+          sheet: sheet,
+          colIdx: cols.photoUrl,
+          rowIdx: targetRow,
+          uploadedPhotoUrl: uploadedPhotoUrl,
+          timestampLabel: entryTimestamp,
+        );
+        expectedTokens.add(entryTimestamp);
+      }
 
       if (item.isDeleted) {
         final delTime = item.deletedAt.trim().isNotEmpty

@@ -25,6 +25,7 @@ class LampActionSheetResult {
   final bool isDeleted;
   final String comment;
   final String? photoLocalPath;
+  final String? modulePhotoLocalPath;
   final bool isOutOfBase;
   final bool hasRelocatedCoords;
   final String coordsEntry;
@@ -49,6 +50,7 @@ class LampActionSheetResult {
     this.isDeleted = false,
     this.comment = '',
     this.photoLocalPath,
+    this.modulePhotoLocalPath,
     this.isOutOfBase = false,
     this.hasRelocatedCoords = false,
     this.coordsEntry = '',
@@ -126,6 +128,13 @@ class _LampActionSheetState extends State<LampActionSheet> {
   int _photoQuarterTurns = 0;
   Uint8List? _remotePhotoBytes;
   bool _loadingRemotePhoto = false;
+
+  String? _modulePhotoPath;
+  String? _existingModulePhotoUrl;
+  String _modulePhotoTimestamp = '';
+  int _modulePhotoQuarterTurns = 0;
+  Uint8List? _remoteModulePhotoBytes;
+  bool _loadingRemoteModulePhoto = false;
   String _savedAuthor = '';
   String _savedUpdatedAt = '';
   bool _saving = false;
@@ -294,6 +303,13 @@ class _LampActionSheetState extends State<LampActionSheet> {
     _savedUpdatedAt = st?.updatedAt ?? '';
     _photoTimestamp = GoogleSyncService.extractHumanDateTimeFromText(st?.updatedAt);
 
+    _existingModulePhotoUrl =
+        (st?.modulePhotoDriveUrl.isNotEmpty == true) ? st!.modulePhotoDriveUrl : null;
+    if (st?.modulePhotoLocalPath.isNotEmpty == true && File(st!.modulePhotoLocalPath).existsSync()) {
+      _modulePhotoPath = st.modulePhotoLocalPath;
+    }
+    _modulePhotoTimestamp = GoogleSyncService.extractHumanDateTimeFromText(st?.modulePhotoDriveUrl);
+
     final statusCaps = <String>[];
     final statusTechs = <String>[];
     final statusMods = <String>[];
@@ -316,7 +332,10 @@ class _LampActionSheetState extends State<LampActionSheet> {
     _loadPrefsAndHistory(statusCaps, statusTechs, statusMods);
 
     if (_photoPath == null && _existingPhotoUrl != null) {
-      _tryLoadRemotePhoto(_existingPhotoUrl!);
+      _tryLoadRemotePhoto(_existingPhotoUrl!, isModule: false);
+    }
+    if (_modulePhotoPath == null && _existingModulePhotoUrl != null) {
+      _tryLoadRemotePhoto(_existingModulePhotoUrl!, isModule: true);
     }
   }
 
@@ -367,17 +386,28 @@ class _LampActionSheetState extends State<LampActionSheet> {
     await prefs.setStringList(key, current);
   }
 
-  Future<void> _tryLoadRemotePhoto(String url) async {
-    setState(() => _loadingRemotePhoto = true);
+  Future<void> _tryLoadRemotePhoto(String url, {required bool isModule}) async {
+    setState(() {
+      if (isModule) {
+        _loadingRemoteModulePhoto = true;
+      } else {
+        _loadingRemotePhoto = true;
+      }
+    });
     final bytes = await GoogleSyncService.instance.downloadPhotoBytesByUrlOrName(url);
     if (!mounted) return;
     setState(() {
-      _remotePhotoBytes = bytes;
-      _loadingRemotePhoto = false;
+      if (isModule) {
+        _remoteModulePhotoBytes = bytes;
+        _loadingRemoteModulePhoto = false;
+      } else {
+        _remotePhotoBytes = bytes;
+        _loadingRemotePhoto = false;
+      }
     });
   }
 
-  Future<void> _takePhoto() async {
+  Future<void> _takePhoto({bool isModule = false}) async {
     final XFile? shot = await _picker.pickImage(
       source: ImageSource.camera,
       imageQuality: 82,
@@ -393,7 +423,8 @@ class _LampActionSheetState extends State<LampActionSheet> {
         : widget.pin.rawId;
     final safeId = activeId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '-');
     final ext = p.extension(shot.path).isNotEmpty ? p.extension(shot.path) : '.jpg';
-    final fileName = '${fileTs}_$safeId$ext';
+    final suffix = isModule ? '_MOD' : '';
+    final fileName = '${fileTs}_$safeId$suffix$ext';
 
     final dir = await getApplicationDocumentsDirectory();
     final photosDir = Directory(p.join(dir.path, 'audit_photos'));
@@ -404,34 +435,56 @@ class _LampActionSheetState extends State<LampActionSheet> {
 
     if (!mounted) return;
     setState(() {
-      _photoPath = savedFile.path;
-      _photoTimestamp = humanTs;
-      _photoQuarterTurns = 0;
-      _remotePhotoBytes = null;
+      if (isModule) {
+        _modulePhotoPath = savedFile.path;
+        _modulePhotoTimestamp = humanTs;
+        _modulePhotoQuarterTurns = 0;
+        _remoteModulePhotoBytes = null;
+      } else {
+        _photoPath = savedFile.path;
+        _photoTimestamp = humanTs;
+        _photoQuarterTurns = 0;
+        _remotePhotoBytes = null;
+      }
       _hasDirtyEdits = true;
     });
   }
 
-  void _rotatePhoto90() {
-    if (_photoPath == null && _remotePhotoBytes == null) return;
-    setState(() {
-      _photoQuarterTurns = (_photoQuarterTurns + 1) % 4;
-      _hasDirtyEdits = true;
-    });
+  void _rotatePhoto90({bool isModule = false}) {
+    if (isModule) {
+      if (_modulePhotoPath == null && _remoteModulePhotoBytes == null) return;
+      setState(() {
+        _modulePhotoQuarterTurns = (_modulePhotoQuarterTurns + 1) % 4;
+        _hasDirtyEdits = true;
+      });
+    } else {
+      if (_photoPath == null && _remotePhotoBytes == null) return;
+      setState(() {
+        _photoQuarterTurns = (_photoQuarterTurns + 1) % 4;
+        _hasDirtyEdits = true;
+      });
+    }
   }
 
-  Future<String?> _persistRotatedPhotoIfNeeded(String activeId, DateTime now) async {
-    final turns = _photoQuarterTurns % 4;
-    if (turns == 0) return _photoPath;
+  Future<String?> _persistRotatedPhotoIfNeeded(
+    String activeId,
+    DateTime now, {
+    required bool isModule,
+  }) async {
+    final String? currentPath = isModule ? _modulePhotoPath : _photoPath;
+    final Uint8List? remoteBytes = isModule ? _remoteModulePhotoBytes : _remotePhotoBytes;
+    final int rawTurns = isModule ? _modulePhotoQuarterTurns : _photoQuarterTurns;
+    final turns = rawTurns % 4;
+    if (turns == 0) return currentPath;
 
-    final bool hasExistingLocalFile = _photoPath != null && File(_photoPath!).existsSync();
+    final bool hasExistingLocalFile = currentPath != null && File(currentPath).existsSync();
     Uint8List? sourceBytes;
     if (hasExistingLocalFile) {
-      sourceBytes = await File(_photoPath!).readAsBytes();
-    } else if (_remotePhotoBytes != null) {
-      sourceBytes = _remotePhotoBytes;
+      sourceBytes = await File(currentPath).readAsBytes();
+    } else if (remoteBytes != null) {
+      sourceBytes = remoteBytes;
     }
-    if (sourceBytes == null) return _photoPath;
+    if (sourceBytes == null) return currentPath;
 
     final codec = await ui.instantiateImageCodec(sourceBytes);
     final frame = await codec.getNextFrame();
@@ -456,11 +509,11 @@ class _LampActionSheetState extends State<LampActionSheet> {
     final byteData = await rotatedImage.toByteData(format: ui.ImageByteFormat.png);
     srcImage.dispose();
     rotatedImage.dispose();
-    if (byteData == null) return _photoPath;
+    if (byteData == null) return currentPath;
 
     final String targetPath;
     if (hasExistingLocalFile) {
-      targetPath = _photoPath!;
+      targetPath = currentPath;
     } else {
       final dir = await getApplicationDocumentsDirectory();
       final photosDir = Directory(p.join(dir.path, 'audit_photos'));
@@ -469,22 +522,23 @@ class _LampActionSheetState extends State<LampActionSheet> {
       }
       final fileTs = DateFormat('yyyy-MM-dd_HHmmss').format(now);
       final safeId = activeId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '-');
-      targetPath = p.join(photosDir.path, '${fileTs}_$safeId.png');
+      final suffix = isModule ? '_MOD' : '';
+      targetPath = p.join(photosDir.path, '${fileTs}_$safeId$suffix.png');
     }
 
     await File(targetPath).writeAsBytes(byteData.buffer.asUint8List(), flush: true);
     return targetPath;
   }
 
-  void _openZoomablePhotoDialog() {
-    final Widget? rawImage = _photoPath != null
-        ? Image.file(File(_photoPath!), fit: BoxFit.contain)
-        : (_remotePhotoBytes != null
-            ? Image.memory(_remotePhotoBytes!, fit: BoxFit.contain)
-            : null);
+  void _openZoomablePhotoDialog({bool isModule = false}) {
+    final String? path = isModule ? _modulePhotoPath : _photoPath;
+    final Uint8List? bytes = isModule ? _remoteModulePhotoBytes : _remotePhotoBytes;
+    final Widget? rawImage = path != null
+        ? Image.file(File(path), fit: BoxFit.contain)
+        : (bytes != null ? Image.memory(bytes, fit: BoxFit.contain) : null);
     if (rawImage == null) return;
 
-    int modalTurns = _photoQuarterTurns;
+    int modalTurns = isModule ? _modulePhotoQuarterTurns : _photoQuarterTurns;
 
     showDialog<void>(
       context: context,
@@ -516,7 +570,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                     border: Border.all(color: Colors.white24),
                   ),
                   child: Text(
-                    _photoOverlaySummary(),
+                    _photoOverlaySummary(isModule: isModule),
                     style: const TextStyle(color: Colors.white, fontSize: 12),
                   ),
                 ),
@@ -537,7 +591,11 @@ class _LampActionSheetState extends State<LampActionSheet> {
                         onPressed: () {
                           setModalState(() => modalTurns = (modalTurns + 1) % 4);
                           setState(() {
-                            _photoQuarterTurns = (_photoQuarterTurns + 1) % 4;
+                            if (isModule) {
+                              _modulePhotoQuarterTurns = (_modulePhotoQuarterTurns + 1) % 4;
+                            } else {
+                              _photoQuarterTurns = (_photoQuarterTurns + 1) % 4;
+                            }
                             _hasDirtyEdits = true;
                           });
                         },
@@ -722,13 +780,24 @@ class _LampActionSheetState extends State<LampActionSheet> {
       final now = DateTime.now();
       final nowStr = DateFormat('yyyy-MM-dd HH:mm').format(now);
       final effectiveTs = _photoTimestamp.trim().isNotEmpty ? _photoTimestamp.trim() : nowStr;
+      final effectiveModTs =
+          _modulePhotoTimestamp.trim().isNotEmpty ? _modulePhotoTimestamp.trim() : nowStr;
 
       final activeId = actualId.isNotEmpty ? actualId : baseId;
       final bool wasRotated = (_photoQuarterTurns % 4) != 0;
-      final String? finalPhotoPath = await _persistRotatedPhotoIfNeeded(activeId, now);
+      final String? finalPhotoPath =
+          await _persistRotatedPhotoIfNeeded(activeId, now, isModule: false);
       if (wasRotated && finalPhotoPath != null) {
         _photoPath = finalPhotoPath;
         _photoQuarterTurns = 0;
+      }
+
+      final bool wasModRotated = (_modulePhotoQuarterTurns % 4) != 0;
+      final String? finalModPhotoPath =
+          await _persistRotatedPhotoIfNeeded(activeId, now, isModule: true);
+      if (wasModRotated && finalModPhotoPath != null) {
+        _modulePhotoPath = finalModPhotoPath;
+        _modulePhotoQuarterTurns = 0;
       }
 
       final rawBatCap = _batCapCtrl.text.trim();
@@ -782,6 +851,8 @@ class _LampActionSheetState extends State<LampActionSheet> {
         author: author,
         photoLocalPath: finalPhotoPath ?? '',
         photoDriveUrl: wasRotated ? '' : (_existingPhotoUrl ?? ''),
+        modulePhotoLocalPath: finalModPhotoPath ?? '',
+        modulePhotoDriveUrl: wasModRotated ? '' : (_existingModulePhotoUrl ?? ''),
         isOutOfBase: _isOutOfBase,
         hasRelocatedCoords: _hasRelocatedCoords,
         coordsRaw: coordsEntry,
@@ -834,6 +905,9 @@ class _LampActionSheetState extends State<LampActionSheet> {
         photoLocalPath: finalPhotoPath ?? '',
         photoFileName: finalPhotoPath != null ? p.basename(finalPhotoPath) : '',
         photoTakenAt: effectiveTs,
+        modulePhotoLocalPath: finalModPhotoPath ?? '',
+        modulePhotoFileName: finalModPhotoPath != null ? p.basename(finalModPhotoPath) : '',
+        modulePhotoTakenAt: effectiveModTs,
         pdfName: widget.pin.pdfName,
         pageIndex: widget.pin.pageIndex,
         pinX: targetX,
@@ -869,6 +943,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
           isDeleted: _isDeleted,
           comment: comment,
           photoLocalPath: finalPhotoPath,
+          modulePhotoLocalPath: finalModPhotoPath,
           isOutOfBase: _isOutOfBase,
           hasRelocatedCoords: _hasRelocatedCoords,
           coordsEntry: coordsEntry,
@@ -898,10 +973,21 @@ class _LampActionSheetState extends State<LampActionSheet> {
     super.dispose();
   }
 
-  String _photoOverlaySummary() {
+  String _photoOverlaySummary({bool isModule = false}) {
     final activeId = _currentIdCtrl.text.trim().isNotEmpty
         ? _currentIdCtrl.text.trim()
         : widget.pin.rawId;
+    if (isModule) {
+      final modSummary = _modSpecCtrl.text.trim();
+      final timePart = _modulePhotoTimestamp.trim().isNotEmpty
+          ? _modulePhotoTimestamp.trim()
+          : (_savedUpdatedAt.trim().isNotEmpty ? _savedUpdatedAt.trim() : '');
+      return [
+        'Moduł oprawy: $activeId',
+        if (modSummary.isNotEmpty) 'Moc: $modSummary',
+        if (timePart.isNotEmpty) 'Czas: $timePart',
+      ].join(' | ');
+    }
     final batSummary = [
       if (_batCapCtrl.text.trim().isNotEmpty) _batCapCtrl.text.trim(),
       if (_batTechCtrl.text.trim().isNotEmpty) _batTechCtrl.text.trim(),
@@ -1065,18 +1151,23 @@ class _LampActionSheetState extends State<LampActionSheet> {
     );
   }
 
-  Widget _buildTopThumbnail() {
-    final Widget? rawImg = _photoPath != null
+  Widget _buildPhotoPreviewCard({required bool isModule}) {
+    final String? path = isModule ? _modulePhotoPath : _photoPath;
+    final Uint8List? bytes = isModule ? _remoteModulePhotoBytes : _remotePhotoBytes;
+    final int turns = isModule ? _modulePhotoQuarterTurns : _photoQuarterTurns;
+    final double previewH = isModule ? 120.0 : 150.0;
+
+    final Widget? rawImg = path != null
         ? Image.file(
-            File(_photoPath!),
-            height: 150,
+            File(path),
+            height: previewH,
             width: double.infinity,
             fit: BoxFit.cover,
           )
-        : (_remotePhotoBytes != null
+        : (bytes != null
             ? Image.memory(
-                _remotePhotoBytes!,
-                height: 150,
+                bytes,
+                height: previewH,
                 width: double.infinity,
                 fit: BoxFit.cover,
               )
@@ -1085,7 +1176,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
     if (rawImg == null) return const SizedBox.shrink();
 
     final rotatedImg = RotatedBox(
-      quarterTurns: _photoQuarterTurns,
+      quarterTurns: turns,
       child: rawImg,
     );
 
@@ -1095,13 +1186,13 @@ class _LampActionSheetState extends State<LampActionSheet> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           GestureDetector(
-            onTap: _openZoomablePhotoDialog,
+            onTap: () => _openZoomablePhotoDialog(isModule: isModule),
             child: ClipRRect(
               borderRadius: BorderRadius.circular(8),
               child: Stack(
                 children: [
                   SizedBox(
-                    height: 150,
+                    height: previewH,
                     width: double.infinity,
                     child: rotatedImg,
                   ),
@@ -1116,7 +1207,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                         children: [
                           Expanded(
                             child: Text(
-                              _photoOverlaySummary(),
+                              _photoOverlaySummary(isModule: isModule),
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
@@ -1144,7 +1235,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                   visualDensity: VisualDensity.compact,
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 ),
-                onPressed: _saving ? null : _rotatePhoto90,
+                onPressed: _saving ? null : () => _rotatePhoto90(isModule: isModule),
                 icon: const Icon(Icons.rotate_right, size: 16),
                 label: const Text('Obróć 90°', style: TextStyle(fontSize: 12)),
               ),
@@ -1325,7 +1416,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _buildTopThumbnail(),
+                _buildPhotoPreviewCard(isModule: false),
                 const SizedBox(height: 10),
                 Row(
                   children: [
@@ -1427,11 +1518,43 @@ class _LampActionSheetState extends State<LampActionSheet> {
                   TextField(
                     controller: _modSpecCtrl,
                     decoration: const InputDecoration(
-                      labelText: 'Specyfikacja modułu (np. 3W)',
+                      labelText: 'Moc / specyfikacja modułu (np. 3W)',
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
                   ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: _saving ? null : () => _takePhoto(isModule: true),
+                        icon: const Icon(Icons.camera_alt_outlined, size: 18),
+                        label: Text(
+                          _modulePhotoPath != null
+                              ? 'Nowe zdjęcie modułu'
+                              : 'Zdjęcie modułu',
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      if (_modulePhotoPath != null)
+                        Expanded(
+                          child: Text(
+                            'Zdjęcie modułu: $_modulePhotoTimestamp',
+                            style: const TextStyle(fontSize: 12, color: Colors.green),
+                          ),
+                        )
+                      else if (_existingModulePhotoUrl != null)
+                        Expanded(
+                          child: Text(
+                            _loadingRemoteModulePhoto
+                                ? 'Ładowanie zdjęcia modułu...'
+                                : 'Zdjęcie modułu na Dysku',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                    ],
+                  ),
+                  _buildPhotoPreviewCard(isModule: true),
                   const SizedBox(height: 8),
                 ],
                 CheckboxListTile(
@@ -1493,7 +1616,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 Row(
                   children: [
                     ElevatedButton.icon(
-                      onPressed: _saving ? null : _takePhoto,
+                      onPressed: _saving ? null : () => _takePhoto(isModule: false),
                       icon: const Icon(Icons.camera_alt),
                       label: Text(_photoPath != null ? 'Zrób nowe zdjęcie' : 'Zrób zdjęcie'),
                     ),

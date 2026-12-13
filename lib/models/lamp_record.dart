@@ -115,6 +115,8 @@ class LampStatus {
   final String author; // kolumna Autor
   final String photoLocalPath;
   final String photoDriveUrl; // kolumna Weryfikacja zdjęciowa
+  final String modulePhotoLocalPath;
+  final String modulePhotoDriveUrl; // kolumna Zdjęcie modułu
   final String updatedAt;
   final bool isOutOfBase;
   final bool hasRelocatedCoords;
@@ -138,6 +140,8 @@ class LampStatus {
     this.author = '',
     this.photoLocalPath = '',
     this.photoDriveUrl = '',
+    this.modulePhotoLocalPath = '',
+    this.modulePhotoDriveUrl = '',
     this.updatedAt = '',
     this.isOutOfBase = false,
     this.hasRelocatedCoords = false,
@@ -170,6 +174,8 @@ class LampStatus {
         'author': author,
         'photo_local_path': photoLocalPath,
         'photo_drive_url': photoDriveUrl,
+        'module_photo_local_path': modulePhotoLocalPath,
+        'module_photo_drive_url': modulePhotoDriveUrl,
         'updated_at': updatedAt,
         'is_out_of_base': isOutOfBase ? 1 : 0,
         'has_relocated_coords': hasRelocatedCoords ? 1 : 0,
@@ -194,6 +200,8 @@ class LampStatus {
         author: (m['author'] as String?) ?? '',
         photoLocalPath: (m['photo_local_path'] as String?) ?? '',
         photoDriveUrl: (m['photo_drive_url'] as String?) ?? '',
+        modulePhotoLocalPath: (m['module_photo_local_path'] as String?) ?? '',
+        modulePhotoDriveUrl: (m['module_photo_drive_url'] as String?) ?? '',
         updatedAt: (m['updated_at'] as String?) ?? '',
         isOutOfBase: (m['is_out_of_base'] as int? ?? 0) == 1,
         hasRelocatedCoords: (m['has_relocated_coords'] as int? ?? 0) == 1,
@@ -221,6 +229,9 @@ class SyncQueueItem {
   final String photoLocalPath;
   final String photoFileName;
   final String photoTakenAt;
+  final String modulePhotoLocalPath;
+  final String modulePhotoFileName;
+  final String modulePhotoTakenAt;
   final bool isOutOfBase;
   final bool hasRelocatedCoords;
   final String coordsEntry; // pojedynczy wpis koordynatów do dołączenia/zapisu (np. E01:120,340)
@@ -249,6 +260,9 @@ class SyncQueueItem {
     required this.photoLocalPath,
     required this.photoFileName,
     this.photoTakenAt = '',
+    this.modulePhotoLocalPath = '',
+    this.modulePhotoFileName = '',
+    this.modulePhotoTakenAt = '',
     required this.isOutOfBase,
     this.hasRelocatedCoords = false,
     this.coordsEntry = '',
@@ -278,6 +292,9 @@ class SyncQueueItem {
         'photo_local_path': photoLocalPath,
         'photo_file_name': photoFileName,
         'photo_taken_at': photoTakenAt,
+        'module_photo_local_path': modulePhotoLocalPath,
+        'module_photo_file_name': modulePhotoFileName,
+        'module_photo_taken_at': modulePhotoTakenAt,
         'is_out_of_base': isOutOfBase ? 1 : 0,
         'has_relocated_coords': hasRelocatedCoords ? 1 : 0,
         'coords_entry': coordsEntry,
@@ -307,6 +324,9 @@ class SyncQueueItem {
         photoLocalPath: (m['photo_local_path'] as String?) ?? '',
         photoFileName: (m['photo_file_name'] as String?) ?? '',
         photoTakenAt: (m['photo_taken_at'] as String?) ?? '',
+        modulePhotoLocalPath: (m['module_photo_local_path'] as String?) ?? '',
+        modulePhotoFileName: (m['module_photo_file_name'] as String?) ?? '',
+        modulePhotoTakenAt: (m['module_photo_taken_at'] as String?) ?? '',
         isOutOfBase: (m['is_out_of_base'] as int? ?? 0) == 1,
         hasRelocatedCoords: (m['has_relocated_coords'] as int? ?? 0) == 1,
         coordsEntry: (m['coords_entry'] as String?) ?? '',

@@ -22,9 +22,28 @@ class LocalDb {
     final path = join(dbPath, filePath);
     return await openDatabase(
       path,
-      version: 1,
+      version: 2,
       onCreate: _createDB,
+      onUpgrade: _upgradeDB,
     );
+  }
+
+  Future<void> _upgradeDB(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 2) {
+      await _addColumnIfMissing(db, 'lamp_statuses', 'module_photo_local_path', 'TEXT');
+      await _addColumnIfMissing(db, 'lamp_statuses', 'module_photo_drive_url', 'TEXT');
+      await _addColumnIfMissing(db, 'sync_queue', 'module_photo_local_path', 'TEXT');
+      await _addColumnIfMissing(db, 'sync_queue', 'module_photo_file_name', 'TEXT');
+      await _addColumnIfMissing(db, 'sync_queue', 'module_photo_taken_at', 'TEXT');
+    }
+  }
+
+  Future<void> _addColumnIfMissing(Database db, String table, String column, String type) async {
+    final info = await db.rawQuery('PRAGMA table_info($table)');
+    final exists = info.any((row) => row['name'] == column);
+    if (!exists) {
+      await db.execute('ALTER TABLE $table ADD COLUMN $column $type');
+    }
   }
 
   Future _createDB(Database db, int version) async {
@@ -60,6 +79,8 @@ class LocalDb {
         author TEXT,
         photo_local_path TEXT,
         photo_drive_url TEXT,
+        module_photo_local_path TEXT,
+        module_photo_drive_url TEXT,
         updated_at TEXT,
         is_out_of_base INTEGER NOT NULL DEFAULT 0,
         has_relocated_coords INTEGER NOT NULL DEFAULT 0,
@@ -88,6 +109,9 @@ class LocalDb {
         photo_local_path TEXT,
         photo_file_name TEXT,
         photo_taken_at TEXT,
+        module_photo_local_path TEXT,
+        module_photo_file_name TEXT,
+        module_photo_taken_at TEXT,
         is_out_of_base INTEGER NOT NULL DEFAULT 0,
         has_relocated_coords INTEGER NOT NULL DEFAULT 0,
         coords_entry TEXT,
