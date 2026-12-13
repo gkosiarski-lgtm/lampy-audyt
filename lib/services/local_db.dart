@@ -13,7 +13,7 @@ class LocalDb {
 
   Future<Database> get database async {
     if (_database != null) return _database!;
-    _database = await _initDB('lampy_audyt_v4.db');
+    _database = await _initDB('lampy_audyt_v5.db');
     return _database!;
   }
 
@@ -22,7 +22,7 @@ class LocalDb {
     final path = join(dbPath, filePath);
     return await openDatabase(
       path,
-      version: 2,
+      version: 3,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
     );
@@ -35,6 +35,11 @@ class LocalDb {
       await _addColumnIfMissing(db, 'sync_queue', 'module_photo_local_path', 'TEXT');
       await _addColumnIfMissing(db, 'sync_queue', 'module_photo_file_name', 'TEXT');
       await _addColumnIfMissing(db, 'sync_queue', 'module_photo_taken_at', 'TEXT');
+    }
+    if (oldVersion < 3) {
+      await _addColumnIfMissing(db, 'lamp_pins', 'detected_model', 'TEXT');
+      await _addColumnIfMissing(db, 'lamp_statuses', 'lamp_model', 'TEXT');
+      await _addColumnIfMissing(db, 'sync_queue', 'lamp_model', 'TEXT');
     }
   }
 
@@ -54,6 +59,7 @@ class LocalDb {
         page_index INTEGER NOT NULL,
         raw_id TEXT NOT NULL,
         current_id TEXT,
+        detected_model TEXT,
         x0 REAL NOT NULL,
         y0 REAL NOT NULL,
         x1 REAL NOT NULL,
@@ -68,6 +74,7 @@ class LocalDb {
       CREATE TABLE lamp_statuses (
         base_id TEXT PRIMARY KEY,
         actual_id TEXT,
+        lamp_model TEXT,
         has_battery INTEGER NOT NULL DEFAULT 0,
         battery_capacity TEXT,
         battery_tech TEXT,
@@ -97,6 +104,7 @@ class LocalDb {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         base_id TEXT NOT NULL,
         actual_id TEXT,
+        lamp_model TEXT,
         has_battery INTEGER NOT NULL DEFAULT 0,
         battery_capacity TEXT,
         battery_tech TEXT,

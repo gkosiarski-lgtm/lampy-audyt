@@ -3,14 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
-import 'package:archive/archive.dart';
-import 'package:excel/excel.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:googleapis/drive/v3.dart' as drive;
+import 'package:googleapis/sheets/v4.dart' as sheets;
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/lamp_record.dart';
 import 'id_utils.dart';
@@ -72,7 +70,7 @@ class _SheetColumns {
   final List<int> monthCols;
   final int notes;
   final int photoUrl;
-  final int batComment;
+  final int lampModel;
   final int deletedLamps;
   final int author;
   final int pdfCoords;
@@ -90,7 +88,7 @@ class _SheetColumns {
     required this.monthCols,
     required this.notes,
     required this.photoUrl,
-    required this.batComment,
+    required this.lampModel,
     required this.deletedLamps,
     required this.author,
     required this.pdfCoords,
@@ -100,12 +98,9 @@ class _SheetColumns {
     return h.toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
   }
 
-  static int _findColumn(Sheet sheet, List<String> matchSubstrings) {
-    if (sheet.maxRows == 0) return -1;
-    final headerRow = sheet.row(0);
+  static int _findColumn(List<String> headerRow, List<String> matchSubstrings) {
     for (int c = 0; c < headerRow.length; c++) {
-      final raw = headerRow[c]?.value?.toString() ?? '';
-      final norm = _normHeader(raw);
+      final norm = _normHeader(headerRow[c]);
       if (norm.isEmpty) continue;
       for (final sub in matchSubstrings) {
         if (norm.contains(sub)) return c;
@@ -114,23 +109,19 @@ class _SheetColumns {
     return -1;
   }
 
-  static int _findExactOrPrefixColumn(Sheet sheet, List<String> candidates) {
-    if (sheet.maxRows == 0) return -1;
-    final headerRow = sheet.row(0);
+  static int _findExactOrPrefixColumn(List<String> headerRow, List<String> candidates) {
     for (int c = 0; c < headerRow.length; c++) {
-      final norm = _normHeader(headerRow[c]?.value?.toString() ?? '');
+      final norm = _normHeader(headerRow[c]);
       if (norm.isEmpty) continue;
       for (final cand in candidates) {
         if (norm == cand) return c;
       }
     }
-    return _findColumn(sheet, candidates);
+    return _findColumn(headerRow, candidates);
   }
 
-  static List<int> _findMonthColumns(Sheet sheet) {
+  static List<int> _findMonthColumns(List<String> headerRow) {
     final List<int> cols = [];
-    if (sheet.maxRows == 0) return cols;
-    final headerRow = sheet.row(0);
     const markers = [
       'ix 2026', 'x 2026', 'xi 2026', 'xii 2026',
       'ix 26', 'x 26', 'xi 26', 'xii 26',
@@ -138,7 +129,7 @@ class _SheetColumns {
       'ix26', 'x26', 'xi26', 'xii26',
     ];
     for (int c = 0; c < headerRow.length; c++) {
-      final norm = _normHeader(headerRow[c]?.value?.toString() ?? '');
+      final norm = _normHeader(headerRow[c]);
       if (norm.isEmpty) continue;
       if (markers.any((m) => norm == m || norm.contains(m))) {
         cols.add(c);
@@ -147,29 +138,30 @@ class _SheetColumns {
     return cols;
   }
 
-  factory _SheetColumns.resolve(Sheet sheet) {
+  factory _SheetColumns.resolve(List<String> headerRow) {
+    // Uwaga: kolumna 'Zaraportowane?' jest celowo pomijana i nigdy nie modyfikowana.
     return _SheetColumns(
-      drawingName: _findColumn(sheet, ['nazwa rysunku']),
-      oldNumber: _findColumn(sheet, ['stary numer']),
-      actualNumber: _findColumn(sheet, ['aktualny numer']),
-      lastModDate: _findColumn(sheet, ['ost.wym. mod', 'ost. wym. mod', 'ost.wym.mod']),
-      modulePower: _findColumn(sheet, ['moc modułu', 'moc modulu']),
-      modulePhoto: _findColumn(sheet, ['zdjęcie modułu', 'zdjecie modulu']),
-      ostWymBat: _findColumn(sheet, ['ost.wym.bat', 'ost. wym. bat', 'ost.wym.bat.']),
-      batCapacity: _findColumn(sheet, ['pojemność bat', 'pojemnosc bat']),
-      batTech: _findColumn(sheet, ['technologia bat']),
-      monthCols: _findMonthColumns(sheet),
-      notes: _findColumn(sheet, ['uwagi']),
-      photoUrl: _findExactOrPrefixColumn(sheet, [
+      drawingName: _findColumn(headerRow, ['nazwa rysunku']),
+      oldNumber: _findColumn(headerRow, ['stary numer']),
+      actualNumber: _findColumn(headerRow, ['aktualny numer']),
+      lastModDate: _findColumn(headerRow, ['ost.wym. mod', 'ost. wym. mod', 'ost.wym.mod']),
+      modulePower: _findColumn(headerRow, ['moc modułu', 'moc modulu']),
+      modulePhoto: _findColumn(headerRow, ['zdjęcie modułu', 'zdjecie modulu']),
+      ostWymBat: _findColumn(headerRow, ['ost.wym.bat', 'ost. wym. bat', 'ost.wym.bat.']),
+      batCapacity: _findColumn(headerRow, ['pojemność bat', 'pojemnosc bat']),
+      batTech: _findColumn(headerRow, ['technologia bat']),
+      monthCols: _findMonthColumns(headerRow),
+      notes: _findColumn(headerRow, ['uwagi']),
+      photoUrl: _findExactOrPrefixColumn(headerRow, [
         'weryfikacja zdjęciowa',
         'weryfikacja zdjeciowa',
         'dokumentacja zdjęciowa',
         'dokumentacja zdjeciowa',
       ]),
-      batComment: _findColumn(sheet, ['komentarz']),
-      deletedLamps: _findColumn(sheet, ['lampy usunięte', 'lampy usuniete']),
-      author: _findColumn(sheet, ['autor']),
-      pdfCoords: _findColumn(sheet, ['współrzędne pdf', 'wspolrzedne pdf']),
+      lampModel: _findColumn(headerRow, ['model oprawy']),
+      deletedLamps: _findColumn(headerRow, ['lampy usunięte', 'lampy usuniete']),
+      author: _findColumn(headerRow, ['autor']),
+      pdfCoords: _findColumn(headerRow, ['współrzędne pdf', 'wspolrzedne pdf']),
     );
   }
 }
@@ -351,6 +343,7 @@ class GoogleSyncService {
   final GoogleSignIn _googleSignIn = GoogleSignIn(
     scopes: [
       drive.DriveApi.driveScope,
+      sheets.SheetsApi.spreadsheetsScope,
     ],
   );
 
@@ -368,7 +361,7 @@ class GoogleSyncService {
     await prefs.remove('google_user_email');
   }
 
-  Future<drive.DriveApi> _getDriveApi() async {
+  Future<_GoogleAuthClient> _getAuthClient() async {
     GoogleSignInAccount? account = _googleSignIn.currentUser;
     account ??= await _googleSignIn.signInSilently();
     account ??= await _googleSignIn.signIn();
@@ -378,10 +371,18 @@ class GoogleSyncService {
     }
 
     await _applyAccountEmailAsAuthor(account);
-
     final authHeaders = await account.authHeaders;
-    final authClient = _GoogleAuthClient(authHeaders);
-    return drive.DriveApi(authClient);
+    return _GoogleAuthClient(authHeaders);
+  }
+
+  Future<drive.DriveApi> _getDriveApi() async {
+    final client = await _getAuthClient();
+    return drive.DriveApi(client);
+  }
+
+  Future<sheets.SheetsApi> _getSheetsApi() async {
+    final client = await _getAuthClient();
+    return sheets.SheetsApi(client);
   }
 
   String _extractUrlFromCell(String rawCell) {
@@ -423,6 +424,20 @@ class GoogleSyncService {
     return null;
   }
 
+  Future<Uint8List> _downloadDriveFileBytes(drive.DriveApi api, String fileId) async {
+    final media = await api.files.get(
+      fileId,
+      downloadOptions: drive.DownloadOptions.fullMedia,
+      supportsAllDrives: true,
+    ) as drive.Media;
+
+    final List<int> dataStore = [];
+    await for (final chunk in media.stream) {
+      dataStore.addAll(chunk);
+    }
+    return Uint8List.fromList(dataStore);
+  }
+
   Future<Uint8List?> downloadPhotoBytesByUrl(String rawUrl) async {
     return downloadPhotoBytesByUrlOrName(rawUrl);
   }
@@ -444,7 +459,7 @@ class GoogleSyncService {
 
     try {
       final api = await _getDriveApi();
-      final safeName = fileName.replaceAll("'", "\\'");
+      final safeName = fileName.replaceAll("'", "\'");
       final res = await api.files.list(
         q: "name = '$safeName' and trashed = false",
         pageSize: 5,
@@ -480,13 +495,13 @@ class GoogleSyncService {
         .toList();
   }
 
-  Future<List<DriveItemInfo>> listExcelFiles({String? insideFolderId}) async {
+  Future<List<DriveItemInfo>> listGoogleSpreadsheets({String? insideFolderId}) async {
     final api = await _getDriveApi();
     final folderFilter = (insideFolderId != null && insideFolderId.trim().isNotEmpty)
         ? " and '${insideFolderId.trim()}' in parents"
         : '';
     final res = await api.files.list(
-      q: "mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' and trashed = false$folderFilter",
+      q: "mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false$folderFilter",
       orderBy: 'modifiedTime desc',
       pageSize: 100,
       spaces: 'drive',
@@ -501,272 +516,40 @@ class GoogleSyncService {
         .toList();
   }
 
-  Future<String> _resolveTargetExcelFileId(
-    drive.DriveApi api,
-    String folderId,
-    String baseExcelId,
-  ) async {
-    final todayStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
-    final todayFileName = 'Baza_$todayStr.xlsx';
-    final prefs = await SharedPreferences.getInstance();
-
-    final folderFilter = folderId.trim().isNotEmpty ? " and '${folderId.trim()}' in parents" : '';
-
-    final todayQuery = await api.files.list(
-      q: "name = '$todayFileName' and mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' and trashed = false$folderFilter",
-      pageSize: 10,
-      spaces: 'drive',
-      includeItemsFromAllDrives: true,
-      supportsAllDrives: true,
-      $fields: 'files(id, name)',
+  Future<String> _resolveFirstSheetTitle(sheets.SheetsApi sheetsApi, String spreadsheetId) async {
+    final meta = await sheetsApi.spreadsheets.get(
+      spreadsheetId,
+      $fields: 'sheets.properties(title,index)',
     );
-
-    final todayFiles = todayQuery.files ?? [];
-    if (todayFiles.isNotEmpty && todayFiles.first.id != null) {
-      final id = todayFiles.first.id!;
-      await prefs.setString('daily_excel_date', todayStr);
-      await prefs.setString('daily_excel_file_id', id);
-      await prefs.setString('daily_excel_file_name', todayFileName);
-      return id;
-    }
-
-    final chainQuery = await api.files.list(
-      q: "name contains 'Baza_' and mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' and trashed = false$folderFilter",
-      orderBy: 'name desc',
-      pageSize: 50,
-      spaces: 'drive',
-      includeItemsFromAllDrives: true,
-      supportsAllDrives: true,
-      $fields: 'files(id, name)',
-    );
-
-    String sourceId = baseExcelId;
-    final chainFiles = chainQuery.files ?? [];
-    for (final f in chainFiles) {
-      final name = f.name ?? '';
-      final id = f.id ?? '';
-      if (id.isEmpty || name == todayFileName) continue;
-      if (RegExp(r'^Baza_\d{4}-\d{2}-\d{2}\.xlsx$').hasMatch(name)) {
-        sourceId = id;
-        break;
-      }
-    }
-
-    final sourceBytes = await _downloadDriveFileBytes(api, sourceId);
-    final newMeta = drive.File()
-      ..name = todayFileName
-      ..mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-    if (folderId.trim().isNotEmpty) {
-      newMeta.parents = [folderId.trim()];
-    }
-
-    final created = await api.files.create(
-      newMeta,
-      uploadMedia: drive.Media(Stream.value(sourceBytes), sourceBytes.length),
-      supportsAllDrives: true,
-      $fields: 'id, name',
-    );
-
-    final createdId = created.id ?? baseExcelId;
-    await prefs.setString('daily_excel_date', todayStr);
-    await prefs.setString('daily_excel_file_id', createdId);
-    await prefs.setString('daily_excel_file_name', created.name ?? todayFileName);
-    return createdId;
+    final list = meta.sheets ?? const [];
+    if (list.isEmpty) return 'Arkusz1';
+    list.sort((a, b) => (a.properties?.index ?? 0).compareTo(b.properties?.index ?? 0));
+    final title = list.first.properties?.title?.trim() ?? '';
+    return title.isNotEmpty ? title : 'Arkusz1';
   }
 
-  Future<Uint8List> _downloadDriveFileBytes(drive.DriveApi api, String fileId) async {
-    final media = await api.files.get(
-      fileId,
-      downloadOptions: drive.DownloadOptions.fullMedia,
-      supportsAllDrives: true,
-    ) as drive.Media;
-
-    final List<int> dataStore = [];
-    await for (final chunk in media.stream) {
-      dataStore.addAll(chunk);
-    }
-    return Uint8List.fromList(dataStore);
+  String _quoteSheetRange(String sheetTitle, String a1Range) {
+    final escaped = sheetTitle.replaceAll("'", "''");
+    return "'$escaped'!$a1Range";
   }
 
-  String _cellStr(List<Data?> row, int idx) {
-    if (idx < 0 || idx >= row.length || row[idx]?.value == null) return '';
-    final val = row[idx]!.value.toString().trim();
+  String _cellStr(List<String> row, int idx) {
+    if (idx < 0 || idx >= row.length) return '';
+    final val = row[idx].trim();
     if (val.startsWith('#') || val.startsWith('Err:')) return '';
     return val;
   }
 
-  void _setPlainTextCell(Sheet sheet, int colIdx, int rowIdx, String text) {
-    if (colIdx < 0) return;
-    final cell = sheet.cell(CellIndex.indexByColumnRow(columnIndex: colIdx, rowIndex: rowIdx));
-    cell.value = TextCellValue(text);
-  }
-
-  void _setPhotoHyperlinkCell(Sheet sheet, int colIdx, int rowIdx, String url, String label) {
-    if (colIdx < 0) return;
-    final cell = sheet.cell(CellIndex.indexByColumnRow(columnIndex: colIdx, rowIndex: rowIdx));
+  String _formatHyperlinkFormula(String url, String label) {
     final safeUrl = url.trim().replaceAll('"', '%22');
     final safeLabel = label.trim().replaceAll('"', "'");
-    cell.value = FormulaCellValue('HYPERLINK("$safeUrl","$safeLabel")');
-  }
-
-  void _applyPhotoColumnEntry({
-    required Sheet sheet,
-    required int colIdx,
-    required int rowIdx,
-    required String uploadedPhotoUrl,
-    required String timestampLabel,
-  }) {
-    if (colIdx < 0) return;
-    final cleanTs = timestampLabel.trim().isNotEmpty
-        ? timestampLabel.trim()
-        : DateFormat('yyyy-MM-dd HH:mm').format(DateTime.now());
-
-    if (uploadedPhotoUrl.trim().isNotEmpty) {
-      _setPhotoHyperlinkCell(sheet, colIdx, rowIdx, uploadedPhotoUrl.trim(), cleanTs);
-      return;
-    }
-
-    final existingRaw = _cellStr(sheet.row(rowIdx), colIdx);
-    final existingUrl = _extractUrlFromCell(existingRaw);
-    if (existingUrl.isNotEmpty) {
-      _setPhotoHyperlinkCell(sheet, colIdx, rowIdx, existingUrl, cleanTs);
-    } else {
-      _setPlainTextCell(sheet, colIdx, rowIdx, cleanTs);
-    }
-  }
-
-  List<int> _repairStylesXmlCounts(List<int> xlsxBytes) {
-    try {
-      final archive = ZipDecoder().decodeBytes(Uint8List.fromList(xlsxBytes), verify: false);
-      final Archive outArchive = Archive();
-      bool changed = false;
-
-      const List<String> countedSections = [
-        'numFmts',
-        'fonts',
-        'fills',
-        'borders',
-        'cellStyleXfs',
-        'cellXfs',
-        'cellStyles',
-        'dxfs',
-        'tableStyles',
-      ];
-
-      for (final file in archive.files) {
-        if (!file.isFile) {
-          outArchive.addFile(file);
-          continue;
-        }
-
-        final rawContent = file.content as List<int>;
-        if (file.name == 'xl/styles.xml') {
-          final String xmlStr = utf8.decode(rawContent, allowMalformed: true);
-          String updatedXml = xmlStr;
-
-          for (final tag in countedSections) {
-            final sectionPattern = RegExp(
-              '<([A-Za-z0-9_]+:)?$tag\\b([^>]*)>([\\s\\S]*?)</([A-Za-z0-9_]+:)?$tag>',
-            );
-            updatedXml = updatedXml.replaceAllMapped(sectionPattern, (match) {
-              final prefix = match.group(1) ?? '';
-              final attrs = match.group(2) ?? '';
-              final inner = match.group(3) ?? '';
-              final closePrefix = match.group(4) ?? '';
-
-              final directChildrenCount = RegExp(
-                r'<([A-Za-z0-9_]+:)?[A-Za-z0-9_-]+(?:\s[^>]*)?(?:/>|>[\s\S]*?</(?:[A-Za-z0-9_]+:)?[A-Za-z0-9_-]+>)',
-              ).allMatches(inner.trim()).length;
-
-              String newAttrs = attrs;
-              if (RegExp(r'\bcount="[^"]*"').hasMatch(newAttrs)) {
-                newAttrs = newAttrs.replaceFirst(
-                  RegExp(r'\bcount="[^"]*"'),
-                  'count="$directChildrenCount"',
-                );
-              } else if (directChildrenCount > 0 || tag == 'fonts' || tag == 'cellXfs') {
-                newAttrs = '$newAttrs count="$directChildrenCount"';
-              }
-
-              return '<$prefix$tag$newAttrs>$inner</$closePrefix$tag>';
-            });
-          }
-
-          if (updatedXml != xmlStr) {
-            changed = true;
-            final encoded = utf8.encode(updatedXml);
-            outArchive.addFile(ArchiveFile(file.name, encoded.length, encoded));
-            continue;
-          }
-        }
-
-        outArchive.addFile(ArchiveFile(file.name, rawContent.length, rawContent));
-      }
-
-      if (!changed) return xlsxBytes;
-      final encodedZip = ZipEncoder().encode(outArchive);
-      return encodedZip ?? xlsxBytes;
-    } catch (_) {
-      return xlsxBytes;
-    }
-  }
-
-  Future<void> _uploadAndVerifyExcel(
-    drive.DriveApi api,
-    String targetFileId,
-    List<int> updatedBytes,
-    Set<String> expectedTokens,
-  ) async {
-    final uploadMedia = drive.Media(
-      Stream.value(Uint8List.fromList(updatedBytes)),
-      updatedBytes.length,
-    );
-    await api.files.update(
-      drive.File(),
-      targetFileId,
-      uploadMedia: uploadMedia,
-      supportsAllDrives: true,
-      $fields: 'id, modifiedTime',
-    );
-
-    final verifyBytes = await _downloadDriveFileBytes(api, targetFileId);
-    if (verifyBytes.isEmpty) {
-      throw Exception('Weryfikacja zapisu nieudana: pobrany plik z Dysku Google jest pusty.');
-    }
-
-    if (expectedTokens.isNotEmpty) {
-      final verifyExcel = Excel.decodeBytes(verifyBytes);
-      final verifySheet = verifyExcel.tables[verifyExcel.tables.keys.first];
-      if (verifySheet == null) {
-        throw Exception('Weryfikacja zapisu nieudana: brak arkusza po ponownym odczycie.');
-      }
-      final fullText = StringBuffer();
-      for (int r = 1; r < verifySheet.maxRows; r++) {
-        for (final cell in verifySheet.row(r)) {
-          final v = cell?.value?.toString() ?? '';
-          if (v.isNotEmpty) fullText.writeln(v);
-        }
-      }
-      final dumped = fullText.toString().toLowerCase();
-      final missing = expectedTokens
-          .where((tok) => tok.trim().isNotEmpty && !dumped.contains(tok.trim().toLowerCase()))
-          .toList();
-      if (missing.isNotEmpty) {
-        throw Exception(
-          'Weryfikacja zapisu nieudana (plik mógł być otwarty/zablokowany): brak w arkuszu po zapisie: ${missing.join(", ")}',
-        );
-      }
-    }
-
-    final appDir = await getApplicationDocumentsDirectory();
-    final localBackup = File(p.join(appDir.path, 'ostatni_stan_excel.xlsx'));
-    await localBackup.writeAsBytes(verifyBytes);
+    return '=HYPERLINK("$safeUrl","$safeLabel")';
   }
 
   String _normalizeBatteryCapacityToMah(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return '';
-    final ahMatch = RegExp(r'(\d+(?:[.,]\d+)?)\s*ah\b', caseSensitive: false).firstMatch(trimmed);
+    final ahMatch = RegExp(r'(\d+(?:[.,]\d+)?)\s*ah', caseSensitive: false).firstMatch(trimmed);
     if (ahMatch != null && !trimmed.toLowerCase().contains('mah')) {
       final numVal = double.tryParse(ahMatch.group(1)!.replaceAll(',', '.'));
       if (numVal != null) {
@@ -774,25 +557,11 @@ class GoogleSyncService {
         return trimmed.replaceRange(ahMatch.start, ahMatch.end, '${mah}mAh');
       }
     }
-    final mahMatch = RegExp(r'(\d+)\s*mah\b', caseSensitive: false).firstMatch(trimmed);
+    final mahMatch = RegExp(r'(\d+)\s*mah', caseSensitive: false).firstMatch(trimmed);
     if (mahMatch != null) {
       return trimmed.replaceRange(mahMatch.start, mahMatch.end, '${mahMatch.group(1)}mAh');
     }
     return trimmed;
-  }
-
-  int _findNextInsertRow(Sheet sheet, _SheetColumns cols) {
-    int lastDataRow = 0;
-    for (int r = 1; r < sheet.maxRows; r++) {
-      final row = sheet.row(r);
-      final oldVal = _cellStr(row, cols.oldNumber);
-      final actVal = _cellStr(row, cols.actualNumber);
-      final drawVal = _cellStr(row, cols.drawingName);
-      if (oldVal.isNotEmpty || actVal.isNotEmpty || drawVal.isNotEmpty) {
-        lastDataRow = r;
-      }
-    }
-    return lastDataRow + 1;
   }
 
   bool _isValidNewActualId(String raw) {
@@ -813,12 +582,62 @@ class GoogleSyncService {
     return t.toUpperCase();
   }
 
-  Future<String> updateDrawingNamesInExcel() async {
+  int _findNextInsertRow(List<List<String>> rows, _SheetColumns cols) {
+    int lastDataRow = 0;
+    for (int r = 1; r < rows.length; r++) {
+      final row = rows[r];
+      final oldVal = _cellStr(row, cols.oldNumber);
+      final actVal = _cellStr(row, cols.actualNumber);
+      final drawVal = _cellStr(row, cols.drawingName);
+      if (oldVal.isNotEmpty || actVal.isNotEmpty || drawVal.isNotEmpty) {
+        lastDataRow = r;
+      }
+    }
+    return lastDataRow + 1;
+  }
+
+  void _queueCellUpdate(
+    List<sheets.ValueRange> batch,
+    String sheetTitle,
+    int colIdx,
+    int rowIdxZeroBased,
+    Object value,
+  ) {
+    if (colIdx < 0) return;
+    final colLetter = IdUtils.indexToColLetter(colIdx);
+    final rowNumberOneBased = rowIdxZeroBased + 1;
+    batch.add(
+      sheets.ValueRange(
+        range: _quoteSheetRange(sheetTitle, '$colLetter$rowNumberOneBased'),
+        values: [
+          [value],
+        ],
+      ),
+    );
+  }
+
+  Future<List<List<String>>> _fetchSheetGrid(
+    sheets.SheetsApi sheetsApi,
+    String spreadsheetId,
+    String sheetTitle, {
+    String valueRenderOption = 'FORMULA',
+  }) async {
+    final resp = await sheetsApi.spreadsheets.values.get(
+      spreadsheetId,
+      _quoteSheetRange(sheetTitle, 'A1:Z5000'),
+      valueRenderOption: valueRenderOption,
+    );
+    final rawRows = resp.values ?? const [];
+    return rawRows
+        .map((r) => r.map((cell) => cell?.toString() ?? '').toList())
+        .toList();
+  }
+
+  Future<String> updateDrawingNamesAndModelsInSheet() async {
     final prefs = await SharedPreferences.getInstance();
-    final folderId = prefs.getString('drive_folder_id') ?? '';
-    final baseExcelId = prefs.getString('base_excel_id') ?? '';
-    if (folderId.isEmpty || baseExcelId.isEmpty) {
-      return 'Brak wybranego folderu/pliku Excel — pominięto aktualizację kolumny Nazwa rysunku.';
+    final spreadsheetId = prefs.getString('base_excel_id')?.trim() ?? '';
+    if (spreadsheetId.isEmpty) {
+      return 'Brak wybranego arkusza Google Sheets — pominięto aktualizację nazw rysunków i modeli.';
     }
 
     final allPins = await LocalDb.instance.getAllPins();
@@ -827,82 +646,110 @@ class GoogleSyncService {
     }
 
     final Map<String, String> idToPdf = {};
+    final Map<String, String> idToModel = {};
     for (final pin in allPins) {
-      idToPdf[IdUtils.normalizeRaw(pin.rawId)] = pin.pdfName;
-      if (_isValidNewActualId(pin.currentId)) {
-        idToPdf[IdUtils.normalizeRaw(pin.currentId)] = pin.pdfName;
-      }
-    }
-
-    final api = await _getDriveApi();
-    final targetFileId = await _resolveTargetExcelFileId(api, folderId, baseExcelId);
-    final bytes = await _downloadDriveFileBytes(api, targetFileId);
-
-    final excel = Excel.decodeBytes(bytes);
-    final sheetName = excel.tables.keys.first;
-    final sheet = excel.tables[sheetName]!;
-    final cols = _SheetColumns.resolve(sheet);
-
-    int updatedRows = 0;
-    final Set<String> verifiedTokens = {};
-    if (cols.drawingName != -1) {
-      for (int r = 1; r < sheet.maxRows; r++) {
-        final row = sheet.row(r);
-        final oldVal = cols.oldNumber != -1 ? _cellStr(row, cols.oldNumber) : '';
-        final actVal = cols.actualNumber != -1 ? _cellStr(row, cols.actualNumber) : '';
-
-        String? matchedPdf;
-        if (_isValidNewActualId(actVal)) {
-          matchedPdf = idToPdf[IdUtils.normalizeRaw(actVal)];
+      final normRaw = IdUtils.normalizeRaw(pin.rawId);
+      if (normRaw.isNotEmpty) {
+        idToPdf[normRaw] = pin.pdfName;
+        if (pin.detectedModel.trim().isNotEmpty) {
+          idToModel[normRaw] = pin.detectedModel.trim();
         }
-        matchedPdf ??= oldVal.isNotEmpty ? idToPdf[IdUtils.normalizeRaw(oldVal)] : null;
-
-        if (matchedPdf != null && matchedPdf.isNotEmpty) {
-          final currentPdf = _cellStr(row, cols.drawingName);
-          if (currentPdf != matchedPdf) {
-            _setPlainTextCell(sheet, cols.drawingName, r, matchedPdf);
-            verifiedTokens.add(matchedPdf);
-            updatedRows++;
+      }
+      if (_isValidNewActualId(pin.currentId)) {
+        final normCur = IdUtils.normalizeRaw(pin.currentId);
+        if (normCur.isNotEmpty) {
+          idToPdf[normCur] = pin.pdfName;
+          if (pin.detectedModel.trim().isNotEmpty) {
+            idToModel[normCur] = pin.detectedModel.trim();
           }
         }
       }
     }
 
-    if (updatedRows > 0) {
-      final rawEncodedBytes = excel.encode();
-      if (rawEncodedBytes != null) {
-        final updatedBytes = _repairStylesXmlCounts(rawEncodedBytes);
-        await _uploadAndVerifyExcel(api, targetFileId, updatedBytes, verifiedTokens);
+    final sheetsApi = await _getSheetsApi();
+    final sheetTitle = await _resolveFirstSheetTitle(sheetsApi, spreadsheetId);
+    final rows = await _fetchSheetGrid(sheetsApi, spreadsheetId, sheetTitle, valueRenderOption: 'FORMATTED_VALUE');
+    if (rows.isEmpty) return 'Arkusz Google Sheets jest pusty.';
+
+    final cols = _SheetColumns.resolve(rows.first);
+    final List<sheets.ValueRange> updates = [];
+    int updatedRows = 0;
+
+    for (int r = 1; r < rows.length; r++) {
+      final row = rows[r];
+      final oldVal = cols.oldNumber != -1 ? _cellStr(row, cols.oldNumber) : '';
+      final actVal = cols.actualNumber != -1 ? _cellStr(row, cols.actualNumber) : '';
+      final normAct = _isValidNewActualId(actVal) ? IdUtils.normalizeRaw(actVal) : '';
+      final normOld = oldVal.isNotEmpty ? IdUtils.normalizeRaw(oldVal) : '';
+
+      bool rowChanged = false;
+
+      if (cols.drawingName != -1) {
+        final matchedPdf = (normAct.isNotEmpty ? idToPdf[normAct] : null) ??
+            (normOld.isNotEmpty ? idToPdf[normOld] : null);
+        if (matchedPdf != null && matchedPdf.isNotEmpty) {
+          final currentPdf = _cellStr(row, cols.drawingName);
+          if (currentPdf != matchedPdf) {
+            _queueCellUpdate(updates, sheetTitle, cols.drawingName, r, matchedPdf);
+            rowChanged = true;
+          }
+        }
       }
+
+      if (cols.lampModel != -1) {
+        final matchedModel = (normAct.isNotEmpty ? idToModel[normAct] : null) ??
+            (normOld.isNotEmpty ? idToModel[normOld] : null);
+        if (matchedModel != null && matchedModel.isNotEmpty) {
+          final currentModel = _cellStr(row, cols.lampModel);
+          if (currentModel.isEmpty) {
+            _queueCellUpdate(updates, sheetTitle, cols.lampModel, r, matchedModel);
+            rowChanged = true;
+          }
+        }
+      }
+
+      if (rowChanged) updatedRows++;
     }
 
-    final activeName = prefs.getString('daily_excel_file_name') ?? '';
-    return 'Zaktualizowano i zweryfikowano kolumnę "Nazwa rysunku" dla $updatedRows opraw w pliku ${activeName.isNotEmpty ? activeName : "Excel"}.';
+    if (updates.isNotEmpty) {
+      await sheetsApi.spreadsheets.values.batchUpdate(
+        sheets.BatchUpdateValuesRequest(
+          valueInputOption: 'USER_ENTERED',
+          data: updates,
+        ),
+        spreadsheetId,
+      );
+    }
+
+    final sheetName = prefs.getString('base_excel_name') ?? 'Google Sheets';
+    return 'Zaktualizowano nazwę rysunku i model oprawy dla $updatedRows wierszy w "$sheetName" ($sheetTitle).';
   }
 
-  Future<String> pullExcelStateToLocal() async {
+  Future<String> pullSheetStateToLocal() async {
     final prefs = await SharedPreferences.getInstance();
-    final folderId = prefs.getString('drive_folder_id') ?? '';
-    final baseExcelId = prefs.getString('base_excel_id') ?? '';
+    final spreadsheetId = prefs.getString('base_excel_id')?.trim() ?? '';
     final lampMask = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
-    if (folderId.isEmpty || baseExcelId.isEmpty) {
-      throw Exception('Wybierz folder oraz bazowy plik Excel z Dysku Google w Ustawieniach.');
+    if (spreadsheetId.isEmpty) {
+      throw Exception('Wybierz arkusz Google Sheets w Ustawieniach.');
     }
 
-    final api = await _getDriveApi();
-    final targetFileId = await _resolveTargetExcelFileId(api, folderId, baseExcelId);
-    final bytes = await _downloadDriveFileBytes(api, targetFileId);
+    final sheetsApi = await _getSheetsApi();
+    final sheetTitle = await _resolveFirstSheetTitle(sheetsApi, spreadsheetId);
+    final rows = await _fetchSheetGrid(sheetsApi, spreadsheetId, sheetTitle, valueRenderOption: 'FORMULA');
+    if (rows.isEmpty) {
+      throw Exception('Wybrany arkusz Google Sheets nie zawiera danych.');
+    }
 
-    final excel = Excel.decodeBytes(bytes);
-    final sheetName = excel.tables.keys.first;
-    final sheet = excel.tables[sheetName]!;
-    final cols = _SheetColumns.resolve(sheet);
-
+    final cols = _SheetColumns.resolve(rows.first);
     final allPins = await LocalDb.instance.getAllPins();
     final Map<String, int> normCounts = {};
+    final Map<String, String> detectedModelByNormId = {};
     for (final pin in allPins) {
       final k = IdUtils.normalizeRaw(pin.rawId);
       normCounts[k] = (normCounts[k] ?? 0) + 1;
+      if (pin.detectedModel.trim().isNotEmpty) {
+        detectedModelByNormId[k] = pin.detectedModel.trim();
+      }
     }
     final Set<String> duplicateNormIds = {
       for (final e in normCounts.entries)
@@ -924,8 +771,8 @@ class GoogleSyncService {
       }
     }
 
-    for (int r = 1; r < sheet.maxRows; r++) {
-      final row = sheet.row(r);
+    for (int r = 1; r < rows.length; r++) {
+      final row = rows[r];
       final oldRaw = cols.oldNumber != -1 ? _cellStr(row, cols.oldNumber) : '';
       final actRaw = cols.actualNumber != -1 ? _cellStr(row, cols.actualNumber) : '';
       final drawingName = cols.drawingName != -1 ? _cellStr(row, cols.drawingName) : '';
@@ -945,6 +792,11 @@ class GoogleSyncService {
           ? (_resolveLampToken(actRaw, lampMask) ?? '')
           : '';
 
+      final sheetModel = cols.lampModel != -1 ? _cellStr(row, cols.lampModel) : '';
+      final fallbackDetectedModel = detectedModelByNormId[IdUtils.normalizeRaw(extractedBase)] ??
+          (extractedActual.isNotEmpty ? (detectedModelByNormId[IdUtils.normalizeRaw(extractedActual)] ?? '') : '');
+      final effectiveModel = sheetModel.isNotEmpty ? sheetModel : fallbackDetectedModel;
+
       final modDateVal = cols.lastModDate != -1 ? _cellStr(row, cols.lastModDate) : '';
       final modPowerVal = cols.modulePower != -1 ? _cellStr(row, cols.modulePower) : '';
       final rawModPhotoCell = cols.modulePhoto != -1 ? _cellStr(row, cols.modulePhoto) : '';
@@ -954,14 +806,13 @@ class GoogleSyncService {
       final ostBatVal = cols.ostWymBat != -1 ? _cellStr(row, cols.ostWymBat) : '';
       final batCapColVal = cols.batCapacity != -1 ? _cellStr(row, cols.batCapacity) : '';
       final batTechColVal = cols.batTech != -1 ? _cellStr(row, cols.batTech) : '';
-      final batCommVal = cols.batComment != -1 ? _cellStr(row, cols.batComment) : '';
 
       String anyMonthVal = '';
       for (int i = cols.monthCols.length - 1; i >= 0; i--) {
         final cIdx = cols.monthCols[i];
         final v = _cellStr(row, cIdx);
         if (v.isNotEmpty) {
-          final hName = sheet.row(0)[cIdx]?.value?.toString().trim() ?? '';
+          final hName = rows.first[cIdx].trim();
           anyMonthVal = hName.isNotEmpty ? '$hName: $v' : v;
           break;
         }
@@ -979,9 +830,7 @@ class GoogleSyncService {
       final bool hasBatEntry = ostBatVal.isNotEmpty || batCapColVal.isNotEmpty || anyMonthVal.isNotEmpty;
       final rawEffectiveBatCap = batCapColVal.isNotEmpty
           ? batCapColVal
-          : (ostBatVal.isNotEmpty
-              ? ostBatVal
-              : (anyMonthVal.isNotEmpty ? anyMonthVal : batCommVal));
+          : (ostBatVal.isNotEmpty ? ostBatVal : anyMonthVal);
       final effectiveBatCap = _normalizeBatteryCapacityToMah(rawEffectiveBatCap);
 
       final bool hasModEntry = modDateVal.isNotEmpty || modPowerVal.isNotEmpty || rawModPhotoCell.isNotEmpty;
@@ -1008,6 +857,7 @@ class GoogleSyncService {
       final status = LampStatus(
         baseId: extractedBase,
         actualId: extractedActual,
+        lampModel: effectiveModel,
         hasBattery: hasBatEntry,
         batteryCapacity: effectiveBatCap,
         batteryTech: batTechColVal,
@@ -1044,6 +894,7 @@ class GoogleSyncService {
             pageIndex: pt.pageIndex,
             rawId: extractedBase,
             currentId: extractedActual,
+            detectedModel: effectiveModel,
             x0: pt.x - halfW,
             y0: pt.y - halfH,
             x1: pt.x + halfW,
@@ -1077,8 +928,8 @@ class GoogleSyncService {
 
     await saveSheetRowCounts(sheetRowCountsByNormId);
 
-    final activeName = prefs.getString('daily_excel_file_name') ?? '';
-    return 'Zalogowano (${_googleSignIn.currentUser?.email}) i zsynchronizowano $importedCount opraw z pliku ${activeName.isNotEmpty ? activeName : "Excel"}.';
+    final activeName = prefs.getString('base_excel_name') ?? 'Google Sheets';
+    return 'Zalogowano (${_googleSignIn.currentUser?.email}) i pobrano $importedCount opraw z arkusza "$activeName" ($sheetTitle).';
   }
 
   Future<String> _uploadSinglePhotoToDrive(
@@ -1135,13 +986,16 @@ class GoogleSyncService {
     final folderId = prefs.getString('drive_folder_id') ?? '';
     final rawPhotosFolderId = prefs.getString('photos_folder_id')?.trim() ?? '';
     final photosFolderId = rawPhotosFolderId.isNotEmpty ? rawPhotosFolderId : folderId;
-    final baseExcelId = prefs.getString('base_excel_id') ?? '';
+    final spreadsheetId = prefs.getString('base_excel_id')?.trim() ?? '';
     final lampMask = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
-    if (folderId.isEmpty || baseExcelId.isEmpty) {
-      throw Exception('Brak konfiguracji folderów Google Drive.');
+    if (spreadsheetId.isEmpty) {
+      throw Exception('Brak wybranego arkusza Google Sheets w Ustawieniach.');
     }
 
-    final api = await _getDriveApi();
+    final driveApi = await _getDriveApi();
+    final sheetsApi = await _getSheetsApi();
+    final sheetTitle = await _resolveFirstSheetTitle(sheetsApi, spreadsheetId);
+
     final isCustomAuthor = prefs.getBool(_kAuthorCustomKey) ?? false;
     final configuredAuthor = prefs.getString('author_name')?.trim() ?? '';
     final fallbackEmail = _googleSignIn.currentUser?.email.trim() ??
@@ -1150,16 +1004,33 @@ class GoogleSyncService {
       await prefs.setString('author_name', fallbackEmail);
     }
 
-    final targetFileId = await _resolveTargetExcelFileId(api, folderId, baseExcelId);
-    final bytes = await _downloadDriveFileBytes(api, targetFileId);
-    final excel = Excel.decodeBytes(bytes);
-    final sheetName = excel.tables.keys.first;
-    final sheet = excel.tables[sheetName]!;
-    final cols = _SheetColumns.resolve(sheet);
+    final rows = await _fetchSheetGrid(sheetsApi, spreadsheetId, sheetTitle, valueRenderOption: 'FORMULA');
+    if (rows.isEmpty) {
+      throw Exception('Arkusz Google Sheets jest pusty (brak wiersza nagłówków).');
+    }
+    final cols = _SheetColumns.resolve(rows.first);
+    final allPins = await LocalDb.instance.getAllPins();
 
     int syncedCount = 0;
     final List<int> processedQueueIds = [];
-    final Set<String> expectedTokens = {};
+    final List<sheets.ValueRange> batchUpdates = [];
+
+    List<String> ensureRowBuffer(int targetRow) {
+      while (rows.length <= targetRow) {
+        rows.add(<String>[]);
+      }
+      return rows[targetRow];
+    }
+
+    void writeCell(int colIdx, int targetRow, String value) {
+      if (colIdx < 0) return;
+      final rowBuf = ensureRowBuffer(targetRow);
+      while (rowBuf.length <= colIdx) {
+        rowBuf.add('');
+      }
+      rowBuf[colIdx] = value;
+      _queueCellUpdate(batchUpdates, sheetTitle, colIdx, targetRow, value);
+    }
 
     for (final item in pending) {
       final int? qId = item.id;
@@ -1194,7 +1065,7 @@ class GoogleSyncService {
               : entryTimestamp);
 
       final uploadedPhotoUrl = await _uploadSinglePhotoToDrive(
-        api,
+        driveApi,
         localPhotoPath,
         item.photoFileName,
         idForPhoto,
@@ -1202,7 +1073,7 @@ class GoogleSyncService {
       );
 
       final uploadedModulePhotoUrl = await _uploadSinglePhotoToDrive(
-        api,
+        driveApi,
         localModulePhotoPath,
         item.modulePhotoFileName,
         '${idForPhoto}_MOD',
@@ -1213,8 +1084,8 @@ class GoogleSyncService {
       final normActual = actualId.isNotEmpty ? IdUtils.normalizeRaw(actualId) : '';
 
       final List<int> matchingRows = [];
-      for (int r = 1; r < sheet.maxRows; r++) {
-        final row = sheet.row(r);
+      for (int r = 1; r < rows.length; r++) {
+        final row = rows[r];
         final oldVal = cols.oldNumber != -1 ? _cellStr(row, cols.oldNumber) : '';
         final actVal = cols.actualNumber != -1 ? _cellStr(row, cols.actualNumber) : '';
 
@@ -1233,23 +1104,22 @@ class GoogleSyncService {
         if (matches) matchingRows.add(r);
       }
 
-      final allPins = await LocalDb.instance.getAllPins();
       final int pdfOccurrenceCount = allPins
           .where((pin) => IdUtils.normalizeRaw(pin.rawId) == normBase)
           .length;
 
       int targetRow = -1;
       if (item.addNewExcelRow) {
-        targetRow = _findNextInsertRow(sheet, cols);
-        _setPlainTextCell(sheet, cols.oldNumber, targetRow, baseId);
+        targetRow = _findNextInsertRow(rows, cols);
+        writeCell(cols.oldNumber, targetRow, baseId);
         if (actualId.isNotEmpty) {
-          _setPlainTextCell(sheet, cols.actualNumber, targetRow, actualId);
+          writeCell(cols.actualNumber, targetRow, actualId);
         }
       } else if (matchingRows.isEmpty) {
-        targetRow = _findNextInsertRow(sheet, cols);
+        targetRow = _findNextInsertRow(rows, cols);
         final idToInsert = actualId.isNotEmpty ? actualId : baseId;
-        _setPlainTextCell(sheet, cols.oldNumber, targetRow, 'brak-nowa oprawa');
-        _setPlainTextCell(sheet, cols.actualNumber, targetRow, idToInsert);
+        writeCell(cols.oldNumber, targetRow, 'brak-nowa oprawa');
+        writeCell(cols.actualNumber, targetRow, idToInsert);
       } else if (matchingRows.length > pdfOccurrenceCount && pdfOccurrenceCount > 0) {
         targetRow = matchingRows.first;
       } else if (matchingRows.length == 1) {
@@ -1259,7 +1129,7 @@ class GoogleSyncService {
         if (item.pinX != null && item.pinY != null && cols.pdfCoords != -1) {
           double bestDist = double.infinity;
           for (final r in matchingRows) {
-            final pts = parseAllPdfCoords(_cellStr(sheet.row(r), cols.pdfCoords));
+            final pts = parseAllPdfCoords(_cellStr(rows[r], cols.pdfCoords));
             for (final pt in pts) {
               final d = sqrt(pow(pt.x - item.pinX!, 2) + pow(pt.y - item.pinY!, 2));
               if (d < bestDist) {
@@ -1272,7 +1142,7 @@ class GoogleSyncService {
         if (targetRow == -1 && item.pdfName.trim().isNotEmpty && cols.drawingName != -1) {
           final itemPdfNorm = item.pdfName.trim().toLowerCase();
           for (final r in matchingRows) {
-            final rowPdfNorm = _cellStr(sheet.row(r), cols.drawingName).toLowerCase();
+            final rowPdfNorm = _cellStr(rows[r], cols.drawingName).toLowerCase();
             if (rowPdfNorm.isNotEmpty &&
                 (rowPdfNorm == itemPdfNorm ||
                     rowPdfNorm.contains(itemPdfNorm) ||
@@ -1283,18 +1153,13 @@ class GoogleSyncService {
           }
         }
         if (targetRow == -1) {
-          targetRow = _findNextInsertRow(sheet, cols);
-          _setPlainTextCell(sheet, cols.oldNumber, targetRow, 'brak-nowa oprawa');
-          if (actualId.isNotEmpty) {
-            _setPlainTextCell(sheet, cols.actualNumber, targetRow, actualId);
-          } else {
-            _setPlainTextCell(sheet, cols.actualNumber, targetRow, baseId);
-          }
+          targetRow = _findNextInsertRow(rows, cols);
+          writeCell(cols.oldNumber, targetRow, 'brak-nowa oprawa');
+          writeCell(cols.actualNumber, targetRow, actualId.isNotEmpty ? actualId : baseId);
           if (cols.notes != -1) {
-            final prevNote = _cellStr(sheet.row(targetRow), cols.notes);
+            final prevNote = _cellStr(ensureRowBuffer(targetRow), cols.notes);
             final conflictNote = 'Konflikt wielu wierszy dla $baseId — dopisano osobno';
-            _setPlainTextCell(
-              sheet,
+            writeCell(
               cols.notes,
               targetRow,
               prevNote.isEmpty ? conflictNote : '$prevNote | $conflictNote',
@@ -1303,38 +1168,46 @@ class GoogleSyncService {
         }
       }
 
-      final existingOld = cols.oldNumber != -1 ? _cellStr(sheet.row(targetRow), cols.oldNumber) : '';
+      final rowBuf = ensureRowBuffer(targetRow);
+      final existingOld = cols.oldNumber != -1 ? _cellStr(rowBuf, cols.oldNumber) : '';
       if (actualId.isNotEmpty && IdUtils.normalizeRaw(actualId) != IdUtils.normalizeRaw(existingOld)) {
-        _setPlainTextCell(sheet, cols.actualNumber, targetRow, actualId);
-        expectedTokens.add(actualId);
+        writeCell(cols.actualNumber, targetRow, actualId);
       }
 
       if (item.pdfName.trim().isNotEmpty) {
-        _setPlainTextCell(sheet, cols.drawingName, targetRow, item.pdfName.trim());
+        writeCell(cols.drawingName, targetRow, item.pdfName.trim());
+      }
+
+      String effectiveModel = item.lampModel.trim();
+      if (effectiveModel.isEmpty) {
+        final matchedPin = allPins.where((pin) => IdUtils.normalizeRaw(pin.rawId) == normBase).firstOrNull;
+        effectiveModel = matchedPin?.detectedModel.trim() ?? '';
+      }
+      if (effectiveModel.isNotEmpty && cols.lampModel != -1) {
+        writeCell(cols.lampModel, targetRow, effectiveModel);
       }
 
       if (item.hasModule) {
         final modSpec = item.moduleSpec.trim().isNotEmpty ? item.moduleSpec.trim() : 'wymieniony';
         if (cols.modulePower != -1) {
-          _setPlainTextCell(sheet, cols.lastModDate, targetRow, modTimestamp);
-          _setPlainTextCell(sheet, cols.modulePower, targetRow, modSpec);
-          expectedTokens.add(modTimestamp);
-          expectedTokens.add(modSpec);
+          writeCell(cols.lastModDate, targetRow, modTimestamp);
+          writeCell(cols.modulePower, targetRow, modSpec);
         } else {
-          _setPlainTextCell(sheet, cols.lastModDate, targetRow, modSpec);
-          expectedTokens.add(modSpec);
+          writeCell(cols.lastModDate, targetRow, modSpec);
         }
 
         if (cols.modulePhoto != -1 &&
             (uploadedModulePhotoUrl.isNotEmpty || localModulePhotoPath.isNotEmpty)) {
-          _applyPhotoColumnEntry(
-            sheet: sheet,
-            colIdx: cols.modulePhoto,
-            rowIdx: targetRow,
-            uploadedPhotoUrl: uploadedModulePhotoUrl,
-            timestampLabel: modTimestamp,
-          );
-          expectedTokens.add(modTimestamp);
+          if (uploadedModulePhotoUrl.isNotEmpty) {
+            writeCell(cols.modulePhoto, targetRow, _formatHyperlinkFormula(uploadedModulePhotoUrl, modTimestamp));
+          } else {
+            final existingUrl = _extractUrlFromCell(_cellStr(rowBuf, cols.modulePhoto));
+            writeCell(
+              cols.modulePhoto,
+              targetRow,
+              existingUrl.isNotEmpty ? _formatHyperlinkFormula(existingUrl, modTimestamp) : modTimestamp,
+            );
+          }
         }
       }
 
@@ -1342,49 +1215,45 @@ class GoogleSyncService {
         final normCap = _normalizeBatteryCapacityToMah(item.batteryCapacity);
         final cleanTech = item.batteryTech.trim();
         if (cols.batCapacity != -1 || cols.batTech != -1) {
-          _setPlainTextCell(sheet, cols.ostWymBat, targetRow, entryTimestamp);
-          expectedTokens.add(entryTimestamp);
+          writeCell(cols.ostWymBat, targetRow, entryTimestamp);
           if (normCap.isNotEmpty && cols.batCapacity != -1) {
-            _setPlainTextCell(sheet, cols.batCapacity, targetRow, normCap);
-            expectedTokens.add(normCap);
+            writeCell(cols.batCapacity, targetRow, normCap);
           }
           if (cleanTech.isNotEmpty && cols.batTech != -1) {
-            _setPlainTextCell(sheet, cols.batTech, targetRow, cleanTech);
-            expectedTokens.add(cleanTech);
+            writeCell(cols.batTech, targetRow, cleanTech);
           }
         } else {
           final batParts = <String>[];
           if (normCap.isNotEmpty) batParts.add(normCap);
           if (cleanTech.isNotEmpty) batParts.add(cleanTech);
           final batSpec = batParts.isNotEmpty ? batParts.join(' ') : 'wymieniona';
-          _setPlainTextCell(sheet, cols.ostWymBat, targetRow, batSpec);
-          expectedTokens.add(batSpec);
+          writeCell(cols.ostWymBat, targetRow, batSpec);
         }
       }
 
       final bool hasLampPhoto = uploadedPhotoUrl.isNotEmpty || localPhotoPath.isNotEmpty;
       if (hasLampPhoto || !item.hasModule || cols.modulePhoto == -1) {
-        _applyPhotoColumnEntry(
-          sheet: sheet,
-          colIdx: cols.photoUrl,
-          rowIdx: targetRow,
-          uploadedPhotoUrl: uploadedPhotoUrl,
-          timestampLabel: entryTimestamp,
-        );
-        expectedTokens.add(entryTimestamp);
+        if (uploadedPhotoUrl.isNotEmpty) {
+          writeCell(cols.photoUrl, targetRow, _formatHyperlinkFormula(uploadedPhotoUrl, entryTimestamp));
+        } else {
+          final existingUrl = _extractUrlFromCell(_cellStr(rowBuf, cols.photoUrl));
+          writeCell(
+            cols.photoUrl,
+            targetRow,
+            existingUrl.isNotEmpty ? _formatHyperlinkFormula(existingUrl, entryTimestamp) : entryTimestamp,
+          );
+        }
       }
 
       if (item.isDeleted) {
         final delTime = item.deletedAt.trim().isNotEmpty
             ? extractHumanDateTimeFromText(item.deletedAt)
             : entryTimestamp;
-        _setPlainTextCell(sheet, cols.deletedLamps, targetRow, delTime);
-        expectedTokens.add(delTime);
+        writeCell(cols.deletedLamps, targetRow, delTime);
       }
 
       if (item.comment.trim().isNotEmpty) {
-        _setPlainTextCell(sheet, cols.notes, targetRow, item.comment.trim());
-        expectedTokens.add(item.comment.trim());
+        writeCell(cols.notes, targetRow, item.comment.trim());
       }
 
       final currentPrefsAuthor = prefs.getString('author_name')?.trim() ?? '';
@@ -1394,7 +1263,7 @@ class GoogleSyncService {
               ? currentPrefsAuthor
               : (item.author.trim().isNotEmpty ? item.author.trim() : fallbackEmail));
       if (effectiveAuthor.isNotEmpty) {
-        _setPlainTextCell(sheet, cols.author, targetRow, effectiveAuthor);
+        writeCell(cols.author, targetRow, effectiveAuthor);
       }
 
       final bool shouldSaveCoords = item.hasRelocatedCoords || item.isOutOfBase || item.addNewExcelRow;
@@ -1405,12 +1274,11 @@ class GoogleSyncService {
           final entry = item.coordsEntry.trim().isNotEmpty
               ? item.coordsEntry.trim()
               : formatShortCoordEntry(item.pdfName, cxVal, cyVal);
-          final existingCoords = _cellStr(sheet.row(targetRow), cols.pdfCoords);
+          final existingCoords = _cellStr(rowBuf, cols.pdfCoords);
           final finalCoords = item.appendCoords
               ? mergeCoordEntries(existingCoords, entry)
               : entry;
-          _setPlainTextCell(sheet, cols.pdfCoords, targetRow, finalCoords);
-          expectedTokens.add(entry);
+          writeCell(cols.pdfCoords, targetRow, finalCoords);
         }
       }
 
@@ -1420,19 +1288,21 @@ class GoogleSyncService {
       syncedCount++;
     }
 
-    final rawEncodedBytes = excel.encode();
-    if (rawEncodedBytes == null) {
-      throw Exception('Nie udało się zakodować pliku XLSX przed wysłaniem.');
+    if (batchUpdates.isNotEmpty) {
+      await sheetsApi.spreadsheets.values.batchUpdate(
+        sheets.BatchUpdateValuesRequest(
+          valueInputOption: 'USER_ENTERED',
+          data: batchUpdates,
+        ),
+        spreadsheetId,
+      );
     }
-    final updatedBytes = _repairStylesXmlCounts(rawEncodedBytes);
-
-    await _uploadAndVerifyExcel(api, targetFileId, updatedBytes, expectedTokens);
 
     for (final qId in processedQueueIds) {
       await LocalDb.instance.markQueueItemSynced(qId);
     }
 
-    final activeName = prefs.getString('daily_excel_file_name') ?? '';
-    return 'Zsynchronizowano i zweryfikowano $syncedCount zmian w pliku ${activeName.isNotEmpty ? activeName : "Excel"} na Dysku Google.';
+    final activeName = prefs.getString('base_excel_name') ?? 'Google Sheets';
+    return 'Zsynchronizowano $syncedCount zmian bezpośrednio z arkuszem "$activeName" ($sheetTitle).';
   }
 }

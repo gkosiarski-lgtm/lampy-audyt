@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 import '../models/lamp_record.dart';
 import 'id_utils.dart';
@@ -7,9 +8,23 @@ import 'local_db.dart';
 
 typedef PinRawMap = Map<String, dynamic>;
 
+class _ModelToken {
+  final String model;
+  final double cx;
+  final double cy;
+
+  _ModelToken({
+    required this.model,
+    required this.cx,
+    required this.cy,
+  });
+}
+
 class PdfIndexerService {
   static const double defaultOffsetX = 7.0;
   static const double defaultOffsetY = -13.0;
+
+  static final RegExp _modelRegex = RegExp(r'q\s*([125])', caseSensitive: false);
 
   static double _median(List<double> values) {
     if (values.isEmpty) return 0.0;
@@ -17,6 +32,12 @@ class PdfIndexerService {
     final mid = sorted.length ~/ 2;
     if (sorted.length.isOdd) return sorted[mid];
     return (sorted[mid - 1] + sorted[mid]) / 2.0;
+  }
+
+  static String? _extractModelLabel(String text) {
+    final m = _modelRegex.firstMatch(text.trim());
+    if (m == null) return null;
+    return 'q${m.group(1)}';
   }
 
   static List<PinRawMap> _extractPinsInBackground({
@@ -52,6 +73,8 @@ class PdfIndexerService {
 
       final List<double> candidateHeights = [];
       final List<double> candidateWidths = [];
+      final List<_ModelToken> modelTokens = [];
+
       for (final line in lines) {
         for (final word in line.wordCollection) {
           final rawTxt = word.text.trim();
@@ -59,6 +82,18 @@ class PdfIndexerService {
           final wRaw = (word.bounds.right - word.bounds.left).abs();
           final hRaw = (word.bounds.bottom - word.bounds.top).abs();
           if (wRaw <= 0 || hRaw <= 0) continue;
+
+          final modelTag = _extractModelLabel(rawTxt);
+          if (modelTag != null && hRaw <= 28.0 && wRaw <= 60.0) {
+            modelTokens.add(
+              _ModelToken(
+                model: modelTag,
+                cx: (word.bounds.left + word.bounds.right) / 2.0,
+                cy: (word.bounds.top + word.bounds.bottom) / 2.0,
+              ),
+            );
+          }
+
           final normWord = IdUtils.normalizeRaw(rawTxt);
           final isKnown = knownNormSet.contains(normWord) ||
               normToCanonical.keys.any((k) => k.length >= 6 && normWord.contains(k));
@@ -80,6 +115,15 @@ class PdfIndexerService {
       final Set<String> doneLocs = {};
 
       for (final line in lines) {
+        String? lineModel;
+        for (final w in line.wordCollection) {
+          final tag = _extractModelLabel(w.text);
+          if (tag != null) {
+            lineModel = tag;
+            break;
+          }
+        }
+
         for (final word in line.wordCollection) {
           final rawTxt = word.text.trim();
           if (rawTxt.isEmpty) continue;
@@ -118,6 +162,21 @@ class PdfIndexerService {
             if (hBoxRaw > 36.0 || wBoxRaw > 160.0) continue;
           }
 
+          final double rawCx = (word.bounds.left + word.bounds.right) / 2.0;
+          final double rawCy = (word.bounds.top + word.bounds.bottom) / 2.0;
+
+          String resolvedModel = _extractModelLabel(rawTxt) ?? lineModel ?? '';
+          if (resolvedModel.isEmpty && modelTokens.isNotEmpty) {
+            double bestDist = 42.0;
+            for (final tok in modelTokens) {
+              final d = sqrt(pow(tok.cx - rawCx, 2) + pow(tok.cy - rawCy, 2));
+              if (d < bestDist) {
+                bestDist = d;
+                resolvedModel = tok.model;
+              }
+            }
+          }
+
           final double x0 = word.bounds.left + offsetX;
           final double y0 = word.bounds.top + offsetY;
           final double x1 = word.bounds.right + offsetX;
@@ -143,6 +202,7 @@ class PdfIndexerService {
             'page_index': pageIdx,
             'raw_id': matchedCanonical,
             'current_id': '',
+            'detected_model': resolvedModel,
             'x0': boxX0,
             'y0': boxY0,
             'x1': boxX1,
