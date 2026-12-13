@@ -4,13 +4,14 @@ class LampPin {
   final int pageIndex; // 0-based
   final String rawId; // oryginalny tekst na PDF (kolumna Stary numer (czerwony))
   final String currentId; // aktualny numer z natury (kolumna Aktualny numer)
+  final String detectedModel; // wykryty model oprawy z rzutu PDF (np. q1, q2, q5)
   final double x0;
   final double y0;
   final double x1;
   final double y1;
   final double pageWidth;
   final double pageHeight;
-  final bool isManualPin; // czy dodane ręcznie palcem lub po przeniesieniu na mapie
+  final bool isManualPin;
 
   LampPin({
     this.id,
@@ -18,6 +19,7 @@ class LampPin {
     required this.pageIndex,
     required this.rawId,
     required this.currentId,
+    this.detectedModel = '',
     required this.x0,
     required this.y0,
     required this.x1,
@@ -46,6 +48,7 @@ class LampPin {
     int? pageIndex,
     String? rawId,
     String? currentId,
+    String? detectedModel,
     double? x0,
     double? y0,
     double? x1,
@@ -60,6 +63,7 @@ class LampPin {
       pageIndex: pageIndex ?? this.pageIndex,
       rawId: rawId ?? this.rawId,
       currentId: currentId ?? this.currentId,
+      detectedModel: detectedModel ?? this.detectedModel,
       x0: x0 ?? this.x0,
       y0: y0 ?? this.y0,
       x1: x1 ?? this.x1,
@@ -76,6 +80,7 @@ class LampPin {
         'page_index': pageIndex,
         'raw_id': rawId,
         'current_id': currentId,
+        'detected_model': detectedModel,
         'x0': x0,
         'y0': y0,
         'x1': x1,
@@ -91,6 +96,7 @@ class LampPin {
         pageIndex: m['page_index'] as int,
         rawId: m['raw_id'] as String,
         currentId: (m['current_id'] as String?) ?? '',
+        detectedModel: (m['detected_model'] as String?) ?? '',
         x0: (m['x0'] as num).toDouble(),
         y0: (m['y0'] as num).toDouble(),
         x1: (m['x1'] as num).toDouble(),
@@ -104,6 +110,7 @@ class LampPin {
 class LampStatus {
   final String baseId; // klucz z kolumny Stary numer (czerwony) lub ID dla nowej oprawy
   final String actualId; // kolumna Aktualny numer
+  final String lampModel; // kolumna Model Oprawy (np. q1, q2, q5)
   final bool hasBattery;
   final String batteryCapacity;
   final String batteryTech;
@@ -120,7 +127,7 @@ class LampStatus {
   final String updatedAt;
   final bool isOutOfBase;
   final bool hasRelocatedCoords;
-  final String coordsRaw; // kolumna współrzędne PDF (np. E01:120,340;E02:210,410 lub strona=...; x=...; y=...)
+  final String coordsRaw; // kolumna współrzędne PDF
   final String pdfName; // kolumna Nazwa rysunku
   final int pageIndex;
   final double? pinX;
@@ -129,6 +136,7 @@ class LampStatus {
   LampStatus({
     required this.baseId,
     this.actualId = '',
+    this.lampModel = '',
     this.hasBattery = false,
     this.batteryCapacity = '',
     this.batteryTech = '',
@@ -154,7 +162,7 @@ class LampStatus {
 
   String get visualType {
     if (isDeleted) return 'DELETED';
-    if (hasBattery) return 'BAT'; // obejmuje także BAT + MOD (czerwona czcionka na fioletowym)
+    if (hasBattery) return 'BAT';
     if (hasModule) return 'MOD';
     if (comment.trim().isNotEmpty) return 'COMMENT_ONLY';
     return 'NONE';
@@ -163,6 +171,7 @@ class LampStatus {
   Map<String, dynamic> toMap() => {
         'base_id': baseId,
         'actual_id': actualId,
+        'lamp_model': lampModel,
         'has_battery': hasBattery ? 1 : 0,
         'battery_capacity': batteryCapacity,
         'battery_tech': batteryTech,
@@ -189,6 +198,7 @@ class LampStatus {
   factory LampStatus.fromMap(Map<String, dynamic> m) => LampStatus(
         baseId: m['base_id'] as String,
         actualId: (m['actual_id'] as String?) ?? '',
+        lampModel: (m['lamp_model'] as String?) ?? '',
         hasBattery: (m['has_battery'] as int? ?? 0) == 1,
         batteryCapacity: (m['battery_capacity'] as String?) ?? '',
         batteryTech: (m['battery_tech'] as String?) ?? '',
@@ -217,6 +227,7 @@ class SyncQueueItem {
   final int? id;
   final String baseId;
   final String actualId;
+  final String lampModel;
   final bool hasBattery;
   final String batteryCapacity;
   final String batteryTech;
@@ -234,9 +245,9 @@ class SyncQueueItem {
   final String modulePhotoTakenAt;
   final bool isOutOfBase;
   final bool hasRelocatedCoords;
-  final String coordsEntry; // pojedynczy wpis koordynatów do dołączenia/zapisu (np. E01:120,340)
-  final bool appendCoords; // czy dopisać do istniejących koordynatów w wierszu Excela
-  final bool addNewExcelRow; // czy dodać nowy wiersz w Excelu (np. 3. duplikat z innym numerem)
+  final String coordsEntry;
+  final bool appendCoords;
+  final bool addNewExcelRow;
   final String pdfName;
   final int pageIndex;
   final double? pinX;
@@ -248,6 +259,7 @@ class SyncQueueItem {
     this.id,
     required this.baseId,
     required this.actualId,
+    this.lampModel = '',
     required this.hasBattery,
     required this.batteryCapacity,
     this.batteryTech = '',
@@ -280,6 +292,7 @@ class SyncQueueItem {
         'id': id,
         'base_id': baseId,
         'actual_id': actualId,
+        'lamp_model': lampModel,
         'has_battery': hasBattery ? 1 : 0,
         'battery_capacity': batteryCapacity,
         'battery_tech': batteryTech,
@@ -312,6 +325,7 @@ class SyncQueueItem {
         id: m['id'] as int?,
         baseId: m['base_id'] as String,
         actualId: (m['actual_id'] as String?) ?? '',
+        lampModel: (m['lamp_model'] as String?) ?? '',
         hasBattery: (m['has_battery'] as int? ?? 0) == 1,
         batteryCapacity: (m['battery_capacity'] as String?) ?? '',
         batteryTech: (m['battery_tech'] as String?) ?? '',
