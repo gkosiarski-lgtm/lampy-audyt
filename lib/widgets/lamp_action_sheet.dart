@@ -370,8 +370,8 @@ class _LampActionSheetState extends State<LampActionSheet> {
     });
   }
 
-  String _normalizeLampModelOption(String raw) {
-    final clean = raw.trim().toLowerCase();
+  String _normalizeLampModelOption(String? raw) {
+    final clean = (raw ?? '').trim().toLowerCase();
     if (clean.isEmpty) return '';
     final m = RegExp(r'^q\s*([125])$').firstMatch(clean);
     if (m != null) return 'q${m.group(1)}';
