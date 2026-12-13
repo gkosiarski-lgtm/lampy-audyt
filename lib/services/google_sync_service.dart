@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
+import 'package:archive/archive.dart';
 import 'package:excel/excel.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:googleapis/drive/v3.dart' as drive;
@@ -620,6 +621,82 @@ class GoogleSyncService {
     }
   }
 
+  List<int> _repairStylesXmlCounts(List<int> xlsxBytes) {
+    try {
+      final archive = ZipDecoder().decodeBytes(Uint8List.fromList(xlsxBytes), verify: false);
+      final Archive outArchive = Archive();
+      bool changed = false;
+
+      const List<String> countedSections = [
+        'numFmts',
+        'fonts',
+        'fills',
+        'borders',
+        'cellStyleXfs',
+        'cellXfs',
+        'cellStyles',
+        'dxfs',
+        'tableStyles',
+      ];
+
+      for (final file in archive.files) {
+        if (!file.isFile) {
+          outArchive.addFile(file);
+          continue;
+        }
+
+        final rawContent = file.content as List<int>;
+        if (file.name == 'xl/styles.xml') {
+          final String xmlStr = utf8.decode(rawContent, allowMalformed: true);
+          String updatedXml = xmlStr;
+
+          for (final tag in countedSections) {
+            final sectionPattern = RegExp(
+              '<([A-Za-z0-9_]+:)?$tag\\b([^>]*)>([\\s\\S]*?)</([A-Za-z0-9_]+:)?$tag>',
+            );
+            updatedXml = updatedXml.replaceAllMapped(sectionPattern, (match) {
+              final prefix = match.group(1) ?? '';
+              final attrs = match.group(2) ?? '';
+              final inner = match.group(3) ?? '';
+              final closePrefix = match.group(4) ?? '';
+
+              final directChildrenCount = RegExp(
+                r'<([A-Za-z0-9_]+:)?[A-Za-z0-9_-]+(?:\s[^>]*)?(?:/>|>[\s\S]*?</(?:[A-Za-z0-9_]+:)?[A-Za-z0-9_-]+>)',
+              ).allMatches(inner.trim()).length;
+
+              String newAttrs = attrs;
+              if (RegExp(r'\bcount="[^"]*"').hasMatch(newAttrs)) {
+                newAttrs = newAttrs.replaceFirst(
+                  RegExp(r'\bcount="[^"]*"'),
+                  'count="$directChildrenCount"',
+                );
+              } else if (directChildrenCount > 0 || tag == 'fonts' || tag == 'cellXfs') {
+                newAttrs = '$newAttrs count="$directChildrenCount"';
+              }
+
+              return '<$prefix$tag$newAttrs>$inner</$closePrefix$tag>';
+            });
+          }
+
+          if (updatedXml != xmlStr) {
+            changed = true;
+            final encoded = utf8.encode(updatedXml);
+            outArchive.addFile(ArchiveFile(file.name, encoded.length, encoded));
+            continue;
+          }
+        }
+
+        outArchive.addFile(ArchiveFile(file.name, rawContent.length, rawContent));
+      }
+
+      if (!changed) return xlsxBytes;
+      final encodedZip = ZipEncoder().encode(outArchive);
+      return encodedZip ?? xlsxBytes;
+    } catch (_) {
+      return xlsxBytes;
+    }
+  }
+
   Future<void> _uploadAndVerifyExcel(
     drive.DriveApi api,
     String targetFileId,
@@ -778,8 +855,9 @@ class GoogleSyncService {
     }
 
     if (updatedRows > 0) {
-      final updatedBytes = excel.encode();
-      if (updatedBytes != null) {
+      final rawEncodedBytes = excel.encode();
+      if (rawEncodedBytes != null) {
+        final updatedBytes = _repairStylesXmlCounts(rawEncodedBytes);
         await _uploadAndVerifyExcel(api, targetFileId, updatedBytes, verifiedTokens);
       }
     }
@@ -1237,10 +1315,11 @@ class GoogleSyncService {
       syncedCount++;
     }
 
-    final updatedBytes = excel.encode();
-    if (updatedBytes == null) {
+    final rawEncodedBytes = excel.encode();
+    if (rawEncodedBytes == null) {
       throw Exception('Nie udało się zakodować pliku XLSX przed wysłaniem.');
     }
+    final updatedBytes = _repairStylesXmlCounts(rawEncodedBytes);
 
     await _uploadAndVerifyExcel(api, targetFileId, updatedBytes, expectedTokens);
 
