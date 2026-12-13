@@ -1,7 +1,7 @@
 name: lampy_audyt
-description: Aplikacja terenowa do audytu opraw awaryjnych, skanowania QR/OCR i interaktywnej mapy PDF.
+description: Aplikacja terenowa do audytu opraw awaryjnych, skanowania QR/OCR, interaktywnej mapy PDF i synchronizacji z Google Sheets.
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.1.0+2
 
 environment:
   sdk: '>=3.2.0 <4.0.0'
@@ -22,7 +22,6 @@ dependencies:
   image: ^4.2.0
   syncfusion_flutter_pdf: ^26.2.14
   pdfrx: ^1.0.88
-  excel: ^4.0.3
   googleapis: ^13.2.0
   googleapis_auth: ^1.6.0
   http: ^1.2.1
