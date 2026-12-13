@@ -103,6 +103,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
   static const String _kRecentBatCapKey = 'recent_battery_caps';
   static const String _kRecentBatTechKey = 'recent_battery_techs';
   static const String _kRecentModSpecKey = 'recent_module_specs';
+  static const String _kRecentModelKey = 'recent_lamp_models';
 
   late TextEditingController _currentIdCtrl;
   late TextEditingController _modelCtrl;
@@ -122,6 +123,8 @@ class _LampActionSheetState extends State<LampActionSheet> {
   List<String> _recentBatCaps = const [];
   List<String> _recentBatTechs = const [];
   List<String> _recentModSpecs = const [];
+  List<String> _recentModels = const ['q1', 'q2', 'q5'];
+  String _mapSuggestedModel = '';
 
   String? _photoPath;
   String? _existingPhotoUrl;
@@ -164,6 +167,12 @@ class _LampActionSheetState extends State<LampActionSheet> {
     '3W',
     '5W',
     'LED',
+  ];
+
+  static const List<String> _defaultLampModels = [
+    'q1',
+    'q2',
+    'q5',
   ];
 
   List<String> get _allKnownIds {
@@ -265,10 +274,12 @@ class _LampActionSheetState extends State<LampActionSheet> {
 
     final initialBatCap = _normalizeBatteryCapOption(st?.batteryCapacity);
     _currentIdCtrl = TextEditingController(text: initialCurrent);
+    final pinModel = widget.pin.detectedModel.trim();
     final initialModel = (st?.lampModel.trim().isNotEmpty == true)
         ? st!.lampModel.trim()
-        : widget.pin.detectedModel.trim();
+        : pinModel;
     _modelCtrl = TextEditingController(text: initialModel);
+    _mapSuggestedModel = pinModel;
     _batCapCtrl = TextEditingController(
       text: initialBatCap.isNotEmpty ? initialBatCap : (st?.batteryCapacity ?? '').trim(),
     );
@@ -359,6 +370,14 @@ class _LampActionSheetState extends State<LampActionSheet> {
     });
   }
 
+  String _normalizeLampModelOption(String raw) {
+    final clean = raw.trim().toLowerCase();
+    if (clean.isEmpty) return '';
+    final m = RegExp(r'^q\s*([125])$').firstMatch(clean);
+    if (m != null) return 'q${m.group(1)}';
+    return clean;
+  }
+
   Future<void> _loadPrefsAndHistory(
     List<String> statusCaps,
     List<String> statusTechs,
@@ -369,14 +388,45 @@ class _LampActionSheetState extends State<LampActionSheet> {
     final caps = prefs.getStringList(_kRecentBatCapKey) ?? const [];
     final techs = prefs.getStringList(_kRecentBatTechKey) ?? const [];
     final mods = prefs.getStringList(_kRecentModSpecKey) ?? const [];
+    final savedModels = prefs.getStringList(_kRecentModelKey) ?? const [];
+
+    final collectedModels = <String>[
+      if (widget.pin.detectedModel.trim().isNotEmpty) widget.pin.detectedModel.trim(),
+      ...widget.pagePins.map((p) => p.detectedModel.trim()).where((m) => m.isNotEmpty),
+      ...widget.allStatuses.values.map((s) => s.lampModel.trim()).where((m) => m.isNotEmpty),
+    ];
+
+    String suggested = widget.pin.detectedModel.trim();
+    if (suggested.isEmpty) {
+      double bestD = double.infinity;
+      for (final p in widget.pagePins) {
+        final m = p.detectedModel.trim();
+        if (m.isEmpty) continue;
+        final dx = p.centerX - widget.pin.centerX;
+        final dy = p.centerY - widget.pin.centerY;
+        final dist = (dx * dx + dy * dy);
+        if (dist < bestD) {
+          bestD = dist;
+          suggested = m;
+        }
+      }
+    }
+
     if (!mounted) return;
     setState(() {
       if (prefAuthor.isNotEmpty) {
         _savedAuthor = prefAuthor;
       }
+      _mapSuggestedModel = suggested;
       _recentBatCaps = _mergeUniqueOptions(caps, statusCaps, _defaultBatCaps, _normalizeBatteryCapOption);
       _recentBatTechs = _mergeUniqueOptions(techs, statusTechs, _defaultBatTechs, _normalizeBatteryTechOption);
       _recentModSpecs = _mergeUniqueOptions(mods, statusMods, _defaultModSpecs, _normalizeModuleSpecOption);
+      _recentModels = _mergeUniqueOptions(
+        savedModels,
+        collectedModels,
+        _defaultLampModels,
+        _normalizeLampModelOption,
+      );
     });
   }
 
@@ -1480,11 +1530,58 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 const SizedBox(height: 10),
                 TextField(
                   controller: _modelCtrl,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: 'Model oprawy (np. q1, q2, q5)',
-                    border: OutlineInputBorder(),
+                    border: const OutlineInputBorder(),
                     isDense: true,
+                    suffixIcon: _modelCtrl.text.trim().isNotEmpty
+                        ? IconButton(
+                            tooltip: 'Wyczyść model',
+                            icon: const Icon(Icons.clear, size: 18),
+                            onPressed: () => _markDirty(() => _modelCtrl.clear()),
+                          )
+                        : null,
                   ),
+                ),
+                const SizedBox(height: 6),
+                if (_mapSuggestedModel.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.map_outlined, size: 15, color: Colors.blueGrey),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            widget.pin.detectedModel.trim().isNotEmpty
+                                ? 'Propozycja ze skanu mapy: ${_mapSuggestedModel}'
+                                : 'Najbliższy model na planie: ${_mapSuggestedModel}',
+                            style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
+                          ),
+                        ),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                          ),
+                          onPressed: () => _markDirty(() => _modelCtrl.text = _mapSuggestedModel),
+                          child: const Text('Użyj'),
+                        ),
+                      ],
+                    ),
+                  ),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: _recentModels.map((opt) {
+                    final selected = _modelCtrl.text.trim().toLowerCase() == opt.toLowerCase();
+                    return ChoiceChip(
+                      label: Text(opt, style: const TextStyle(fontSize: 12)),
+                      selected: selected,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) => _markDirty(() => _modelCtrl.text = opt),
+                    );
+                  }).toList(),
                 ),
                 const SizedBox(height: 10),
                 CheckboxListTile(
