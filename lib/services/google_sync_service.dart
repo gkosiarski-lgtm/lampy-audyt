@@ -140,7 +140,6 @@ class _SheetColumns {
   }
 
   factory _SheetColumns.resolve(List<String> headerRow) {
-    // Uwaga: kolumna 'Zaraportowane?' jest celowo pomijana i nigdy nie modyfikowana.
     return _SheetColumns(
       drawingName: _findColumn(headerRow, ['nazwa rysunku']),
       oldNumber: _findColumn(headerRow, ['stary numer']),
@@ -177,6 +176,8 @@ class GoogleSyncService {
   static const String _kServerClientId =
       '762203038449-61em8ts6906pm5qj0nujrq544jgfc6qu.apps.googleusercontent.com';
 
+  final Map<String, String> _dateFolderIdCache = {};
+
   static Future<void> saveLastError(String text) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kLastErrorKey, text);
@@ -197,7 +198,7 @@ class GoogleSyncService {
     await prefs.setString(_kSheetRowCountsKey, jsonEncode(counts));
   }
 
-  static Future<Map<String, int>> getSheetRowCounts() async {
+  static Future> getSheetRowCounts() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_kSheetRowCountsKey) ?? '';
     if (raw.isEmpty) return <String, int>{};
@@ -272,6 +273,14 @@ class GoogleSyncService {
     }
 
     return s.replaceAll('T', ' ').split('.').first.trim();
+  }
+
+  static String _resolveFolderDateName(String timestampOrFileName) {
+    final m = RegExp(r'(\d{4}-\d{2}-\d{2})').firstMatch(timestampOrFileName);
+    if (m != null) {
+      return m.group(1)!;
+    }
+    return DateFormat('yyyy-MM-dd').format(DateTime.now());
   }
 
   static List<ParsedCoordPoint> parseAllPdfCoords(String raw) {
@@ -389,6 +398,56 @@ class GoogleSyncService {
     return sheets.SheetsApi(client);
   }
 
+  Future<String> _getOrCreateDateSubfolderId(
+    drive.DriveApi api,
+    String parentFolderId,
+    String dateFolderName,
+  ) async {
+    final cleanDate = dateFolderName.trim();
+    if (cleanDate.isEmpty) return parentFolderId;
+
+    final cacheKey = '${parentFolderId.trim()}::$cleanDate';
+    final cached = _dateFolderIdCache[cacheKey];
+    if (cached != null && cached.isNotEmpty) {
+      return cached;
+    }
+
+    final safeName = cleanDate.replaceAll("'", "\\'");
+    final parentClause = parentFolderId.trim().isNotEmpty
+        ? " and '${parentFolderId.trim()}' in parents"
+        : '';
+
+    final existing = await api.files.list(
+      q: "mimeType = 'application/vnd.google-apps.folder' and name = '$safeName' and trashed = false$parentClause",
+      pageSize: 5,
+      spaces: 'drive',
+      includeItemsFromAllDrives: true,
+      supportsAllDrives: true,
+      $fields: 'files(id, name)',
+    );
+
+    final foundId = existing.files?.firstOrNull?.id;
+    if (foundId != null && foundId.isNotEmpty) {
+      _dateFolderIdCache[cacheKey] = foundId;
+      return foundId;
+    }
+
+    final folderMeta = drive.File()
+      ..name = cleanDate
+      ..mimeType = 'application/vnd.google-apps.folder'
+      ..parents = [if (parentFolderId.trim().isNotEmpty) parentFolderId.trim()];
+
+    final created = await api.files.create(
+      folderMeta,
+      supportsAllDrives: true,
+      $fields: 'id, name',
+    );
+
+    final createdId = created.id ?? parentFolderId;
+    _dateFolderIdCache[cacheKey] = createdId;
+    return createdId;
+  }
+
   String _extractUrlFromCell(String rawCell) {
     final trimmed = rawCell.trim().replaceFirst(RegExp(r'^=+'), '').trim();
     if (trimmed.isEmpty) return '';
@@ -463,7 +522,7 @@ class GoogleSyncService {
 
     try {
       final api = await _getDriveApi();
-      final safeName = fileName.replaceAll("'", "\'");
+      final safeName = fileName.replaceAll("'", "\\'");
       final res = await api.files.list(
         q: "name = '$safeName' and trashed = false",
         pageSize: 5,
@@ -551,30 +610,7 @@ class GoogleSyncService {
   }
 
   String _normalizeBatteryCapacityToMah(String raw) {
-    final trimmed = raw.trim();
-    if (trimmed.isEmpty) return '';
-    final ahMatch = RegExp(r'(\d+(?:[.,]\d+)?)\s*ah\b', caseSensitive: false).firstMatch(trimmed);
-    if (ahMatch != null && !trimmed.toLowerCase().contains('mah')) {
-      final numVal = double.tryParse(ahMatch.group(1)!.replaceAll(',', '.'));
-      if (numVal != null) {
-        final mah = (numVal * 1000).round();
-        return trimmed.replaceRange(ahMatch.start, ahMatch.end, '${mah}mAh');
-      }
-    }
-    final mahMatch = RegExp(r'(\d+)\s*mah\b', caseSensitive: false).firstMatch(trimmed);
-    if (mahMatch != null) {
-      return trimmed.replaceRange(mahMatch.start, mahMatch.end, '${mahMatch.group(1)}mAh');
-    }
-    // Obsługa zapisu z sufiksem 'p' (np. "8000p" -> "8000mAh" dla pakietów NiMH)
-    final pMatch = RegExp(r'(?:^|(?<=[\s:(]))(\d{3,5})\s*p(?=$|[\s),;])', caseSensitive: false).firstMatch(trimmed);
-    if (pMatch != null) {
-      return trimmed.replaceRange(pMatch.start, pMatch.end, '${pMatch.group(1)}mAh');
-    }
-    final bareNumMatch = RegExp(r'^(\d{3,5})$').firstMatch(trimmed);
-    if (bareNumMatch != null) {
-      return '${bareNumMatch.group(1)}mAh';
-    }
-    return trimmed;
+    return AwexModelCatalog.normalizeBatteryToMah(raw);
   }
 
   bool _isValidNewActualId(String raw) {
@@ -741,29 +777,28 @@ class GoogleSyncService {
   String _extractBatteryFromMonthCell(String rawCell) {
     final s = rawCell.trim();
     if (s.isEmpty) return '';
-    // Wartości po ":" np. "X 2026: 8000p", "X 2026: 8000", "8000mAh", "4Ah", "(4000mAh)"
     final afterColon = s.contains(':') ? s.split(':').last.trim() : s;
     final paren = RegExp(r'\(([^)]+)\)').firstMatch(afterColon);
     final cand = paren != null ? paren.group(1)!.trim() : afterColon;
+
+    final pMahMatch = RegExp(r'(\d{3,5})\s*p\s*(?:mah)?', caseSensitive: false).firstMatch(cand);
+    if (pMahMatch != null) {
+      return '${pMahMatch.group(1)}p mAh';
+    }
 
     final ahMatch = RegExp(r'(\d+(?:[.,]\d+)?)\s*ah\b', caseSensitive: false).firstMatch(cand);
     if (ahMatch != null && !cand.toLowerCase().contains('mah')) {
       final v = double.tryParse(ahMatch.group(1)!.replaceAll(',', '.'));
       if (v != null && v > 0) return '${(v * 1000).round()}mAh';
     }
-    final numMatch = RegExp(r'(\d{3,5})\s*(?:mah|p)?(?=$|[^0-9A-Za-z])', caseSensitive: false).firstMatch(cand);
+
+    final numMatch = RegExp(r'(\d{3,5})\s*mah\b', caseSensitive: false).firstMatch(cand);
     if (numMatch != null) {
       return '${numMatch.group(1)}mAh';
     }
     return '';
   }
 
-  /// Wstępna inwentaryzacja arkusza Google Sheets:
-  /// 1. Uzupełnia puste 'Model Oprawy' w formacie: <SYMBOL>_?_<Szacowana_bateria>_<Pełna_nazwa>
-  ///    (szacując pojemność na podstawie dotychczasowych wpisów dla danego modelu w arkuszu).
-  /// 2. Dla opraw JUŻ ZROBIONYCH wpisuje 'Pojemność Bat.' z kolumn historycznych (IX-XII 2026)
-  ///    oraz przepisuje oryginalną datę i godzinę ze zdjęcia w linku do 'Ost.Wym.Bat.' (nie psując linku).
-  /// 3. Dla opraw NIEZROBIONYCH pozostawia 'Pojemność Bat.' pustą (do łatwego filtrowania zakupów).
   Future<String> prefillInventoryModelsAndHistoryInSheet() async {
     final prefs = await SharedPreferences.getInstance();
     final spreadsheetId = prefs.getString('base_excel_id')?.trim() ?? '';
@@ -803,7 +838,6 @@ class GoogleSyncService {
 
     final cols = _SheetColumns.resolve(rows.first);
 
-    // Przebieg 1: zbierz statystyki pojemności baterii per kod modelu z już zrobionych opraw w arkuszu
     final Map<String, Map<String, int>> capFreqByBaseCode = {};
     for (int r = 1; r < rows.length; r++) {
       final row = rows[r];
@@ -857,7 +891,6 @@ class GoogleSyncService {
       return AwexModelCatalog.defaultBatteryForCode(planCode);
     }
 
-    // Przebieg 2: uzupełnij puste modele (z '?'), pojemności i daty ze zdjęć dla zrobionych opraw
     final List<sheets.ValueRange> updates = [];
     int prefilledModelsCount = 0;
     int updatedDoneBatteriesCount = 0;
@@ -873,7 +906,6 @@ class GoogleSyncService {
       final delDate = cols.deletedLamps != -1 ? _cellStr(row, cols.deletedLamps) : '';
       if (delDate.isNotEmpty) continue;
 
-      // Nazwa rysunku (jeśli brak)
       if (cols.drawingName != -1) {
         final curPdf = _cellStr(row, cols.drawingName);
         if (curPdf.isEmpty) {
@@ -894,6 +926,7 @@ class GoogleSyncService {
 
       final ostBatVal = cols.ostWymBat != -1 ? _cellStr(row, cols.ostWymBat) : '';
       final batCapVal = cols.batCapacity != -1 ? _cellStr(row, cols.batCapacity) : '';
+      final notesVal = cols.notes != -1 ? _cellStr(row, cols.notes) : '';
 
       String monthBatCap = '';
       for (int i = cols.monthCols.length - 1; i >= 0; i--) {
@@ -909,7 +942,6 @@ class GoogleSyncService {
           monthBatCap.isNotEmpty ||
           rawPhotoCell.isNotEmpty;
 
-      // Dla opraw JUŻ ZROBIONYCH: uzupełnij Pojemność Bat. z kolumn historycznych i datę ze zdjęcia do Ost.Wym.Bat.
       if (isAlreadyDone) {
         bool touchedDoneRow = false;
         final normExistingBat = _normalizeBatteryCapacityToMah(batCapVal);
@@ -921,8 +953,12 @@ class GoogleSyncService {
         }
         if (cols.batTech != -1) {
           final curTech = _cellStr(row, cols.batTech);
-          if (curTech.isEmpty && effectiveDoneBat == '8000mAh') {
-            _queueCellUpdate(updates, sheetTitle, cols.batTech, r, 'NiMH');
+          final resolvedTech = AwexModelCatalog.resolveBatteryTech(
+            notes: notesVal,
+            explicitTech: curTech,
+          );
+          if (curTech != resolvedTech) {
+            _queueCellUpdate(updates, sheetTitle, cols.batTech, r, resolvedTech);
             touchedDoneRow = true;
           }
         }
@@ -933,7 +969,6 @@ class GoogleSyncService {
         if (touchedDoneRow) updatedDoneBatteriesCount++;
       }
 
-      // Wstępne uzupełnienie Model Oprawy w formacie: <Szacowana_bateria>_<SYMBOL>_?_<Pełna_nazwa>
       if (cols.lampModel != -1) {
         final curModel = _cellStr(row, cols.lampModel);
         if (curModel.isEmpty) {
@@ -1078,6 +1113,10 @@ class GoogleSyncService {
           ? batCapColVal
           : (ostBatVal.isNotEmpty ? ostBatVal : anyMonthVal);
       final effectiveBatCap = _normalizeBatteryCapacityToMah(rawEffectiveBatCap);
+      final effectiveBatTech = AwexModelCatalog.resolveBatteryTech(
+        notes: notes,
+        explicitTech: batTechColVal,
+      );
 
       final bool hasModEntry = modDateVal.isNotEmpty || modPowerVal.isNotEmpty || rawModPhotoCell.isNotEmpty;
       final String effectiveModSpec = modPowerVal.isNotEmpty
@@ -1106,7 +1145,7 @@ class GoogleSyncService {
         lampModel: effectiveModel,
         hasBattery: hasBatEntry,
         batteryCapacity: effectiveBatCap,
-        batteryTech: batTechColVal,
+        batteryTech: effectiveBatTech,
         hasModule: hasModEntry,
         moduleSpec: effectiveModSpec,
         isDeleted: isDeleted,
@@ -1183,8 +1222,9 @@ class GoogleSyncService {
     String localPath,
     String preferredFileName,
     String fallbackId,
-    String photosFolderId,
-  ) async {
+    String photosFolderId, {
+    String? folderDateName,
+  }) async {
     final cleanPath = localPath.trim();
     if (cleanPath.isEmpty || !File(cleanPath).existsSync()) return '';
     final photoFile = File(cleanPath);
@@ -1194,9 +1234,16 @@ class GoogleSyncService {
         ? preferredFileName.trim()
         : '${ts}_$idForName${p.extension(cleanPath)}';
 
+    final resolvedDateFolder = _resolveFolderDateName(
+      folderDateName?.trim().isNotEmpty == true ? folderDateName! : drivePhotoName,
+    );
+    final targetParentId = photosFolderId.trim().isNotEmpty
+        ? await _getOrCreateDateSubfolderId(api, photosFolderId.trim(), resolvedDateFolder)
+        : '';
+
     final drivePhotoMeta = drive.File()
       ..name = drivePhotoName
-      ..parents = [if (photosFolderId.isNotEmpty) photosFolderId];
+      ..parents = [if (targetParentId.isNotEmpty) targetParentId];
 
     final media = drive.Media(photoFile.openRead(), await photoFile.length());
     final createdPhoto = await api.files.create(
@@ -1316,6 +1363,7 @@ class GoogleSyncService {
         item.photoFileName,
         idForPhoto,
         photosFolderId,
+        folderDateName: _resolveFolderDateName(entryTimestamp),
       );
 
       final uploadedModulePhotoUrl = await _uploadSinglePhotoToDrive(
@@ -1324,6 +1372,7 @@ class GoogleSyncService {
         item.modulePhotoFileName,
         '${idForPhoto}_MOD',
         photosFolderId,
+        folderDateName: _resolveFolderDateName(modTimestamp),
       );
 
       final normBase = IdUtils.normalizeRaw(baseId);
@@ -1433,6 +1482,10 @@ class GoogleSyncService {
         writeCell(cols.lampModel, targetRow, effectiveModel);
       }
 
+      final notesText = item.comment.trim().isNotEmpty
+          ? item.comment.trim()
+          : (cols.notes != -1 ? _cellStr(rowBuf, cols.notes) : '');
+
       if (item.hasModule) {
         final modSpec = item.moduleSpec.trim().isNotEmpty ? item.moduleSpec.trim() : 'wymieniony';
         if (cols.modulePower != -1) {
@@ -1467,10 +1520,10 @@ class GoogleSyncService {
 
       if (item.hasBattery) {
         final normCap = _normalizeBatteryCapacityToMah(item.batteryCapacity);
-        final rawTech = item.batteryTech.trim();
-        final cleanTech = rawTech.isNotEmpty
-            ? rawTech
-            : (normCap == '8000mAh' ? 'NiMH' : '');
+        final cleanTech = AwexModelCatalog.resolveBatteryTech(
+          notes: notesText,
+          explicitTech: item.batteryTech,
+        );
         if (cols.batCapacity != -1 || cols.batTech != -1) {
           writeCell(cols.ostWymBat, targetRow, entryTimestamp);
           if (normCap.isNotEmpty && cols.batCapacity != -1) {
@@ -1498,7 +1551,6 @@ class GoogleSyncService {
             ? sheetPhotoUrl
             : _extractUrlFromCell(item.existingPhotoDriveUrl);
         if (existingUrl.isNotEmpty) {
-          // Zachowaj oryginalny link i oryginalną etykietę daty ze zdjęcia (nie nadpisuj datą edycji)
           final existingLabel = _extractLabelFromCell(rawExistingCell);
           final preservedLabel = existingLabel.isNotEmpty
               ? existingLabel
