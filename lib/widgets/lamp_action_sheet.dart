@@ -196,7 +196,13 @@ class _LampActionSheetState extends State<LampActionSheet> {
     final parenMatch = RegExp(r'\(([^)]+)\)').firstMatch(s);
     final candidate = parenMatch != null ? parenMatch.group(1)!.trim() : s;
 
-    final numMatch = RegExp(r'^(\d{3,5})\s*(?:mah)?$', caseSensitive: false).firstMatch(candidate);
+    final ahMatch = RegExp(r'^(\d+(?:[.,]\d+)?)\s*ah$', caseSensitive: false).firstMatch(candidate);
+    if (ahMatch != null) {
+      final v = double.tryParse(ahMatch.group(1)!.replaceAll(',', '.'));
+      if (v != null && v > 0) return '${(v * 1000).round()}mAh';
+    }
+
+    final numMatch = RegExp(r'^(\d{3,5})\s*(?:mah|p)?$', caseSensitive: false).firstMatch(candidate);
     if (numMatch != null) {
       return '${numMatch.group(1)}mAh';
     }
@@ -898,7 +904,10 @@ class _LampActionSheetState extends State<LampActionSheet> {
       final rawBatCap = _batCapCtrl.text.trim();
       final normalizedBatCap = _normalizeBatteryCapOption(rawBatCap);
       final batCap = normalizedBatCap.isNotEmpty ? normalizedBatCap : rawBatCap;
-      final batTech = _batTechCtrl.text.trim();
+      final rawBatTech = _batTechCtrl.text.trim();
+      final batTech = rawBatTech.isNotEmpty
+          ? rawBatTech
+          : (batCap == '8000mAh' ? 'NiMH' : '');
       final modSpec = _modSpecCtrl.text.trim();
       final rawModelInput = _modelCtrl.text.trim();
       final effectiveModelBat = batCap.isNotEmpty ? batCap : _estimatedModelBattery;
@@ -1666,6 +1675,9 @@ class _LampActionSheetState extends State<LampActionSheet> {
                             _isModelUnverified = false;
                             if (_batCapCtrl.text.trim().isEmpty && _estimatedModelBattery.isNotEmpty) {
                               _batCapCtrl.text = _estimatedModelBattery;
+                              if (_batTechCtrl.text.trim().isEmpty && _estimatedModelBattery == '8000mAh') {
+                                _batTechCtrl.text = 'NiMH';
+                              }
                             }
                           }),
                           child: const Text('Użyj'),
