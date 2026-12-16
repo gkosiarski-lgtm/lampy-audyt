@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 import '../models/lamp_record.dart';
 import 'id_utils.dart';
+import 'awex_model_catalog.dart';
 import 'local_db.dart';
 
 typedef PinRawMap = Map<String, dynamic>;
@@ -24,20 +25,8 @@ class PdfIndexerService {
   static const double defaultOffsetX = 7.0;
   static const double defaultOffsetY = -13.0;
 
-  static final RegExp _modelRegex = RegExp(r'(?:^|[^a-zA-Z0-9])q\s*([125])(?:[^a-zA-Z0-9]|$)', caseSensitive: false);
-
-  static double _median(List<double> values) {
-    if (values.isEmpty) return 0.0;
-    final sorted = List<double>.from(values)..sort();
-    final mid = sorted.length ~/ 2;
-    if (sorted.length.isOdd) return sorted[mid];
-    return (sorted[mid - 1] + sorted[mid]) / 2.0;
-  }
-
   static String? _extractModelLabel(String text) {
-    final m = _modelRegex.firstMatch(text.trim());
-    if (m == null) return null;
-    return 'q${m.group(1)}';
+    return AwexModelCatalog.extractPlanModelCode(text);
   }
 
   static List<PinRawMap> _extractPinsInBackground({
@@ -167,7 +156,7 @@ class PdfIndexerService {
 
           String resolvedModel = _extractModelLabel(rawTxt) ?? lineModel ?? '';
           if (resolvedModel.isEmpty && modelTokens.isNotEmpty) {
-            double bestDist = 90.0;
+            double bestDist = 120.0;
             for (final tok in modelTokens) {
               final d = sqrt(pow(tok.cx - rawCx, 2) + pow(tok.cy - rawCy, 2));
               if (d < bestDist) {
