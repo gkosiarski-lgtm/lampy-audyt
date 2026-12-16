@@ -170,12 +170,6 @@ class _LampActionSheetState extends State<LampActionSheet> {
     'LED',
   ];
 
-  static const List<String> _defaultLampModels = [
-    'q1',
-    'q2',
-    'q5',
-  ];
-
   List<String> get _allKnownIds {
     final set = <String>{};
     for (final pin in widget.pagePins) {
