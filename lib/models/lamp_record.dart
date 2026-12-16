@@ -240,9 +240,11 @@ class SyncQueueItem {
   final String photoLocalPath;
   final String photoFileName;
   final String photoTakenAt;
+  final String existingPhotoDriveUrl;
   final String modulePhotoLocalPath;
   final String modulePhotoFileName;
   final String modulePhotoTakenAt;
+  final String existingModulePhotoDriveUrl;
   final bool isOutOfBase;
   final bool hasRelocatedCoords;
   final String coordsEntry;
@@ -272,9 +274,11 @@ class SyncQueueItem {
     required this.photoLocalPath,
     required this.photoFileName,
     this.photoTakenAt = '',
+    this.existingPhotoDriveUrl = '',
     this.modulePhotoLocalPath = '',
     this.modulePhotoFileName = '',
     this.modulePhotoTakenAt = '',
+    this.existingModulePhotoDriveUrl = '',
     required this.isOutOfBase,
     this.hasRelocatedCoords = false,
     this.coordsEntry = '',
@@ -305,9 +309,11 @@ class SyncQueueItem {
         'photo_local_path': photoLocalPath,
         'photo_file_name': photoFileName,
         'photo_taken_at': photoTakenAt,
+        'existing_photo_drive_url': existingPhotoDriveUrl,
         'module_photo_local_path': modulePhotoLocalPath,
         'module_photo_file_name': modulePhotoFileName,
         'module_photo_taken_at': modulePhotoTakenAt,
+        'existing_module_photo_drive_url': existingModulePhotoDriveUrl,
         'is_out_of_base': isOutOfBase ? 1 : 0,
         'has_relocated_coords': hasRelocatedCoords ? 1 : 0,
         'coords_entry': coordsEntry,
@@ -338,9 +344,11 @@ class SyncQueueItem {
         photoLocalPath: (m['photo_local_path'] as String?) ?? '',
         photoFileName: (m['photo_file_name'] as String?) ?? '',
         photoTakenAt: (m['photo_taken_at'] as String?) ?? '',
+        existingPhotoDriveUrl: (m['existing_photo_drive_url'] as String?) ?? '',
         modulePhotoLocalPath: (m['module_photo_local_path'] as String?) ?? '',
         modulePhotoFileName: (m['module_photo_file_name'] as String?) ?? '',
         modulePhotoTakenAt: (m['module_photo_taken_at'] as String?) ?? '',
+        existingModulePhotoDriveUrl: (m['existing_module_photo_drive_url'] as String?) ?? '',
         isOutOfBase: (m['is_out_of_base'] as int? ?? 0) == 1,
         hasRelocatedCoords: (m['has_relocated_coords'] as int? ?? 0) == 1,
         coordsEntry: (m['coords_entry'] as String?) ?? '',
