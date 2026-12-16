@@ -21,6 +21,30 @@ class _ModelToken {
   });
 }
 
+class _TextCandidate {
+  final String text;
+  final double left;
+  final double top;
+  final double right;
+  final double bottom;
+  final String? lineModel;
+
+  const _TextCandidate({
+    required this.text,
+    required this.left,
+    required this.top,
+    required this.right,
+    required this.bottom,
+    this.lineModel,
+  });
+
+  double get width => (right - left).abs();
+  double get height => (bottom - top).abs();
+  double get shortSide => min(width, height);
+  double get longSide => max(width, height);
+  bool get isVertical => height > (width * 1.2);
+}
+
 class PdfIndexerService {
   static const double defaultOffsetX = 7.0;
   static const double defaultOffsetY = -13.0;
@@ -35,6 +59,170 @@ class PdfIndexerService {
 
   static String? _extractModelLabel(String text) {
     return AwexModelCatalog.extractPlanModelCode(text);
+  }
+
+  /// Łączy pojedyncze słowa, całe linie, przesuwne okna sąsiednich słów oraz pionowo rozbite segmenty
+  /// (np. gdy pionowy numer `00-15-1804-303B` na klatce schodowej jest rozbity przez PDF na osobne znaki/słowa).
+  static List<_TextCandidate> _buildLineCandidates(List<TextLine> lines) {
+    final List<_TextCandidate> candidates = [];
+
+    for (final line in lines) {
+      String? lineModel;
+      final List<TextWord> validWords = [];
+
+      for (final w in line.wordCollection) {
+        final t = w.text.trim();
+        if (t.isEmpty) continue;
+        final ww = (w.bounds.right - w.bounds.left).abs();
+        final wh = (w.bounds.bottom - w.bounds.top).abs();
+        if (ww <= 0 || wh <= 0) continue;
+        validWords.add(w);
+        if (lineModel == null) {
+          final tag = _extractModelLabel(t);
+          if (tag != null) lineModel = tag;
+        }
+      }
+
+      if (validWords.isEmpty) continue;
+
+      // 1. Pojedyncze słowa
+      for (final w in validWords) {
+        candidates.add(
+          _TextCandidate(
+            text: w.text.trim(),
+            left: min(w.bounds.left, w.bounds.right),
+            top: min(w.bounds.top, w.bounds.bottom),
+            right: max(w.bounds.left, w.bounds.right),
+            bottom: max(w.bounds.top, w.bounds.bottom),
+            lineModel: lineModel,
+          ),
+        );
+      }
+
+      // 2. Cała linia oraz przesuwne okna 2..6 słów (gdy numer jest podzielony np. na "00-15-" i "1804-303B")
+      if (validWords.length > 1) {
+        double l = double.infinity;
+        double t = double.infinity;
+        double r = double.negativeInfinity;
+        double b = double.negativeInfinity;
+        final joined = StringBuffer();
+        for (final w in validWords) {
+          l = min(l, min(w.bounds.left, w.bounds.right));
+          t = min(t, min(w.bounds.top, w.bounds.bottom));
+          r = max(r, max(w.bounds.left, w.bounds.right));
+          b = max(b, max(w.bounds.top, w.bounds.bottom));
+          joined.write(w.text.trim());
+        }
+        candidates.add(
+          _TextCandidate(
+            text: joined.toString(),
+            left: l,
+            top: t,
+            right: r,
+            bottom: b,
+            lineModel: lineModel,
+          ),
+        );
+
+        final maxWin = min(6, validWords.length);
+        for (int winSize = 2; winSize <= maxWin; winSize++) {
+          for (int start = 0; start + winSize <= validWords.length; start++) {
+            double wl = double.infinity;
+            double wt = double.infinity;
+            double wr = double.negativeInfinity;
+            double wb = double.negativeInfinity;
+            final sb = StringBuffer();
+            for (int k = start; k < start + winSize; k++) {
+              final w = validWords[k];
+              wl = min(wl, min(w.bounds.left, w.bounds.right));
+              wt = min(wt, min(w.bounds.top, w.bounds.bottom));
+              wr = max(wr, max(w.bounds.left, w.bounds.right));
+              wb = max(wb, max(w.bounds.top, w.bounds.bottom));
+              sb.write(w.text.trim());
+            }
+            candidates.add(
+              _TextCandidate(
+                text: sb.toString(),
+                left: wl,
+                top: wt,
+                right: wr,
+                bottom: wb,
+                lineModel: lineModel,
+              ),
+            );
+          }
+        }
+      }
+    }
+
+    // 3. Łączenie rozbitych pionowo segmentów (gdy CAD zapisał obrócony o 90° napis jako osobne linie/znaki)
+    final List<_TextCandidate> verticalFragments = candidates
+        .where((c) =>
+            c.text.length <= 10 &&
+            c.shortSide <= 24.0 &&
+            c.longSide <= 50.0 &&
+            RegExp(r'^[0-9A-Za-z\-]+$').hasMatch(c.text))
+        .toList();
+
+    if (verticalFragments.length >= 2) {
+      verticalFragments.sort((a, b) {
+        final cxDiff = ((a.left + a.right) / 2.0) - ((b.left + b.right) / 2.0);
+        if (cxDiff.abs() > 4.5) return cxDiff.compareTo(0.0);
+        return a.top.compareTo(b.top);
+      });
+
+      int i = 0;
+      while (i < verticalFragments.length) {
+        final group = <_TextCandidate>[verticalFragments[i]];
+        final baseCx = (verticalFragments[i].left + verticalFragments[i].right) / 2.0;
+        int j = i + 1;
+        while (j < verticalFragments.length) {
+          final next = verticalFragments[j];
+          final nextCx = (next.left + next.right) / 2.0;
+          if ((nextCx - baseCx).abs() > 5.0) break;
+          final gap = next.top - group.last.bottom;
+          if (gap >= -4.0 && gap <= 20.0) {
+            group.add(next);
+            j++;
+          } else {
+            break;
+          }
+        }
+
+        if (group.length >= 2) {
+          final topToBottom = group.map((g) => g.text).join();
+          final bottomToTop = group.reversed.map((g) => g.text).join();
+          final double gl = group.map((g) => g.left).reduce(min);
+          final double gt = group.map((g) => g.top).reduce(min);
+          final double gr = group.map((g) => g.right).reduce(max);
+          final double gb = group.map((g) => g.bottom).reduce(max);
+
+          candidates.add(
+            _TextCandidate(
+              text: bottomToTop,
+              left: gl,
+              top: gt,
+              right: gr,
+              bottom: gb,
+            ),
+          );
+          if (topToBottom != bottomToTop) {
+            candidates.add(
+              _TextCandidate(
+                text: topToBottom,
+                left: gl,
+                top: gt,
+                right: gr,
+                bottom: gb,
+              ),
+            );
+          }
+        }
+        i = j;
+      }
+    }
+
+    return candidates;
   }
 
   static List<PinRawMap> _extractPinsInBackground({
@@ -68,8 +256,8 @@ class PdfIndexerService {
       final List<TextLine> lines =
           extractor.extractTextLines(startPageIndex: pageIdx, endPageIndex: pageIdx);
 
-      final List<double> candidateHeights = [];
-      final List<double> candidateWidths = [];
+      final List<double> candidateShortSides = [];
+      final List<double> candidateLongSides = [];
       final List<_ModelToken> modelTokens = [];
 
       for (final line in lines) {
@@ -80,8 +268,11 @@ class PdfIndexerService {
           final hRaw = (word.bounds.bottom - word.bounds.top).abs();
           if (wRaw <= 0 || hRaw <= 0) continue;
 
+          final shortRaw = min(wRaw, hRaw);
+          final longRaw = max(wRaw, hRaw);
+
           final modelTag = _extractModelLabel(rawTxt);
-          if (modelTag != null && hRaw <= 28.0 && wRaw <= 60.0) {
+          if (modelTag != null && shortRaw <= 28.0 && longRaw <= 65.0) {
             modelTokens.add(
               _ModelToken(
                 model: modelTag,
@@ -96,124 +287,127 @@ class PdfIndexerService {
               normToCanonical.keys.any((k) => k.length >= 6 && normWord.contains(k));
           final hasMask = maskRegex.hasMatch(rawTxt);
           if (isKnown || hasMask) {
-            if (hRaw <= 22.0 && wRaw <= 120.0) {
-              candidateHeights.add(hRaw);
-              candidateWidths.add(wRaw);
+            if (shortRaw <= 24.0 && longRaw <= 130.0) {
+              candidateShortSides.add(shortRaw);
+              candidateLongSides.add(longRaw);
             }
           }
         }
       }
 
-      final double medianH = _median(candidateHeights);
-      final double medianW = _median(candidateWidths);
-      final double maxAllowedH = medianH > 0 ? (medianH * 2.1).clamp(10.0, 22.0) : 16.0;
-      final double maxAllowedW = medianW > 0 ? (medianW * 2.4).clamp(55.0, 125.0) : 115.0;
+      final double medianShort = _median(candidateShortSides);
+      final double medianLong = _median(candidateLongSides);
+      final double maxAllowedShort =
+          medianShort > 0 ? (medianShort * 2.2).clamp(10.0, 24.0) : 18.0;
+      final double maxAllowedLong =
+          medianLong > 0 ? (medianLong * 2.4).clamp(55.0, 135.0) : 125.0;
 
       final Set<String> doneLocs = {};
+      final List<_TextCandidate> candidates = _buildLineCandidates(lines);
 
-      for (final line in lines) {
-        String? lineModel;
-        for (final w in line.wordCollection) {
-          final tag = _extractModelLabel(w.text);
-          if (tag != null) {
-            lineModel = tag;
-            break;
+      for (final cand in candidates) {
+        final rawTxt = cand.text.trim();
+        if (rawTxt.isEmpty) continue;
+
+        final double shortSideRaw = cand.shortSide;
+        final double longSideRaw = cand.longSide;
+        if (shortSideRaw == 0 || longSideRaw == 0) continue;
+
+        final normWord = IdUtils.normalizeRaw(rawTxt);
+        String? matchedCanonical;
+        bool isExplicitlyKnown = false;
+
+        if (knownNormSet.contains(normWord)) {
+          matchedCanonical = normToCanonical[normWord] ?? rawTxt.toUpperCase();
+          isExplicitlyKnown = true;
+        } else {
+          for (final entry in normToCanonical.entries) {
+            if (entry.key.length >= 6 && normWord.contains(entry.key)) {
+              matchedCanonical = entry.value;
+              isExplicitlyKnown = true;
+              break;
+            }
           }
         }
 
-        for (final word in line.wordCollection) {
-          final rawTxt = word.text.trim();
-          if (rawTxt.isEmpty) continue;
+        if (matchedCanonical == null) {
+          if (rawTxt.toUpperCase().contains('HUB')) continue;
+          final match = maskRegex.firstMatch(rawTxt);
+          if (match == null) continue;
+          matchedCanonical = IdUtils.formatWithMask(match.group(0)!, mask: lampMask);
+        }
 
-          final double wBoxRaw = (word.bounds.right - word.bounds.left).abs();
-          final double hBoxRaw = (word.bounds.bottom - word.bounds.top).abs();
-          if (wBoxRaw == 0 || hBoxRaw == 0) continue;
+        // Wymiary sprawdzane niezależnie od orientacji (pozioma vs pionowa 90°)
+        if (!isExplicitlyKnown) {
+          if (shortSideRaw > maxAllowedShort || longSideRaw > maxAllowedLong) continue;
+        } else {
+          if (shortSideRaw > 36.0 || longSideRaw > 170.0) continue;
+        }
 
-          final normWord = IdUtils.normalizeRaw(rawTxt);
-          String? matchedCanonical;
-          bool isExplicitlyKnown = false;
+        final double rawCx = (cand.left + cand.right) / 2.0;
+        final double rawCy = (cand.top + cand.bottom) / 2.0;
+        final bool isVertical = cand.isVertical;
 
-          if (knownNormSet.contains(normWord)) {
-            matchedCanonical = normToCanonical[normWord] ?? rawTxt.toUpperCase();
-            isExplicitlyKnown = true;
-          } else {
-            for (final entry in normToCanonical.entries) {
-              if (entry.key.length >= 6 && normWord.contains(entry.key)) {
-                matchedCanonical = entry.value;
-                isExplicitlyKnown = true;
-                break;
-              }
-            }
-          }
-
-          if (matchedCanonical == null) {
-            if (rawTxt.toUpperCase().contains('HUB')) continue;
-            final match = maskRegex.firstMatch(rawTxt);
-            if (match == null) continue;
-            matchedCanonical = IdUtils.formatWithMask(match.group(0)!, mask: lampMask);
-          }
-
-          if (!isExplicitlyKnown) {
-            if (hBoxRaw > maxAllowedH || wBoxRaw > maxAllowedW) continue;
-          } else {
-            if (hBoxRaw > 36.0 || wBoxRaw > 160.0) continue;
-          }
-
-          final double rawCx = (word.bounds.left + word.bounds.right) / 2.0;
-          final double rawCy = (word.bounds.top + word.bounds.bottom) / 2.0;
-
-          String resolvedModel = _extractModelLabel(rawTxt) ?? lineModel ?? '';
-          if (resolvedModel.isEmpty && modelTokens.isNotEmpty) {
-            double bestScore = 75.0;
-            for (final tok in modelTokens) {
-              final dx = (tok.cx - rawCx).abs();
-              final dy = tok.cy - rawCy; // ujemne = nad tekstem oprawy (np. Q1 nad 00-15-...)
-              // Preferuj etykiety bezpośrednio nad lub blisko w poziomie nad etykietą oprawy
-              final double weightedDist = (dy <= 8.0 && dy >= -65.0 && dx <= 45.0)
+        String resolvedModel = _extractModelLabel(rawTxt) ?? cand.lineModel ?? '';
+        if (resolvedModel.isEmpty && modelTokens.isNotEmpty) {
+          double bestScore = 80.0;
+          for (final tok in modelTokens) {
+            final dx = tok.cx - rawCx;
+            final dy = tok.cy - rawCy;
+            final double weightedDist;
+            if (isVertical) {
+              // Dla tekstu pionowego (obróconego o 90° CCW) etykieta modelu bywa po lewej stronie lub tuż obok
+              weightedDist = (dx <= 12.0 && dx >= -65.0 && dy.abs() <= 55.0)
+                  ? sqrt(pow(dx * 0.5, 2) + pow(dy * 0.6, 2))
+                  : sqrt(pow(dx, 2) + pow(dy, 2));
+            } else {
+              // Dla tekstu poziomego etykieta modelu jest zwykle bezpośrednio nad nim (dy < 0)
+              weightedDist = (dy <= 8.0 && dy >= -65.0 && dx.abs() <= 45.0)
                   ? sqrt(pow(dx * 0.6, 2) + pow(dy * 0.5, 2))
                   : sqrt(pow(dx, 2) + pow(dy, 2));
-              if (weightedDist < bestScore) {
-                bestScore = weightedDist;
-                resolvedModel = tok.model;
-              }
+            }
+            if (weightedDist < bestScore) {
+              bestScore = weightedDist;
+              resolvedModel = tok.model;
             }
           }
-
-          final double x0 = word.bounds.left + offsetX;
-          final double y0 = word.bounds.top + offsetY;
-          final double x1 = word.bounds.right + offsetX;
-          final double y1 = word.bounds.bottom + offsetY;
-
-          final double wBox = (x1 - x0).abs();
-          final double hBox = (y1 - y0).abs();
-          if (wBox == 0 || hBox == 0 || wBox > 160 || hBox > 40) continue;
-
-          final String locKey =
-              '${(x0 / 2.0).round()}_${(y0 / 2.0).round()}_${matchedCanonical.toLowerCase()}';
-          if (doneLocs.contains(locKey)) continue;
-          doneLocs.add(locKey);
-
-          final bool isVertical = hBox > (wBox * 1.2);
-          final double boxX0 = isVertical ? (x0 - 2.0) : (x0 - 3.0);
-          final double boxY0 = isVertical ? (y0 - 3.0) : (y0 - 2.0);
-          final double boxX1 = isVertical ? (x1 + 2.0) : (x1 + 3.0);
-          final double boxY1 = isVertical ? (y1 + 3.0) : (y1 + 2.0);
-
-          rawPins.add({
-            'pdf_name': pdfName,
-            'page_index': pageIdx,
-            'raw_id': matchedCanonical,
-            'current_id': '',
-            'detected_model': resolvedModel,
-            'x0': boxX0,
-            'y0': boxY0,
-            'x1': boxX1,
-            'y1': boxY1,
-            'page_width': pageW,
-            'page_height': pageH,
-            'is_manual_pin': 0,
-          });
         }
+
+        final double x0 = cand.left + offsetX;
+        final double y0 = cand.top + offsetY;
+        final double x1 = cand.right + offsetX;
+        final double y1 = cand.bottom + offsetY;
+
+        final double wBox = (x1 - x0).abs();
+        final double hBox = (y1 - y0).abs();
+        final double shortBox = min(wBox, hBox);
+        final double longBox = max(wBox, hBox);
+        if (shortBox == 0 || longBox == 0 || shortBox > 42 || longBox > 170) continue;
+
+        final String locKey =
+            '${(x0 / 4.0).round()}_${(y0 / 4.0).round()}_${matchedCanonical.toLowerCase()}';
+        if (doneLocs.contains(locKey)) continue;
+        doneLocs.add(locKey);
+
+        final double boxX0 = isVertical ? (x0 - 2.0) : (x0 - 3.0);
+        final double boxY0 = isVertical ? (y0 - 3.0) : (y0 - 2.0);
+        final double boxX1 = isVertical ? (x1 + 2.0) : (x1 + 3.0);
+        final double boxY1 = isVertical ? (y1 + 3.0) : (y1 + 2.0);
+
+        rawPins.add({
+          'pdf_name': pdfName,
+          'page_index': pageIdx,
+          'raw_id': matchedCanonical,
+          'current_id': '',
+          'detected_model': resolvedModel,
+          'x0': boxX0,
+          'y0': boxY0,
+          'x1': boxX1,
+          'y1': boxY1,
+          'page_width': pageW,
+          'page_height': pageH,
+          'is_manual_pin': 0,
+        });
       }
     }
 

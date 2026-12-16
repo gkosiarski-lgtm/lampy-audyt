@@ -550,7 +550,7 @@ class GoogleSyncService {
   String _normalizeBatteryCapacityToMah(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return '';
-    final ahMatch = RegExp(r'(\d+(?:[.,]\d+)?)\s*ah', caseSensitive: false).firstMatch(trimmed);
+    final ahMatch = RegExp(r'(\d+(?:[.,]\d+)?)\s*ah\b', caseSensitive: false).firstMatch(trimmed);
     if (ahMatch != null && !trimmed.toLowerCase().contains('mah')) {
       final numVal = double.tryParse(ahMatch.group(1)!.replaceAll(',', '.'));
       if (numVal != null) {
@@ -558,9 +558,18 @@ class GoogleSyncService {
         return trimmed.replaceRange(ahMatch.start, ahMatch.end, '${mah}mAh');
       }
     }
-    final mahMatch = RegExp(r'(\d+)\s*mah', caseSensitive: false).firstMatch(trimmed);
+    final mahMatch = RegExp(r'(\d+)\s*mah\b', caseSensitive: false).firstMatch(trimmed);
     if (mahMatch != null) {
       return trimmed.replaceRange(mahMatch.start, mahMatch.end, '${mahMatch.group(1)}mAh');
+    }
+    // Obsługa zapisu z sufiksem 'p' (np. "8000p" -> "8000mAh" dla pakietów NiMH)
+    final pMatch = RegExp(r'(?:^|(?<=[\s:(]))(\d{3,5})\s*p(?=$|[\s),;])', caseSensitive: false).firstMatch(trimmed);
+    if (pMatch != null) {
+      return trimmed.replaceRange(pMatch.start, pMatch.end, '${pMatch.group(1)}mAh');
+    }
+    final bareNumMatch = RegExp(r'^(\d{3,5})$').firstMatch(trimmed);
+    if (bareNumMatch != null) {
+      return '${bareNumMatch.group(1)}mAh';
     }
     return trimmed;
   }
@@ -729,7 +738,7 @@ class GoogleSyncService {
   String _extractBatteryFromMonthCell(String rawCell) {
     final s = rawCell.trim();
     if (s.isEmpty) return '';
-    // Wartości po ":" np. "X 2026: 8000" lub "8000mAh" lub "4Ah" lub "(4000mAh)"
+    // Wartości po ":" np. "X 2026: 8000p", "X 2026: 8000", "8000mAh", "4Ah", "(4000mAh)"
     final afterColon = s.contains(':') ? s.split(':').last.trim() : s;
     final paren = RegExp(r'\(([^)]+)\)').firstMatch(afterColon);
     final cand = paren != null ? paren.group(1)!.trim() : afterColon;
@@ -739,7 +748,7 @@ class GoogleSyncService {
       final v = double.tryParse(ahMatch.group(1)!.replaceAll(',', '.'));
       if (v != null && v > 0) return '${(v * 1000).round()}mAh';
     }
-    final numMatch = RegExp(r'(\d{3,5})\s*(?:mah)?\b', caseSensitive: false).firstMatch(cand);
+    final numMatch = RegExp(r'(\d{3,5})\s*(?:mah|p)?(?=$|[^0-9A-Za-z])', caseSensitive: false).firstMatch(cand);
     if (numMatch != null) {
       return '${numMatch.group(1)}mAh';
     }
@@ -900,9 +909,19 @@ class GoogleSyncService {
       // Dla opraw JUŻ ZROBIONYCH: uzupełnij Pojemność Bat. z kolumn historycznych i datę ze zdjęcia do Ost.Wym.Bat.
       if (isAlreadyDone) {
         bool touchedDoneRow = false;
-        if (cols.batCapacity != -1 && batCapVal.isEmpty && monthBatCap.isNotEmpty) {
-          _queueCellUpdate(updates, sheetTitle, cols.batCapacity, r, monthBatCap);
+        final normExistingBat = _normalizeBatteryCapacityToMah(batCapVal);
+        final effectiveDoneBat = normExistingBat.isNotEmpty ? normExistingBat : monthBatCap;
+
+        if (cols.batCapacity != -1 && effectiveDoneBat.isNotEmpty && batCapVal != effectiveDoneBat) {
+          _queueCellUpdate(updates, sheetTitle, cols.batCapacity, r, effectiveDoneBat);
           touchedDoneRow = true;
+        }
+        if (cols.batTech != -1) {
+          final curTech = _cellStr(row, cols.batTech);
+          if (curTech.isEmpty && effectiveDoneBat == '8000mAh') {
+            _queueCellUpdate(updates, sheetTitle, cols.batTech, r, 'NiMH');
+            touchedDoneRow = true;
+          }
         }
         if (cols.ostWymBat != -1 && ostBatVal.isEmpty && photoDate.isNotEmpty) {
           _queueCellUpdate(updates, sheetTitle, cols.ostWymBat, r, photoDate);
@@ -911,7 +930,7 @@ class GoogleSyncService {
         if (touchedDoneRow) updatedDoneBatteriesCount++;
       }
 
-      // Wstępne uzupełnienie Model Oprawy w formacie: <SYMBOL>_?_<Szacowana_bateria>_<Pełna_nazwa>
+      // Wstępne uzupełnienie Model Oprawy w formacie: <Szacowana_bateria>_<SYMBOL>_?_<Pełna_nazwa>
       if (cols.lampModel != -1) {
         final curModel = _cellStr(row, cols.lampModel);
         if (curModel.isEmpty) {
@@ -1445,7 +1464,10 @@ class GoogleSyncService {
 
       if (item.hasBattery) {
         final normCap = _normalizeBatteryCapacityToMah(item.batteryCapacity);
-        final cleanTech = item.batteryTech.trim();
+        final rawTech = item.batteryTech.trim();
+        final cleanTech = rawTech.isNotEmpty
+            ? rawTech
+            : (normCap == '8000mAh' ? 'NiMH' : '');
         if (cols.batCapacity != -1 || cols.batTech != -1) {
           writeCell(cols.ostWymBat, targetRow, entryTimestamp);
           if (normCap.isNotEmpty && cols.batCapacity != -1) {

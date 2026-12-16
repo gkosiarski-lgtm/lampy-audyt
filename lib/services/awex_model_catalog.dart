@@ -52,7 +52,23 @@ class AwexModelCatalog {
     caseSensitive: false,
   );
 
-  /// Wyciąga z tekstu z PDF/planu kod z dopiskiem +U jeśli występuje (np. "H1+U", "Y4+U", "Q6")
+  /// Normalizuje pojemność baterii do mAh (obsługuje też "8000p" -> "8000mAh" oraz Ah -> mAh)
+  static String normalizeBatteryToMah(String raw) {
+    final s = raw.trim();
+    if (s.isEmpty) return '';
+    final ahMatch = RegExp(r'^(\d+(?:[.,]\d+)?)\s*ah$', caseSensitive: false).firstMatch(s);
+    if (ahMatch != null) {
+      final v = double.tryParse(ahMatch.group(1)!.replaceAll(',', '.'));
+      if (v != null && v > 0) return '${(v * 1000).round()}mAh';
+    }
+    final numMatch = RegExp(r'^(\d{3,5})\s*(?:mah|p)?$', caseSensitive: false).firstMatch(s);
+    if (numMatch != null) {
+      return '${numMatch.group(1)}mAh';
+    }
+    return s;
+  }
+
+  /// Wyciąga z tekstu z PDF/planu kod z dopiskiem +U jeśli występuje (np. "H1+U", "Y4+U", "Q5")
   static String? extractPlanModelCode(String text) {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return null;
@@ -76,7 +92,11 @@ class AwexModelCatalog {
     return defaultBatteryCapacityByCode[base] ?? '2500mAh';
   }
 
-  /// Sparsowany zapis z kolumny Model Oprawy (np. "Q6_?_4000mAh_Oprawa typu..." lub "Q6_4000mAh_Oprawa typu..." lub "Q6_Oprawa typu...")
+  /// Sparsowany zapis z kolumny Model Oprawy, np.:
+  /// - Nowy format szacunkowy: "8000mAh_Q5_?_Oprawa typu AXNO..."
+  /// - Nowy format potwierdzony: "8000mAh_Q5_Oprawa typu AXNO..."
+  /// - Stary format szacunkowy: "Q5_?_8000mAh_Oprawa typu AXNO..."
+  /// - Stary format potwierdzony: "Q5_8000mAh_Oprawa typu AXNO..." lub "Q5_Oprawa typu AXNO..."
   static ParsedModelEntry parseModelEntry(String raw) {
     final s = raw.trim();
     if (s.isEmpty) {
@@ -88,15 +108,16 @@ class AwexModelCatalog {
       );
     }
 
-    // Wzorzec: <SYMBOL>_?_[<BATERIA>_]<PEŁNA NAZWA>
-    final unverifiedMatch = RegExp(
-      r'^([A-Za-z0-9+\-]+)_\?_(?:(\d{3,5}\s*mAh)_)?(.+)$',
+    // 1. Nowy wzorzec z pojemnością na początku i '?':
+    //    <BATERIA>_<SYMBOL>_?_<PEŁNA NAZWA>
+    final newUnverifiedMatch = RegExp(
+      r'^(\d{3,5}\s*(?:mAh|p)?)_([A-Za-z0-9+\-]+)_\?_(.+)$',
       caseSensitive: false,
     ).firstMatch(s);
-    if (unverifiedMatch != null) {
-      final code = unverifiedMatch.group(1)!.toUpperCase();
-      final bat = (unverifiedMatch.group(2) ?? '').trim();
-      final rest = unverifiedMatch.group(3)!.trim();
+    if (newUnverifiedMatch != null) {
+      final bat = normalizeBatteryToMah(newUnverifiedMatch.group(1)!);
+      final code = newUnverifiedMatch.group(2)!.toUpperCase();
+      final rest = newUnverifiedMatch.group(3)!.trim();
       return ParsedModelEntry(
         code: code,
         isUnverified: true,
@@ -105,15 +126,16 @@ class AwexModelCatalog {
       );
     }
 
-    // Wzorzec zweryfikowany z baterią: <SYMBOL>_<BATERIA>_<PEŁNA NAZWA>
-    final verifiedWithBatMatch = RegExp(
-      r'^([A-Za-z0-9+\-]+)_(\d{3,5}\s*mAh)_(.+)$',
+    // 2. Nowy wzorzec potwierdzony z pojemnością na początku:
+    //    <BATERIA>_<SYMBOL>_<PEŁNA NAZWA>
+    final newVerifiedWithBatMatch = RegExp(
+      r'^(\d{3,5}\s*(?:mAh|p)?)_([A-Za-z0-9+\-]+)_(.+)$',
       caseSensitive: false,
     ).firstMatch(s);
-    if (verifiedWithBatMatch != null) {
-      final code = verifiedWithBatMatch.group(1)!.toUpperCase();
-      final bat = verifiedWithBatMatch.group(2)!.trim();
-      final rest = verifiedWithBatMatch.group(3)!.trim();
+    if (newVerifiedWithBatMatch != null) {
+      final bat = normalizeBatteryToMah(newVerifiedWithBatMatch.group(1)!);
+      final code = newVerifiedWithBatMatch.group(2)!.toUpperCase();
+      final rest = newVerifiedWithBatMatch.group(3)!.trim();
       return ParsedModelEntry(
         code: code,
         isUnverified: false,
@@ -122,7 +144,41 @@ class AwexModelCatalog {
       );
     }
 
-    // Wzorzec: <SYMBOL>_<PEŁNA NAZWA> (bez baterii i bez ?)
+    // 3. Wstecznie kompatybilny wzorzec: <SYMBOL>_?_[<BATERIA>_]<PEŁNA NAZWA>
+    final legacyUnverifiedMatch = RegExp(
+      r'^([A-Za-z0-9+\-]+)_\?_(?:(\d{3,5}\s*(?:mAh|p)?)_)?(.+)$',
+      caseSensitive: false,
+    ).firstMatch(s);
+    if (legacyUnverifiedMatch != null) {
+      final code = legacyUnverifiedMatch.group(1)!.toUpperCase();
+      final bat = normalizeBatteryToMah(legacyUnverifiedMatch.group(2) ?? '');
+      final rest = legacyUnverifiedMatch.group(3)!.trim();
+      return ParsedModelEntry(
+        code: code,
+        isUnverified: true,
+        batteryCapacity: bat,
+        fullName: _resolvePureFullName(code, rest),
+      );
+    }
+
+    // 4. Wstecznie kompatybilny wzorzec: <SYMBOL>_<BATERIA>_<PEŁNA NAZWA>
+    final legacyVerifiedWithBatMatch = RegExp(
+      r'^([A-Za-z0-9+\-]+)_(\d{3,5}\s*(?:mAh|p)?)_(.+)$',
+      caseSensitive: false,
+    ).firstMatch(s);
+    if (legacyVerifiedWithBatMatch != null) {
+      final code = legacyVerifiedWithBatMatch.group(1)!.toUpperCase();
+      final bat = normalizeBatteryToMah(legacyVerifiedWithBatMatch.group(2)!);
+      final rest = legacyVerifiedWithBatMatch.group(3)!.trim();
+      return ParsedModelEntry(
+        code: code,
+        isUnverified: false,
+        batteryCapacity: bat,
+        fullName: _resolvePureFullName(code, rest),
+      );
+    }
+
+    // 5. Wzorzec: <SYMBOL>_<PEŁNA NAZWA> (bez baterii i bez ?)
     final prefixedMatch = RegExp(r'^([A-Za-z0-9+\-]+)_(.+)$').firstMatch(s);
     if (prefixedMatch != null) {
       final candidateCode = prefixedMatch.group(1)!.toUpperCase();
@@ -138,7 +194,7 @@ class AwexModelCatalog {
       }
     }
 
-    // Sam kod z planu (np. "H1+U", "Q6")
+    // 6. Sam kod z planu (np. "H1+U", "Q5")
     final codeOnly = extractPlanModelCode(s);
     if (codeOnly != null && s.length <= 14) {
       return ParsedModelEntry(
@@ -149,7 +205,7 @@ class AwexModelCatalog {
       );
     }
 
-    // Sama pełna nazwa z katalogu
+    // 7. Sama pełna nazwa z katalogu
     for (final entry in codeToFullName.entries) {
       if (entry.value.toLowerCase() == s.toLowerCase()) {
         return ParsedModelEntry(
@@ -192,21 +248,23 @@ class AwexModelCatalog {
     return parsed.fullName;
   }
 
-  /// Format wpisu szacunkowego (niepotwierdzonego): "<SYMBOL>_?_<BATERIA>_<PEŁNA NAZWA>"
+  /// Format wpisu szacunkowego (niepotwierdzonego):
+  /// "<BATERIA>_<SYMBOL>_?_<PEŁNA NAZWA>"
+  /// np. "8000mAh_Q5_?_Oprawa typu AXNO 6W/SE IP65 min. 590lm t=2h nr kat. AXNO/6W/B/2/SE/RU/WH firmy Awex"
   static String formatEstimatedSheetValue({
     required String planCode,
     required String estimatedBattery,
   }) {
     final normCode = planCode.trim().toUpperCase().replaceAll(' ', '');
     final fullName = _resolvePureFullName(normCode, '');
-    final bat = estimatedBattery.trim().isNotEmpty
-        ? estimatedBattery.trim()
-        : defaultBatteryForCode(normCode);
+    final normBat = normalizeBatteryToMah(estimatedBattery);
+    final bat = normBat.isNotEmpty ? normBat : defaultBatteryForCode(normCode);
     if (normCode.isEmpty) return fullName;
-    return '${normCode}_?_${bat}_$fullName';
+    return '${bat}_${normCode}_?_$fullName';
   }
 
-  /// Format wpisu po potwierdzeniu przez operatora: "<SYMBOL>_<BATERIA>_<PEŁNA NAZWA>" (lub "<SYMBOL>_<PEŁNA NAZWA>" jeśli brak baterii)
+  /// Format wpisu po potwierdzeniu przez operatora:
+  /// "<BATERIA>_<SYMBOL>_<PEŁNA NAZWA>" (lub "<SYMBOL>_<PEŁNA NAZWA>" jeśli brak baterii)
   static String formatConfirmedSheetValue({
     required String rawModelInput,
     String? batteryCapacity,
@@ -216,12 +274,11 @@ class AwexModelCatalog {
     final fullName = parsed.fullName.isNotEmpty ? parsed.fullName : rawModelInput.trim();
     if (fullName.isEmpty) return '';
 
-    final bat = (batteryCapacity ?? '').trim().isNotEmpty
-        ? batteryCapacity!.trim()
-        : parsed.batteryCapacity;
+    final normInputBat = normalizeBatteryToMah((batteryCapacity ?? '').trim());
+    final bat = normInputBat.isNotEmpty ? normInputBat : parsed.batteryCapacity;
 
     if (code.isNotEmpty && bat.isNotEmpty) {
-      return '${code}_${bat}_$fullName';
+      return '${bat}_${code}_$fullName';
     }
     if (code.isNotEmpty) {
       return '${code}_$fullName';
