@@ -20,27 +20,9 @@ class AwexModelCatalog {
     'Y4': 'Oprawa typu Helios DS LED 1,2W/SE IP65 t=2h + piktogram nr kat. HDL/1,2W/B/2/SA/RU/OP firmy Awex',
   };
 
-  /// Domyślne pojemności baterii dla kodów (fallback gdy brak danych w arkuszu)
-  static const Map<String, String> defaultBatteryCapacityByCode = {
-    'Q1': '4000mAh',
-    'Q1+HTR20': '4000mAh',
-    'Q2': '4000mAh',
-    'Q5': '4000mAh',
-    'Q5-AT': '4000mAh',
-    'Q6': '4000mAh',
-    'R1': '4000mAh',
-    'H1': '2500mAh',
-    'H3': '2500mAh',
-    'P2': '2500mAh',
-    'P4': '2500mAh',
-    'P4-AT': '2500mAh',
-    'Y2': '1500mAh',
-    'Y3': '1500mAh',
-    'Y3-AT': '1500mAh',
-    'Y4': '1500mAh',
-  };
+  /// Brak wymuszonych, sztucznych pojemności gdy brak danych źródłowych
+  static const Map<String, String> defaultBatteryCapacityByCode = {};
 
-  /// Lista opcji do dropdowna w formacie: "<SYMBOL>_<PEŁNA NAZWA>"
   static final List<String> allPrefixedModelOptions = codeToFullName.entries
       .map((e) => '${e.key}_${e.value}')
       .toList(growable: false);
@@ -52,23 +34,51 @@ class AwexModelCatalog {
     caseSensitive: false,
   );
 
-  /// Normalizuje pojemność baterii do mAh (obsługuje też "8000p" -> "8000mAh" oraz Ah -> mAh)
+  /// Normalizuje pojemność: zachowuje format "8000p mAh" dla wpisów z 'p' (np. "8000p", "8000p mAh"),
+  /// konwertuje Ah -> mAh oraz porządkuje zapisy mAh bez wymyślania wartości.
   static String normalizeBatteryToMah(String raw) {
     final s = raw.trim();
     if (s.isEmpty) return '';
+
+    final pMahMatch = RegExp(r'^(\d{3,5})\s*p\s*(?:mah)?$', caseSensitive: false).firstMatch(s);
+    if (pMahMatch != null) {
+      return '${pMahMatch.group(1)}p mAh';
+    }
+
     final ahMatch = RegExp(r'^(\d+(?:[.,]\d+)?)\s*ah$', caseSensitive: false).firstMatch(s);
     if (ahMatch != null) {
       final v = double.tryParse(ahMatch.group(1)!.replaceAll(',', '.'));
       if (v != null && v > 0) return '${(v * 1000).round()}mAh';
     }
-    final numMatch = RegExp(r'^(\d{3,5})\s*(?:mah|p)?$', caseSensitive: false).firstMatch(s);
-    if (numMatch != null) {
-      return '${numMatch.group(1)}mAh';
+
+    final mahMatch = RegExp(r'^(\d{3,5})\s*mah$', caseSensitive: false).firstMatch(s);
+    if (mahMatch != null) {
+      return '${mahMatch.group(1)}mAh';
     }
+
+    final bareNumMatch = RegExp(r'^(\d{3,5})$').firstMatch(s);
+    if (bareNumMatch != null) {
+      return '${bareNumMatch.group(1)}mAh';
+    }
+
     return s;
   }
 
-  /// Wyciąga z tekstu z PDF/planu kod z dopiskiem +U jeśli występuje (np. "H1+U", "Y4+U", "Q5")
+  /// Wyznacza technologię baterii: 'LiFePO4' jeśli występuje w uwagach, w przeciwnym razie 'NiMH'.
+  static String resolveBatteryTech({String? notes, String? explicitTech}) {
+    final notesText = (notes ?? '').toLowerCase();
+    if (notesText.contains('lifepo4')) {
+      return 'LiFePO4';
+    }
+    final cleanedExplicit = (explicitTech ?? '').trim();
+    if (cleanedExplicit.isNotEmpty) {
+      if (cleanedExplicit.toLowerCase().contains('lifepo4')) return 'LiFePO4';
+      if (cleanedExplicit.toLowerCase().contains('nimh')) return 'NiMH';
+      return cleanedExplicit;
+    }
+    return 'NiMH';
+  }
+
   static String? extractPlanModelCode(String text) {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return null;
@@ -89,14 +99,9 @@ class AwexModelCatalog {
 
   static String defaultBatteryForCode(String planCode) {
     final base = baseCodeFromPlanCode(planCode);
-    return defaultBatteryCapacityByCode[base] ?? '2500mAh';
+    return defaultBatteryCapacityByCode[base] ?? '';
   }
 
-  /// Sparsowany zapis z kolumny Model Oprawy, np.:
-  /// - Nowy format szacunkowy: "8000mAh_Q5_?_Oprawa typu AXNO..."
-  /// - Nowy format potwierdzony: "8000mAh_Q5_Oprawa typu AXNO..."
-  /// - Stary format szacunkowy: "Q5_?_8000mAh_Oprawa typu AXNO..."
-  /// - Stary format potwierdzony: "Q5_8000mAh_Oprawa typu AXNO..." lub "Q5_Oprawa typu AXNO..."
   static ParsedModelEntry parseModelEntry(String raw) {
     final s = raw.trim();
     if (s.isEmpty) {
@@ -108,10 +113,8 @@ class AwexModelCatalog {
       );
     }
 
-    // 1. Nowy wzorzec z pojemnością na początku i '?':
-    //    <BATERIA>_<SYMBOL>_?_<PEŁNA NAZWA>
     final newUnverifiedMatch = RegExp(
-      r'^(\d{3,5}\s*(?:mAh|p)?)_([A-Za-z0-9+\-]+)_\?_(.+)$',
+      r'^(\d{3,5}\s*(?:p\s*mah|mah|p))_([A-Za-z0-9+\-]+)_\?_(.+)$',
       caseSensitive: false,
     ).firstMatch(s);
     if (newUnverifiedMatch != null) {
@@ -126,10 +129,8 @@ class AwexModelCatalog {
       );
     }
 
-    // 2. Nowy wzorzec potwierdzony z pojemnością na początku:
-    //    <BATERIA>_<SYMBOL>_<PEŁNA NAZWA>
     final newVerifiedWithBatMatch = RegExp(
-      r'^(\d{3,5}\s*(?:mAh|p)?)_([A-Za-z0-9+\-]+)_(.+)$',
+      r'^(\d{3,5}\s*(?:p\s*mah|mah|p))_([A-Za-z0-9+\-]+)_(.+)$',
       caseSensitive: false,
     ).firstMatch(s);
     if (newVerifiedWithBatMatch != null) {
@@ -144,9 +145,8 @@ class AwexModelCatalog {
       );
     }
 
-    // 3. Wstecznie kompatybilny wzorzec: <SYMBOL>_?_[<BATERIA>_]<PEŁNA NAZWA>
     final legacyUnverifiedMatch = RegExp(
-      r'^([A-Za-z0-9+\-]+)_\?_(?:(\d{3,5}\s*(?:mAh|p)?)_)?(.+)$',
+      r'^([A-Za-z0-9+\-]+)_\?_(?:(\d{3,5}\s*(?:p\s*mah|mah|p))_)?(.+)$',
       caseSensitive: false,
     ).firstMatch(s);
     if (legacyUnverifiedMatch != null) {
@@ -161,9 +161,8 @@ class AwexModelCatalog {
       );
     }
 
-    // 4. Wstecznie kompatybilny wzorzec: <SYMBOL>_<BATERIA>_<PEŁNA NAZWA>
     final legacyVerifiedWithBatMatch = RegExp(
-      r'^([A-Za-z0-9+\-]+)_(\d{3,5}\s*(?:mAh|p)?)_(.+)$',
+      r'^([A-Za-z0-9+\-]+)_(\d{3,5}\s*(?:p\s*mah|mah|p))_(.+)$',
       caseSensitive: false,
     ).firstMatch(s);
     if (legacyVerifiedWithBatMatch != null) {
@@ -178,7 +177,6 @@ class AwexModelCatalog {
       );
     }
 
-    // 5. Wzorzec: <SYMBOL>_<PEŁNA NAZWA> (bez baterii i bez ?)
     final prefixedMatch = RegExp(r'^([A-Za-z0-9+\-]+)_(.+)$').firstMatch(s);
     if (prefixedMatch != null) {
       final candidateCode = prefixedMatch.group(1)!.toUpperCase();
@@ -194,7 +192,6 @@ class AwexModelCatalog {
       }
     }
 
-    // 6. Sam kod z planu (np. "H1+U", "Q5")
     final codeOnly = extractPlanModelCode(s);
     if (codeOnly != null && s.length <= 14) {
       return ParsedModelEntry(
@@ -205,7 +202,6 @@ class AwexModelCatalog {
       );
     }
 
-    // 7. Sama pełna nazwa z katalogu
     for (final entry in codeToFullName.entries) {
       if (entry.value.toLowerCase() == s.toLowerCase()) {
         return ParsedModelEntry(
@@ -238,7 +234,6 @@ class AwexModelCatalog {
     return fallbackName.trim();
   }
 
-  /// Format do dropdowna / pola roboczego w UI: "<SYMBOL>_<PEŁNA NAZWA>"
   static String toPrefixedDisplay(String raw) {
     final parsed = parseModelEntry(raw);
     if (parsed.fullName.isEmpty) return raw.trim();
@@ -248,9 +243,6 @@ class AwexModelCatalog {
     return parsed.fullName;
   }
 
-  /// Format wpisu szacunkowego (niepotwierdzonego):
-  /// "<BATERIA>_<SYMBOL>_?_<PEŁNA NAZWA>"
-  /// np. "8000mAh_Q5_?_Oprawa typu AXNO 6W/SE IP65 min. 590lm t=2h nr kat. AXNO/6W/B/2/SE/RU/WH firmy Awex"
   static String formatEstimatedSheetValue({
     required String planCode,
     required String estimatedBattery,
@@ -260,11 +252,10 @@ class AwexModelCatalog {
     final normBat = normalizeBatteryToMah(estimatedBattery);
     final bat = normBat.isNotEmpty ? normBat : defaultBatteryForCode(normCode);
     if (normCode.isEmpty) return fullName;
+    if (bat.isEmpty) return '${normCode}_?_$fullName';
     return '${bat}_${normCode}_?_$fullName';
   }
 
-  /// Format wpisu po potwierdzeniu przez operatora:
-  /// "<BATERIA>_<SYMBOL>_<PEŁNA NAZWA>" (lub "<SYMBOL>_<PEŁNA NAZWA>" jeśli brak baterii)
   static String formatConfirmedSheetValue({
     required String rawModelInput,
     String? batteryCapacity,
@@ -286,7 +277,6 @@ class AwexModelCatalog {
     return fullName;
   }
 
-  /// Kompatybilność wsteczna: zwraca format "<SYMBOL>_<PEŁNA NAZWA>"
   static String resolveFullModelName(String rawOrCode) {
     return toPrefixedDisplay(rawOrCode);
   }
