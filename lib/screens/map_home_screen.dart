@@ -1137,28 +1137,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       final existingUnderTap = _hitTestPin(tapX, tapY);
       if (existingUnderTap != null) {
         if (!mounted) return;
-        final editExisting = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('Wskazano istniejącą oprawę'),
-            content: Text(
-              'W tym miejscu znajduje się już oprawa ${existingUnderTap.displayId}. '
-              'Czy chcesz edytować istniejącą oprawę?',
-            ),
-            actions: [
-              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Nie, wskażę inne miejsce')),
-              ElevatedButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Tak, edytuj')),
-            ],
-          ),
+        setState(() => _pendingRelocateBaseId = null);
+        await _openLampActionSheet(
+          existingUnderTap,
+          prefilledScannedId: targetId,
+          initialComment: 'Podmiana / przeniesienie na miejsce ${existingUnderTap.displayId}',
+          forceSaveCoords: true,
         );
-        if (editExisting == true) {
-          setState(() => _pendingRelocateBaseId = null);
-          await _openLampActionSheet(
-            existingUnderTap,
-            prefilledScannedId: targetId,
-            forceSaveCoords: true,
-          );
-        }
         return;
       }
 
