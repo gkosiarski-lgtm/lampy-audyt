@@ -174,6 +174,8 @@ class GoogleSyncService {
   static const String _kLastErrorKey = 'last_sync_error_log';
   static const String _kAuthorCustomKey = 'author_custom_override';
   static const String _kSheetRowCountsKey = 'sheet_id_row_counts_json';
+  static const String _kServerClientId =
+      '762203038449-61em8ts6906pm5qj0nujrq544jgfc6qu.apps.googleusercontent.com';
 
   static Future<void> saveLastError(String text) async {
     final prefs = await SharedPreferences.getInstance();
@@ -195,7 +197,7 @@ class GoogleSyncService {
     await prefs.setString(_kSheetRowCountsKey, jsonEncode(counts));
   }
 
-  static Future<Map<String, int>> getSheetRowCounts() async {
+  static Future> getSheetRowCounts() async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_kSheetRowCountsKey) ?? '';
     if (raw.isEmpty) return <String, int>{};
@@ -342,6 +344,7 @@ class GoogleSyncService {
   }
 
   final GoogleSignIn _googleSignIn = GoogleSignIn(
+    serverClientId: _kServerClientId,
     scopes: [
       drive.DriveApi.driveScope,
       sheets.SheetsApi.spreadsheetsScope,
@@ -755,12 +758,6 @@ class GoogleSyncService {
     return '';
   }
 
-  /// Wstępna inwentaryzacja arkusza Google Sheets:
-  /// 1. Uzupełnia puste 'Model Oprawy' w formacie: <SYMBOL>_?_<Szacowana_bateria>_<Pełna_nazwa>
-  ///    (szacując pojemność na podstawie dotychczasowych wpisów dla danego modelu w arkuszu).
-  /// 2. Dla opraw JUŻ ZROBIONYCH wpisuje 'Pojemność Bat.' z kolumn historycznych (IX-XII 2026)
-  ///    oraz przepisuje oryginalną datę i godzinę ze zdjęcia w linku do 'Ost.Wym.Bat.' (nie psując linku).
-  /// 3. Dla opraw NIEZROBIONYCH pozostawia 'Pojemność Bat.' pustą (do łatwego filtrowania zakupów).
   Future<String> prefillInventoryModelsAndHistoryInSheet() async {
     final prefs = await SharedPreferences.getInstance();
     final spreadsheetId = prefs.getString('base_excel_id')?.trim() ?? '';
@@ -870,7 +867,6 @@ class GoogleSyncService {
       final delDate = cols.deletedLamps != -1 ? _cellStr(row, cols.deletedLamps) : '';
       if (delDate.isNotEmpty) continue;
 
-      // Nazwa rysunku (jeśli brak)
       if (cols.drawingName != -1) {
         final curPdf = _cellStr(row, cols.drawingName);
         if (curPdf.isEmpty) {
@@ -906,7 +902,6 @@ class GoogleSyncService {
           monthBatCap.isNotEmpty ||
           rawPhotoCell.isNotEmpty;
 
-      // Dla opraw JUŻ ZROBIONYCH: uzupełnij Pojemność Bat. z kolumn historycznych i datę ze zdjęcia do Ost.Wym.Bat.
       if (isAlreadyDone) {
         bool touchedDoneRow = false;
         final normExistingBat = _normalizeBatteryCapacityToMah(batCapVal);
@@ -930,7 +925,6 @@ class GoogleSyncService {
         if (touchedDoneRow) updatedDoneBatteriesCount++;
       }
 
-      // Wstępne uzupełnienie Model Oprawy w formacie: <Szacowana_bateria>_<SYMBOL>_?_<Pełna_nazwa>
       if (cols.lampModel != -1) {
         final curModel = _cellStr(row, cols.lampModel);
         if (curModel.isEmpty) {
@@ -1495,7 +1489,6 @@ class GoogleSyncService {
             ? sheetPhotoUrl
             : _extractUrlFromCell(item.existingPhotoDriveUrl);
         if (existingUrl.isNotEmpty) {
-          // Zachowaj oryginalny link i oryginalną etykietę daty ze zdjęcia (nie nadpisuj datą edycji)
           final existingLabel = _extractLabelFromCell(rawExistingCell);
           final preservedLabel = existingLabel.isNotEmpty
               ? existingLabel
