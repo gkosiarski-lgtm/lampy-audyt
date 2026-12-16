@@ -30,30 +30,23 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Restore Android debug keystore cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: android-debug-keystore-v3
-
-      - name: Create deterministic keystore if not cached
+      - name: Restore fixed Android keystore from secret
         run: |
+          set -e
           mkdir -p ~/.android
           RAW_B64="${{ secrets.ANDROID_KEYSTORE_BASE64 }}"
-          CLEAN_B64=$(printf '\%s' "$RAW_B64" | tr -d '[:space:]')
-          if [ -n "$CLEAN_B64" ] && printf '\%s' "$CLEAN_B64" | base64 -d > ~/.android/debug.keystore 2>/dev/null && [ -s ~/.android/debug.keystore ]; then
-            echo "Użyto debug.keystore z sekretu ANDROID_KEYSTORE_BASE64."
-          else
-            rm -f ~/.android/debug.keystore
+          CLEAN_B64=$(printf '%s' "$RAW_B64" | tr -d '[:space:]')
+          if [ -z "$CLEAN_B64" ]; then
+            echo "BŁĄD: Brak sekretu ANDROID_KEYSTORE_BASE64 w repozytorium."
+            exit 1
           fi
-          if [ ! -f ~/.android/debug.keystore ]; then
-            keytool -genkey -v -keystore ~/.android/debug.keystore \
-              -storepass android -alias androiddebugkey -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=LampyAudytFixed,O=LoginetIT,C=PL"
+          printf '%s' "$CLEAN_B64" | base64 -d > ~/.android/debug.keystore
+          if [ ! -s ~/.android/debug.keystore ]; then
+            echo "BŁĄD: Zdekodowany plik debug.keystore jest pusty."
+            exit 1
           fi
-          echo "=== ODCISK KEYSTORE (dodaj SHA1 w Google Cloud OAuth dla pl.loginet.lampy) ==="
-          keytool -list -v -keystore ~/.android/debug.keystore -storepass android || true
+          echo "=== ODCISK STAŁEGO KEYSTORE (dodaj SHA1 w Google Cloud OAuth dla pl.loginet.lampy) ==="
+          keytool -list -v -keystore ~/.android/debug.keystore -storepass android | grep -i -E "Alias|SHA1:|SHA256:" || true
 
       - name: Generate fresh Flutter Android project
         run: |
