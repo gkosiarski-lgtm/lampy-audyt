@@ -25,6 +25,14 @@ class PdfIndexerService {
   static const double defaultOffsetX = 7.0;
   static const double defaultOffsetY = -13.0;
 
+  static double _median(List<double> values) {
+    if (values.isEmpty) return 0.0;
+    final sorted = List<double>.from(values)..sort();
+    final mid = sorted.length ~/ 2;
+    if (sorted.length.isOdd) return sorted[mid];
+    return (sorted[mid - 1] + sorted[mid]) / 2.0;
+  }
+
   static String? _extractModelLabel(String text) {
     return AwexModelCatalog.extractPlanModelCode(text);
   }
@@ -156,11 +164,16 @@ class PdfIndexerService {
 
           String resolvedModel = _extractModelLabel(rawTxt) ?? lineModel ?? '';
           if (resolvedModel.isEmpty && modelTokens.isNotEmpty) {
-            double bestDist = 120.0;
+            double bestScore = 75.0;
             for (final tok in modelTokens) {
-              final d = sqrt(pow(tok.cx - rawCx, 2) + pow(tok.cy - rawCy, 2));
-              if (d < bestDist) {
-                bestDist = d;
+              final dx = (tok.cx - rawCx).abs();
+              final dy = tok.cy - rawCy; // ujemne = nad tekstem oprawy (np. Q1 nad 00-15-...)
+              // Preferuj etykiety bezpośrednio nad lub blisko w poziomie nad etykietą oprawy
+              final double weightedDist = (dy <= 8.0 && dy >= -65.0 && dx <= 45.0)
+                  ? sqrt(pow(dx * 0.6, 2) + pow(dy * 0.5, 2))
+                  : sqrt(pow(dx, 2) + pow(dy, 2));
+              if (weightedDist < bestScore) {
+                bestScore = weightedDist;
                 resolvedModel = tok.model;
               }
             }
