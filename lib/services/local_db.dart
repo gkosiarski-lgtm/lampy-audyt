@@ -22,7 +22,7 @@ class LocalDb {
     final path = join(dbPath, filePath);
     return await openDatabase(
       path,
-      version: 3,
+      version: 4,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
     );
@@ -40,6 +40,10 @@ class LocalDb {
       await _addColumnIfMissing(db, 'lamp_pins', 'detected_model', 'TEXT');
       await _addColumnIfMissing(db, 'lamp_statuses', 'lamp_model', 'TEXT');
       await _addColumnIfMissing(db, 'sync_queue', 'lamp_model', 'TEXT');
+    }
+    if (oldVersion < 4) {
+      await _addColumnIfMissing(db, 'sync_queue', 'existing_photo_drive_url', 'TEXT');
+      await _addColumnIfMissing(db, 'sync_queue', 'existing_module_photo_drive_url', 'TEXT');
     }
   }
 
@@ -117,9 +121,11 @@ class LocalDb {
         photo_local_path TEXT,
         photo_file_name TEXT,
         photo_taken_at TEXT,
+        existing_photo_drive_url TEXT,
         module_photo_local_path TEXT,
         module_photo_file_name TEXT,
         module_photo_taken_at TEXT,
+        existing_module_photo_drive_url TEXT,
         is_out_of_base INTEGER NOT NULL DEFAULT 0,
         has_relocated_coords INTEGER NOT NULL DEFAULT 0,
         coords_entry TEXT,

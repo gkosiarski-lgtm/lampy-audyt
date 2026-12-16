@@ -12,6 +12,7 @@ import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/lamp_record.dart';
 import 'id_utils.dart';
+import 'awex_model_catalog.dart';
 import 'local_db.dart';
 
 class DriveItemInfo {
@@ -725,6 +726,229 @@ class GoogleSyncService {
     return 'Zaktualizowano nazwę rysunku i model oprawy dla $updatedRows wierszy w "$sheetName" ($sheetTitle).';
   }
 
+  String _extractBatteryFromMonthCell(String rawCell) {
+    final s = rawCell.trim();
+    if (s.isEmpty) return '';
+    // Wartości po ":" np. "X 2026: 8000" lub "8000mAh" lub "4Ah" lub "(4000mAh)"
+    final afterColon = s.contains(':') ? s.split(':').last.trim() : s;
+    final paren = RegExp(r'\(([^)]+)\)').firstMatch(afterColon);
+    final cand = paren != null ? paren.group(1)!.trim() : afterColon;
+
+    final ahMatch = RegExp(r'(\d+(?:[.,]\d+)?)\s*ah\b', caseSensitive: false).firstMatch(cand);
+    if (ahMatch != null && !cand.toLowerCase().contains('mah')) {
+      final v = double.tryParse(ahMatch.group(1)!.replaceAll(',', '.'));
+      if (v != null && v > 0) return '${(v * 1000).round()}mAh';
+    }
+    final numMatch = RegExp(r'(\d{3,5})\s*(?:mah)?\b', caseSensitive: false).firstMatch(cand);
+    if (numMatch != null) {
+      return '${numMatch.group(1)}mAh';
+    }
+    return '';
+  }
+
+  /// Wstępna inwentaryzacja arkusza Google Sheets:
+  /// 1. Uzupełnia puste 'Model Oprawy' w formacie: <SYMBOL>_?_<Szacowana_bateria>_<Pełna_nazwa>
+  ///    (szacując pojemność na podstawie dotychczasowych wpisów dla danego modelu w arkuszu).
+  /// 2. Dla opraw JUŻ ZROBIONYCH wpisuje 'Pojemność Bat.' z kolumn historycznych (IX-XII 2026)
+  ///    oraz przepisuje oryginalną datę i godzinę ze zdjęcia w linku do 'Ost.Wym.Bat.' (nie psując linku).
+  /// 3. Dla opraw NIEZROBIONYCH pozostawia 'Pojemność Bat.' pustą (do łatwego filtrowania zakupów).
+  Future<String> prefillInventoryModelsAndHistoryInSheet() async {
+    final prefs = await SharedPreferences.getInstance();
+    final spreadsheetId = prefs.getString('base_excel_id')?.trim() ?? '';
+    if (spreadsheetId.isEmpty) {
+      throw Exception('Wybierz arkusz Google Sheets w Ustawieniach.');
+    }
+
+    final allPins = await LocalDb.instance.getAllPins();
+    if (allPins.isEmpty) {
+      throw Exception('Brak zaindeksowanych rzutów PDF. Najpierw wczytaj pliki PDF w Ustawieniach.');
+    }
+
+    final Map<String, String> idToPdf = {};
+    final Map<String, String> idToPlanCode = {};
+    for (final pin in allPins) {
+      final normRaw = IdUtils.normalizeRaw(pin.rawId);
+      final code = pin.detectedModel.trim();
+      if (normRaw.isNotEmpty) {
+        idToPdf[normRaw] = pin.pdfName;
+        if (code.isNotEmpty) idToPlanCode[normRaw] = code;
+      }
+      if (_isValidNewActualId(pin.currentId)) {
+        final normCur = IdUtils.normalizeRaw(pin.currentId);
+        if (normCur.isNotEmpty) {
+          idToPdf[normCur] = pin.pdfName;
+          if (code.isNotEmpty) idToPlanCode[normCur] = code;
+        }
+      }
+    }
+
+    final sheetsApi = await _getSheetsApi();
+    final sheetTitle = await _resolveFirstSheetTitle(sheetsApi, spreadsheetId);
+    final rows = await _fetchSheetGrid(sheetsApi, spreadsheetId, sheetTitle, valueRenderOption: 'FORMULA');
+    if (rows.isEmpty) {
+      throw Exception('Arkusz Google Sheets jest pusty.');
+    }
+
+    final cols = _SheetColumns.resolve(rows.first);
+
+    // Przebieg 1: zbierz statystyki pojemności baterii per kod modelu z już zrobionych opraw w arkuszu
+    final Map<String, Map<String, int>> capFreqByBaseCode = {};
+    for (int r = 1; r < rows.length; r++) {
+      final row = rows[r];
+      final oldVal = cols.oldNumber != -1 ? _cellStr(row, cols.oldNumber) : '';
+      final actVal = cols.actualNumber != -1 ? _cellStr(row, cols.actualNumber) : '';
+      final normAct = _isValidNewActualId(actVal) ? IdUtils.normalizeRaw(actVal) : '';
+      final normOld = oldVal.isNotEmpty ? IdUtils.normalizeRaw(oldVal) : '';
+
+      final existingModel = cols.lampModel != -1 ? _cellStr(row, cols.lampModel) : '';
+      final parsedModel = AwexModelCatalog.parseModelEntry(existingModel);
+      final planCode = parsedModel.code.isNotEmpty
+          ? parsedModel.code
+          : ((normAct.isNotEmpty ? idToPlanCode[normAct] : null) ??
+              (normOld.isNotEmpty ? idToPlanCode[normOld] : null) ??
+              '');
+      if (planCode.isEmpty) continue;
+      final baseCode = AwexModelCatalog.baseCodeFromPlanCode(planCode);
+
+      String histCap = cols.batCapacity != -1
+          ? _normalizeBatteryCapacityToMah(_cellStr(row, cols.batCapacity))
+          : '';
+      if (histCap.isEmpty) {
+        for (int i = cols.monthCols.length - 1; i >= 0; i--) {
+          final extracted = _extractBatteryFromMonthCell(_cellStr(row, cols.monthCols[i]));
+          if (extracted.isNotEmpty) {
+            histCap = extracted;
+            break;
+          }
+        }
+      }
+      if (histCap.isNotEmpty) {
+        final freqMap = capFreqByBaseCode.putIfAbsent(baseCode, () => <String, int>{});
+        freqMap[histCap] = (freqMap[histCap] ?? 0) + 1;
+      }
+    }
+
+    String estimatedBatteryForPlanCode(String planCode) {
+      final baseCode = AwexModelCatalog.baseCodeFromPlanCode(planCode);
+      final freqMap = capFreqByBaseCode[baseCode];
+      if (freqMap != null && freqMap.isNotEmpty) {
+        String bestCap = '';
+        int bestCnt = -1;
+        freqMap.forEach((cap, cnt) {
+          if (cnt > bestCnt) {
+            bestCnt = cnt;
+            bestCap = cap;
+          }
+        });
+        if (bestCap.isNotEmpty) return bestCap;
+      }
+      return AwexModelCatalog.defaultBatteryForCode(planCode);
+    }
+
+    // Przebieg 2: uzupełnij puste modele (z '?'), pojemności i daty ze zdjęć dla zrobionych opraw
+    final List<sheets.ValueRange> updates = [];
+    int prefilledModelsCount = 0;
+    int updatedDoneBatteriesCount = 0;
+
+    for (int r = 1; r < rows.length; r++) {
+      final row = rows[r];
+      final oldVal = cols.oldNumber != -1 ? _cellStr(row, cols.oldNumber) : '';
+      final actVal = cols.actualNumber != -1 ? _cellStr(row, cols.actualNumber) : '';
+      final normAct = _isValidNewActualId(actVal) ? IdUtils.normalizeRaw(actVal) : '';
+      final normOld = oldVal.isNotEmpty ? IdUtils.normalizeRaw(oldVal) : '';
+      if (normAct.isEmpty && normOld.isEmpty) continue;
+
+      final delDate = cols.deletedLamps != -1 ? _cellStr(row, cols.deletedLamps) : '';
+      if (delDate.isNotEmpty) continue;
+
+      // Nazwa rysunku (jeśli brak)
+      if (cols.drawingName != -1) {
+        final curPdf = _cellStr(row, cols.drawingName);
+        if (curPdf.isEmpty) {
+          final matchedPdf = (normAct.isNotEmpty ? idToPdf[normAct] : null) ??
+              (normOld.isNotEmpty ? idToPdf[normOld] : null);
+          if (matchedPdf != null && matchedPdf.isNotEmpty) {
+            _queueCellUpdate(updates, sheetTitle, cols.drawingName, r, matchedPdf);
+          }
+        }
+      }
+
+      final rawPhotoCell = cols.photoUrl != -1 ? _cellStr(row, cols.photoUrl) : '';
+      final photoLabel = _extractLabelFromCell(rawPhotoCell);
+      final photoUrl = _extractUrlFromCell(rawPhotoCell);
+      final photoDate = extractHumanDateTimeFromText(photoLabel).isNotEmpty
+          ? extractHumanDateTimeFromText(photoLabel)
+          : extractHumanDateTimeFromText(photoUrl);
+
+      final ostBatVal = cols.ostWymBat != -1 ? _cellStr(row, cols.ostWymBat) : '';
+      final batCapVal = cols.batCapacity != -1 ? _cellStr(row, cols.batCapacity) : '';
+
+      String monthBatCap = '';
+      for (int i = cols.monthCols.length - 1; i >= 0; i--) {
+        final extracted = _extractBatteryFromMonthCell(_cellStr(row, cols.monthCols[i]));
+        if (extracted.isNotEmpty) {
+          monthBatCap = extracted;
+          break;
+        }
+      }
+
+      final bool isAlreadyDone = ostBatVal.isNotEmpty ||
+          batCapVal.isNotEmpty ||
+          monthBatCap.isNotEmpty ||
+          rawPhotoCell.isNotEmpty;
+
+      // Dla opraw JUŻ ZROBIONYCH: uzupełnij Pojemność Bat. z kolumn historycznych i datę ze zdjęcia do Ost.Wym.Bat.
+      if (isAlreadyDone) {
+        bool touchedDoneRow = false;
+        if (cols.batCapacity != -1 && batCapVal.isEmpty && monthBatCap.isNotEmpty) {
+          _queueCellUpdate(updates, sheetTitle, cols.batCapacity, r, monthBatCap);
+          touchedDoneRow = true;
+        }
+        if (cols.ostWymBat != -1 && ostBatVal.isEmpty && photoDate.isNotEmpty) {
+          _queueCellUpdate(updates, sheetTitle, cols.ostWymBat, r, photoDate);
+          touchedDoneRow = true;
+        }
+        if (touchedDoneRow) updatedDoneBatteriesCount++;
+      }
+
+      // Wstępne uzupełnienie Model Oprawy w formacie: <SYMBOL>_?_<Szacowana_bateria>_<Pełna_nazwa>
+      if (cols.lampModel != -1) {
+        final curModel = _cellStr(row, cols.lampModel);
+        if (curModel.isEmpty) {
+          final matchedCode = (normAct.isNotEmpty ? idToPlanCode[normAct] : null) ??
+              (normOld.isNotEmpty ? idToPlanCode[normOld] : null) ??
+              '';
+          if (matchedCode.isNotEmpty) {
+            final estBat = estimatedBatteryForPlanCode(matchedCode);
+            final formattedEst = AwexModelCatalog.formatEstimatedSheetValue(
+              planCode: matchedCode,
+              estimatedBattery: estBat,
+            );
+            if (formattedEst.isNotEmpty) {
+              _queueCellUpdate(updates, sheetTitle, cols.lampModel, r, formattedEst);
+              prefilledModelsCount++;
+            }
+          }
+        }
+      }
+    }
+
+    if (updates.isNotEmpty) {
+      await sheetsApi.spreadsheets.values.batchUpdate(
+        sheets.BatchUpdateValuesRequest(
+          valueInputOption: 'USER_ENTERED',
+          data: updates,
+        ),
+        spreadsheetId,
+      );
+    }
+
+    final sheetName = prefs.getString('base_excel_name') ?? 'Google Sheets';
+    return 'Wstępna inwentaryzacja "$sheetName" ($sheetTitle) zakończona:\n'
+        '• Wstępnie uzupełniono model z "?" dla $prefilledModelsCount opraw.\n'
+        '• Uzupełniono pojemność z historii / datę ze zdjęcia dla $updatedDoneBatteriesCount zrobionych opraw.';
+  }
+
   Future<String> pullSheetStateToLocal() async {
     final prefs = await SharedPreferences.getInstance();
     final spreadsheetId = prefs.getString('base_excel_id')?.trim() ?? '';
@@ -1201,12 +1425,20 @@ class GoogleSyncService {
           if (uploadedModulePhotoUrl.isNotEmpty) {
             writeCell(cols.modulePhoto, targetRow, _formatHyperlinkFormula(uploadedModulePhotoUrl, modTimestamp));
           } else {
-            final existingUrl = _extractUrlFromCell(_cellStr(rowBuf, cols.modulePhoto));
-            writeCell(
-              cols.modulePhoto,
-              targetRow,
-              existingUrl.isNotEmpty ? _formatHyperlinkFormula(existingUrl, modTimestamp) : modTimestamp,
-            );
+            final sheetModUrl = _extractUrlFromCell(_cellStr(rowBuf, cols.modulePhoto));
+            final existingUrl = sheetModUrl.isNotEmpty
+                ? sheetModUrl
+                : _extractUrlFromCell(item.existingModulePhotoDriveUrl);
+            if (existingUrl.isNotEmpty) {
+              final existingLabel = _extractLabelFromCell(_cellStr(rowBuf, cols.modulePhoto));
+              writeCell(
+                cols.modulePhoto,
+                targetRow,
+                _formatHyperlinkFormula(existingUrl, existingLabel.isNotEmpty ? existingLabel : modTimestamp),
+              );
+            } else if (_cellStr(rowBuf, cols.modulePhoto).isEmpty) {
+              writeCell(cols.modulePhoto, targetRow, modTimestamp);
+            }
           }
         }
       }
@@ -1232,16 +1464,25 @@ class GoogleSyncService {
       }
 
       final bool hasLampPhoto = uploadedPhotoUrl.isNotEmpty || localPhotoPath.isNotEmpty;
-      if (hasLampPhoto || !item.hasModule || cols.modulePhoto == -1) {
-        if (uploadedPhotoUrl.isNotEmpty) {
-          writeCell(cols.photoUrl, targetRow, _formatHyperlinkFormula(uploadedPhotoUrl, entryTimestamp));
-        } else {
-          final existingUrl = _extractUrlFromCell(_cellStr(rowBuf, cols.photoUrl));
-          writeCell(
-            cols.photoUrl,
-            targetRow,
-            existingUrl.isNotEmpty ? _formatHyperlinkFormula(existingUrl, entryTimestamp) : entryTimestamp,
-          );
+      if (uploadedPhotoUrl.isNotEmpty) {
+        writeCell(cols.photoUrl, targetRow, _formatHyperlinkFormula(uploadedPhotoUrl, entryTimestamp));
+      } else {
+        final rawExistingCell = _cellStr(rowBuf, cols.photoUrl);
+        final sheetPhotoUrl = _extractUrlFromCell(rawExistingCell);
+        final existingUrl = sheetPhotoUrl.isNotEmpty
+            ? sheetPhotoUrl
+            : _extractUrlFromCell(item.existingPhotoDriveUrl);
+        if (existingUrl.isNotEmpty) {
+          // Zachowaj oryginalny link i oryginalną etykietę daty ze zdjęcia (nie nadpisuj datą edycji)
+          final existingLabel = _extractLabelFromCell(rawExistingCell);
+          final preservedLabel = existingLabel.isNotEmpty
+              ? existingLabel
+              : (extractHumanDateTimeFromText(item.existingPhotoDriveUrl).isNotEmpty
+                  ? extractHumanDateTimeFromText(item.existingPhotoDriveUrl)
+                  : entryTimestamp);
+          writeCell(cols.photoUrl, targetRow, _formatHyperlinkFormula(existingUrl, preservedLabel));
+        } else if (hasLampPhoto && rawExistingCell.isEmpty) {
+          writeCell(cols.photoUrl, targetRow, entryTimestamp);
         }
       }
 
