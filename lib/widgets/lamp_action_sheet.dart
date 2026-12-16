@@ -145,6 +145,8 @@ class _LampActionSheetState extends State<LampActionSheet> {
   bool _saving = false;
   bool _hasDirtyEdits = false;
   late bool _isSavedInDb;
+  bool _isModelUnverified = false;
+  String _estimatedModelBattery = '';
 
   static const List<String> _defaultBatCaps = [
     '1500mAh',
@@ -270,14 +272,26 @@ class _LampActionSheetState extends State<LampActionSheet> {
     final initialBatCap = _normalizeBatteryCapOption(st?.batteryCapacity);
     _currentIdCtrl = TextEditingController(text: initialCurrent);
     final pinCode = widget.pin.detectedModel.trim();
-    final pinFullModel = pinCode.isNotEmpty
-        ? AwexModelCatalog.resolveFullModelName(pinCode)
+    final pinPrefixedModel = pinCode.isNotEmpty
+        ? AwexModelCatalog.toPrefixedDisplay(pinCode)
         : '';
-    final initialModel = (st?.lampModel.trim().isNotEmpty == true)
-        ? AwexModelCatalog.resolveFullModelName(st!.lampModel.trim())
-        : pinFullModel;
+
+    final rawSavedModel = st?.lampModel.trim() ?? '';
+    final parsedSaved = AwexModelCatalog.parseModelEntry(rawSavedModel);
+    final String initialModel;
+    if (rawSavedModel.isNotEmpty) {
+      initialModel = AwexModelCatalog.toPrefixedDisplay(rawSavedModel);
+      _isModelUnverified = parsedSaved.isUnverified;
+      _estimatedModelBattery = parsedSaved.batteryCapacity;
+    } else {
+      initialModel = pinPrefixedModel;
+      _isModelUnverified = pinPrefixedModel.isNotEmpty;
+      _estimatedModelBattery = pinCode.isNotEmpty
+          ? AwexModelCatalog.defaultBatteryForCode(pinCode)
+          : '';
+    }
     _modelCtrl = TextEditingController(text: initialModel);
-    _mapSuggestedModel = pinFullModel;
+    _mapSuggestedModel = initialModel.isNotEmpty ? initialModel : pinPrefixedModel;
     _batCapCtrl = TextEditingController(
       text: initialBatCap.isNotEmpty ? initialBatCap : (st?.batteryCapacity ?? '').trim(),
     );
@@ -371,7 +385,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
   String _normalizeLampModelOption(String? raw) {
     final clean = (raw ?? '').trim();
     if (clean.isEmpty) return '';
-    return AwexModelCatalog.resolveFullModelName(clean);
+    return AwexModelCatalog.toPrefixedDisplay(clean);
   }
 
   Future<void> _loadPrefsAndHistory(
@@ -388,18 +402,21 @@ class _LampActionSheetState extends State<LampActionSheet> {
 
     final collectedModels = <String>[
       if (widget.pin.detectedModel.trim().isNotEmpty)
-        AwexModelCatalog.resolveFullModelName(widget.pin.detectedModel.trim()),
+        AwexModelCatalog.toPrefixedDisplay(widget.pin.detectedModel.trim()),
       ...widget.pagePins
           .map((p) => p.detectedModel.trim())
           .where((m) => m.isNotEmpty)
-          .map(AwexModelCatalog.resolveFullModelName),
+          .map(AwexModelCatalog.toPrefixedDisplay),
       ...widget.allStatuses.values
           .map((s) => s.lampModel.trim())
           .where((m) => m.isNotEmpty)
-          .map(AwexModelCatalog.resolveFullModelName),
+          .map(AwexModelCatalog.toPrefixedDisplay),
     ];
 
-    String suggested = widget.pin.detectedModel.trim();
+    String suggested = _mapSuggestedModel.trim();
+    if (suggested.isEmpty) {
+      suggested = widget.pin.detectedModel.trim();
+    }
     if (suggested.isEmpty) {
       double bestD = double.infinity;
       for (final p in widget.pagePins) {
@@ -413,16 +430,20 @@ class _LampActionSheetState extends State<LampActionSheet> {
           suggested = m;
         }
       }
+      if (suggested.isNotEmpty && _modelCtrl.text.trim().isEmpty) {
+        _isModelUnverified = true;
+        _estimatedModelBattery = AwexModelCatalog.defaultBatteryForCode(suggested);
+      }
     }
     final resolvedSuggested = suggested.isNotEmpty
-        ? AwexModelCatalog.resolveFullModelName(suggested)
+        ? AwexModelCatalog.toPrefixedDisplay(suggested)
         : '';
 
     final allOptions = <String>[
       if (resolvedSuggested.isNotEmpty) resolvedSuggested,
+      ...AwexModelCatalog.allPrefixedModelOptions,
       ...savedModels,
       ...collectedModels,
-      ...AwexModelCatalog.allFullNames,
     ];
     final seenLower = <String>{};
     final uniqueModels = <String>[];
@@ -879,7 +900,17 @@ class _LampActionSheetState extends State<LampActionSheet> {
       final batCap = normalizedBatCap.isNotEmpty ? normalizedBatCap : rawBatCap;
       final batTech = _batTechCtrl.text.trim();
       final modSpec = _modSpecCtrl.text.trim();
-      final lampModel = _modelCtrl.text.trim();
+      final rawModelInput = _modelCtrl.text.trim();
+      final effectiveModelBat = batCap.isNotEmpty ? batCap : _estimatedModelBattery;
+      final lampModel = rawModelInput.isNotEmpty
+          ? AwexModelCatalog.formatConfirmedSheetValue(
+              rawModelInput: rawModelInput,
+              batteryCapacity: effectiveModelBat,
+            )
+          : '';
+      if (lampModel.isNotEmpty) {
+        await _pushRecent(prefs, _kRecentModelKey, AwexModelCatalog.toPrefixedDisplay(lampModel));
+      }
       final comment = _commentCtrl.text.trim();
 
       if (_hasBattery) {
@@ -982,9 +1013,11 @@ class _LampActionSheetState extends State<LampActionSheet> {
         photoLocalPath: finalPhotoPath ?? '',
         photoFileName: finalPhotoPath != null ? p.basename(finalPhotoPath) : '',
         photoTakenAt: effectiveTs,
+        existingPhotoDriveUrl: wasRotated ? '' : (_existingPhotoUrl ?? ''),
         modulePhotoLocalPath: finalModPhotoPath ?? '',
         modulePhotoFileName: finalModPhotoPath != null ? p.basename(finalModPhotoPath) : '',
         modulePhotoTakenAt: effectiveModTs,
+        existingModulePhotoDriveUrl: wasModRotated ? '' : (_existingModulePhotoUrl ?? ''),
         pdfName: widget.pin.pdfName,
         pageIndex: widget.pin.pageIndex,
         pinX: targetX,
@@ -1552,7 +1585,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                       ? _recentModels.firstWhere((m) => m.toLowerCase() == _modelCtrl.text.trim().toLowerCase())
                       : null,
                   decoration: const InputDecoration(
-                    labelText: 'Wybierz pełny model oprawy (z tabeli / planu)',
+                    labelText: 'Wybierz model oprawy (Symbol_Pełna nazwa)',
                     border: OutlineInputBorder(),
                     isDense: true,
                   ),
@@ -1571,7 +1604,14 @@ class _LampActionSheetState extends State<LampActionSheet> {
                       .toList(),
                   onChanged: (val) {
                     if (val != null) {
-                      _markDirty(() => _modelCtrl.text = val);
+                      _markDirty(() {
+                        _modelCtrl.text = val;
+                        _isModelUnverified = false;
+                        final parsedVal = AwexModelCatalog.parseModelEntry(val);
+                        if (parsedVal.code.isNotEmpty) {
+                          _estimatedModelBattery = AwexModelCatalog.defaultBatteryForCode(parsedVal.code);
+                        }
+                      });
                     }
                   },
                 ),
@@ -1580,48 +1620,54 @@ class _LampActionSheetState extends State<LampActionSheet> {
                   controller: _modelCtrl,
                   maxLines: 2,
                   decoration: InputDecoration(
-                    labelText: 'Pełna nazwa modelu oprawy (do arkusza)',
+                    labelText: 'Symbol_Pełna nazwa modelu oprawy',
                     border: const OutlineInputBorder(),
                     isDense: true,
                     suffixIcon: _modelCtrl.text.trim().isNotEmpty
                         ? IconButton(
                             tooltip: 'Wyczyść model',
                             icon: const Icon(Icons.clear, size: 18),
-                            onPressed: () => _markDirty(() => _modelCtrl.clear()),
+                            onPressed: () => _markDirty(() {
+                              _modelCtrl.clear();
+                              _isModelUnverified = false;
+                            }),
                           )
                         : null,
                   ),
                 ),
                 const SizedBox(height: 6),
-                if (_mapSuggestedModel.isNotEmpty)
+                if (_isModelUnverified && _mapSuggestedModel.isNotEmpty)
                   Container(
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                      color: Colors.blueGrey.shade50,
+                      color: Colors.amber.shade50,
                       borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: Colors.blueGrey.shade200),
+                      border: Border.all(color: Colors.amber.shade300),
                     ),
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Icon(Icons.map_outlined, size: 16, color: Colors.blueGrey),
+                        Icon(Icons.help_outline, size: 16, color: Colors.amber.shade900),
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            (widget.pin.detectedModel.trim().isNotEmpty
-                                    ? 'Z planu (${widget.pin.detectedModel.trim()}): '
-                                    : 'Najbliższy na planie: ') +
-                                _mapSuggestedModel,
-                            style: const TextStyle(fontSize: 11, color: Colors.blueGrey),
+                            'Do potwierdzenia (${_estimatedModelBattery.isNotEmpty ? "szac. $_estimatedModelBattery" : "z planu"}): $_mapSuggestedModel',
+                            style: TextStyle(fontSize: 11, color: Colors.amber.shade900),
                           ),
                         ),
                         const SizedBox(width: 4),
-                        TextButton(
-                          style: TextButton.styleFrom(
+                        FilledButton.tonal(
+                          style: FilledButton.styleFrom(
                             visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
                           ),
-                          onPressed: () => _markDirty(() => _modelCtrl.text = _mapSuggestedModel),
+                          onPressed: () => _markDirty(() {
+                            _modelCtrl.text = _mapSuggestedModel;
+                            _isModelUnverified = false;
+                            if (_batCapCtrl.text.trim().isEmpty && _estimatedModelBattery.isNotEmpty) {
+                              _batCapCtrl.text = _estimatedModelBattery;
+                            }
+                          }),
                           child: const Text('Użyj'),
                         ),
                       ],
