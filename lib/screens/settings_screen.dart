@@ -438,6 +438,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _prefillInventoryModelsInSheet() async {
+    setState(() {
+      _busy = true;
+      _statusLog = 'Wstępne szacowanie modeli z mapy oraz uzupełnianie pojemności i dat zrobionych opraw...';
+    });
+    try {
+      final msg = await GoogleSyncService.instance.prefillInventoryModelsAndHistoryInSheet();
+      final pullMsg = await GoogleSyncService.instance.pullSheetStateToLocal();
+      await _clearErrorLog();
+      if (!mounted) return;
+      setState(() {
+        _statusLog = '$msg\n$pullMsg';
+      });
+    } catch (e, st) {
+      await _recordError(e, st);
+      if (!mounted) return;
+      setState(() => _statusLog = 'Błąd wstępnej inwentaryzacji:\n$e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _importPdfs() async {
     final result = await FilePicker.platform.pickFiles(
       type: FileType.custom,
@@ -830,6 +852,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       onPressed: _busy ? null : _saveAndSync,
                       icon: const Icon(Icons.cloud_download),
                       label: const Text('ZAPISZ USTAWIENIA I POBIERZ Z GOOGLE SHEETS'),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: _busy ? null : _prefillInventoryModelsInSheet,
+                      icon: const Icon(Icons.auto_fix_high),
+                      label: const Text('WSTĘPNIE UZUPEŁNIJ MODELE (?) I POJEMNOŚCI ZROBIONYCH'),
                     ),
                   ),
                 ],
