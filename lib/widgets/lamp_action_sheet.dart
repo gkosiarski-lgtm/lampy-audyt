@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/lamp_record.dart';
 import '../services/google_sync_service.dart';
+import '../services/awex_model_catalog.dart';
 import '../services/id_utils.dart';
 import '../services/local_db.dart';
 
@@ -274,12 +275,15 @@ class _LampActionSheetState extends State<LampActionSheet> {
 
     final initialBatCap = _normalizeBatteryCapOption(st?.batteryCapacity);
     _currentIdCtrl = TextEditingController(text: initialCurrent);
-    final pinModel = widget.pin.detectedModel.trim();
+    final pinCode = widget.pin.detectedModel.trim();
+    final pinFullModel = pinCode.isNotEmpty
+        ? AwexModelCatalog.resolveFullModelName(pinCode)
+        : '';
     final initialModel = (st?.lampModel.trim().isNotEmpty == true)
-        ? st!.lampModel.trim()
-        : pinModel;
+        ? AwexModelCatalog.resolveFullModelName(st!.lampModel.trim())
+        : pinFullModel;
     _modelCtrl = TextEditingController(text: initialModel);
-    _mapSuggestedModel = pinModel;
+    _mapSuggestedModel = pinFullModel;
     _batCapCtrl = TextEditingController(
       text: initialBatCap.isNotEmpty ? initialBatCap : (st?.batteryCapacity ?? '').trim(),
     );
@@ -371,11 +375,9 @@ class _LampActionSheetState extends State<LampActionSheet> {
   }
 
   String _normalizeLampModelOption(String? raw) {
-    final clean = (raw ?? '').trim().toLowerCase();
+    final clean = (raw ?? '').trim();
     if (clean.isEmpty) return '';
-    final m = RegExp(r'^q\s*([125])$').firstMatch(clean);
-    if (m != null) return 'q${m.group(1)}';
-    return clean;
+    return AwexModelCatalog.resolveFullModelName(clean);
   }
 
   Future<void> _loadPrefsAndHistory(
@@ -391,9 +393,16 @@ class _LampActionSheetState extends State<LampActionSheet> {
     final savedModels = prefs.getStringList(_kRecentModelKey) ?? const [];
 
     final collectedModels = <String>[
-      if (widget.pin.detectedModel.trim().isNotEmpty) widget.pin.detectedModel.trim(),
-      ...widget.pagePins.map((p) => p.detectedModel.trim()).where((m) => m.isNotEmpty),
-      ...widget.allStatuses.values.map((s) => s.lampModel.trim()).where((m) => m.isNotEmpty),
+      if (widget.pin.detectedModel.trim().isNotEmpty)
+        AwexModelCatalog.resolveFullModelName(widget.pin.detectedModel.trim()),
+      ...widget.pagePins
+          .map((p) => p.detectedModel.trim())
+          .where((m) => m.isNotEmpty)
+          .map(AwexModelCatalog.resolveFullModelName),
+      ...widget.allStatuses.values
+          .map((s) => s.lampModel.trim())
+          .where((m) => m.isNotEmpty)
+          .map(AwexModelCatalog.resolveFullModelName),
     ];
 
     String suggested = widget.pin.detectedModel.trim();
@@ -411,22 +420,37 @@ class _LampActionSheetState extends State<LampActionSheet> {
         }
       }
     }
+    final resolvedSuggested = suggested.isNotEmpty
+        ? AwexModelCatalog.resolveFullModelName(suggested)
+        : '';
+
+    final allOptions = <String>[
+      if (resolvedSuggested.isNotEmpty) resolvedSuggested,
+      ...savedModels,
+      ...collectedModels,
+      ...AwexModelCatalog.allFullNames,
+    ];
+    final seenLower = <String>{};
+    final uniqueModels = <String>[];
+    for (final item in allOptions) {
+      final norm = _normalizeLampModelOption(item);
+      if (norm.isEmpty) continue;
+      final k = norm.toLowerCase();
+      if (seenLower.add(k)) {
+        uniqueModels.add(norm);
+      }
+    }
 
     if (!mounted) return;
     setState(() {
       if (prefAuthor.isNotEmpty) {
         _savedAuthor = prefAuthor;
       }
-      _mapSuggestedModel = suggested;
+      _mapSuggestedModel = resolvedSuggested;
       _recentBatCaps = _mergeUniqueOptions(caps, statusCaps, _defaultBatCaps, _normalizeBatteryCapOption);
       _recentBatTechs = _mergeUniqueOptions(techs, statusTechs, _defaultBatTechs, _normalizeBatteryTechOption);
       _recentModSpecs = _mergeUniqueOptions(mods, statusMods, _defaultModSpecs, _normalizeModuleSpecOption);
-      _recentModels = _mergeUniqueOptions(
-        savedModels,
-        collectedModels,
-        _defaultLampModels,
-        _normalizeLampModelOption,
-      );
+      _recentModels = uniqueModels;
     });
   }
 
@@ -1528,10 +1552,41 @@ class _LampActionSheetState extends State<LampActionSheet> {
                   ],
                 ),
                 const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  isExpanded: true,
+                  value: _recentModels.any((m) => m.toLowerCase() == _modelCtrl.text.trim().toLowerCase())
+                      ? _recentModels.firstWhere((m) => m.toLowerCase() == _modelCtrl.text.trim().toLowerCase())
+                      : null,
+                  decoration: const InputDecoration(
+                    labelText: 'Wybierz pełny model oprawy (z tabeli / planu)',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                  items: _recentModels
+                      .map(
+                        (m) => DropdownMenuItem<String>(
+                          value: m,
+                          child: Text(
+                            m,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (val) {
+                    if (val != null) {
+                      _markDirty(() => _modelCtrl.text = val);
+                    }
+                  },
+                ),
+                const SizedBox(height: 8),
                 TextField(
                   controller: _modelCtrl,
+                  maxLines: 2,
                   decoration: InputDecoration(
-                    labelText: 'Model oprawy (np. q1, q2, q5)',
+                    labelText: 'Pełna nazwa modelu oprawy (do arkusza)',
                     border: const OutlineInputBorder(),
                     isDense: true,
                     suffixIcon: _modelCtrl.text.trim().isNotEmpty
@@ -1545,20 +1600,28 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 ),
                 const SizedBox(height: 6),
                 if (_mapSuggestedModel.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
+                  Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: Colors.blueGrey.shade50,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: Colors.blueGrey.shade200),
+                    ),
                     child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Icon(Icons.map_outlined, size: 15, color: Colors.blueGrey),
+                        const Icon(Icons.map_outlined, size: 16, color: Colors.blueGrey),
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            widget.pin.detectedModel.trim().isNotEmpty
-                                ? 'Propozycja ze skanu mapy: ${_mapSuggestedModel}'
-                                : 'Najbliższy model na planie: ${_mapSuggestedModel}',
-                            style: const TextStyle(fontSize: 12, color: Colors.blueGrey),
+                            (widget.pin.detectedModel.trim().isNotEmpty
+                                    ? 'Z planu (${widget.pin.detectedModel.trim()}): '
+                                    : 'Najbliższy na planie: ') +
+                                _mapSuggestedModel,
+                            style: const TextStyle(fontSize: 11, color: Colors.blueGrey),
                           ),
                         ),
+                        const SizedBox(width: 4),
                         TextButton(
                           style: TextButton.styleFrom(
                             visualDensity: VisualDensity.compact,
@@ -1570,19 +1633,6 @@ class _LampActionSheetState extends State<LampActionSheet> {
                       ],
                     ),
                   ),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  children: _recentModels.map((opt) {
-                    final selected = _modelCtrl.text.trim().toLowerCase() == opt.toLowerCase();
-                    return ChoiceChip(
-                      label: Text(opt, style: const TextStyle(fontSize: 12)),
-                      selected: selected,
-                      visualDensity: VisualDensity.compact,
-                      onSelected: (_) => _markDirty(() => _modelCtrl.text = opt),
-                    );
-                  }).toList(),
-                ),
                 const SizedBox(height: 10),
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
