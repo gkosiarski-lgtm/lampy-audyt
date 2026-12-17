@@ -492,10 +492,20 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     if (clean.isEmpty) return;
 
     final formattedId = IdUtils.formatMacId(clean, mask: _lampMask);
-    final allMatches = await LocalDb.instance.findAllPinsByAnyId(formattedId);
+    List<LampPin> allMatches = await LocalDb.instance.findAllPinsByAnyId(formattedId);
+    final normClean = IdUtils.normalizeRaw(clean);
+    if (allMatches.isEmpty && normClean.isNotEmpty) {
+      allMatches = await LocalDb.instance.findAllPinsByPartialId(normClean);
+    }
+
+    final queryLabel = normClean.length >= 2 && normClean.length < 12
+        ? normClean
+        : formattedId;
 
     if (!openSheetAfter && allMatches.length > 1) {
-      final sheetCount = await GoogleSyncService.getSheetRowCountForId(formattedId);
+      final sheetCount = normClean.length >= 10
+          ? await GoogleSyncService.getSheetRowCountForId(formattedId)
+          : null;
       final first = allMatches.first;
       if (_selectedPdf != first.pdfName || _selectedPage != first.pageIndex) {
         setState(() {
@@ -506,7 +516,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       }
       setState(() {
         _conflictPins = allMatches;
-        _conflictQueryId = formattedId;
+        _conflictQueryId = queryLabel;
         _conflictIndex = 0;
         _conflictSheetCount = sheetCount;
         _lastHighlightedPinId = first.id;
@@ -520,14 +530,16 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       return;
     }
 
-    LampPin? foundPin = await LocalDb.instance.findPinByAnyId(
-      formattedId,
-      preferredPdf: _selectedPdf,
-      preferredPage: _selectedPage,
-    );
+    LampPin? foundPin = allMatches.length == 1
+        ? allMatches.first
+        : await LocalDb.instance.findPinByAnyId(
+            formattedId,
+            preferredPdf: _selectedPdf,
+            preferredPage: _selectedPage,
+          );
 
     if (foundPin == null) {
-      final qLower = IdUtils.normalizeRaw(clean).toLowerCase();
+      final qLower = normClean.toLowerCase();
       for (final pin in _pagePins) {
         final st = _resolveStatusForPin(pin);
         final rNorm = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
