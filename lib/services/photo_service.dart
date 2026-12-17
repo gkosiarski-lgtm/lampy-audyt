@@ -4,6 +4,29 @@ import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+class StampedPhotoResult {
+  final File file;
+  final String takenAt; // YYYY-MM-DD HH:mm
+
+  StampedPhotoResult({
+    required this.file,
+    required this.takenAt,
+  });
+}
+
+class PhotoService {
+  static String _asciiSafe(String input) {
+    const plMap = {
+      'ą': 'a', 'ć': 'c', 'ę': 'e', 'ł': 'l', 'ń': 'n', 'ó': 'o', 'ś': 's', 'ź': 'z', 'ż': 'z',
+      'Ą': 'A', 'Ć': 'C', 'Ę': 'E', 'Ł': 'L', 'Ń': 'N', 'Ó': 'O', 'Ś': 'S', 'Ź': 'Z', 'Ż': 'Z',
+    };
+    final sb = StringBuffer();
+    for (int i = 0; i < input.length; i++) {
+      final ch = input[i];
+      sb.write(plMap[ch] ?? ch);
+    }
+    return sb.toString();
+  }
 
   static String formatPhotoCaptionLine({
     required String lampId,
@@ -86,30 +109,6 @@ import 'package:path_provider/path_provider.dart';
     } catch (_) {
       return File(cleanPath);
     }
-  }
-
-class StampedPhotoResult {
-  final File file;
-  final String takenAt; // YYYY-MM-DD HH:mm
-
-  StampedPhotoResult({
-    required this.file,
-    required this.takenAt,
-  });
-}
-
-class PhotoService {
-  static String _asciiSafe(String input) {
-    const plMap = {
-      'ą': 'a', 'ć': 'c', 'ę': 'e', 'ł': 'l', 'ń': 'n', 'ó': 'o', 'ś': 's', 'ź': 'z', 'ż': 'z',
-      'Ą': 'A', 'Ć': 'C', 'Ę': 'E', 'Ł': 'L', 'Ń': 'N', 'Ó': 'O', 'Ś': 'S', 'Ź': 'Z', 'Ż': 'Z',
-    };
-    final sb = StringBuffer();
-    for (int i = 0; i < input.length; i++) {
-      final ch = input[i];
-      sb.write(plMap[ch] ?? ch);
-    }
-    return sb.toString();
   }
 
   /// Przetwarza wykonane zdjęcie i dokleja u dołu czarną stopkę:
