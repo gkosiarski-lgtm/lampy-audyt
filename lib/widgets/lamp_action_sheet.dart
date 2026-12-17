@@ -226,20 +226,58 @@ class _LampActionSheetState extends State<LampActionSheet> {
     final parsed = AwexModelCatalog.parseModelEntry(s);
     final candidateText = parsed.fullName.isNotEmpty ? parsed.fullName : s;
 
-    // Pomijamy np. "3x1W" w opisie soczewek, jeśli przed nim lub w nazwie oprawy jest właściwa moc (np. "3,2W/SE", "3W/SE", "6W/SE", "1,2W/SE")
     final matches = RegExp(r'(\d+(?:[.,]\d+)?)\s*W\b', caseSensitive: false).allMatches(candidateText);
     for (final m in matches) {
       final rawNum = m.group(1)!.trim();
       final endIdx = m.end;
-      // Jeśli tuż za W jest x lub X (np. 3x1W), sprawdź dalej; jeśli jest /SE, spacja, koniec itp., weź to
       final after = endIdx < candidateText.length ? candidateText[endIdx] : '';
       if (after.toLowerCase() != 'x') {
-        final formatted = '${rawNum}W';
-        return formatted;
+        return '${rawNum}W';
       }
     }
     if (matches.isNotEmpty) {
       return '${matches.first.group(1)!.trim()}W';
+    }
+    return '';
+  }
+
+  String _inferBatteryCapacityFromModelOrHistory(String rawModel, LampStatus? st) {
+    final parsed = AwexModelCatalog.parseModelEntry(rawModel);
+    if (parsed.batteryCapacity.trim().isNotEmpty) {
+      return AwexModelCatalog.normalizeBatteryToMah(parsed.batteryCapacity);
+    }
+    final code = parsed.code.isNotEmpty ? parsed.code : (AwexModelCatalog.extractPlanModelCode(rawModel) ?? '');
+    if (code.isNotEmpty) {
+      final base = AwexModelCatalog.baseCodeFromPlanCode(code);
+      final Map<String, int> freq = {};
+      for (final item in widget.allStatuses.values) {
+        final itemParsed = AwexModelCatalog.parseModelEntry(item.lampModel);
+        final itemCode = itemParsed.code.isNotEmpty
+            ? itemParsed.code
+            : (AwexModelCatalog.extractPlanModelCode(item.lampModel) ?? '');
+        if (itemCode.isNotEmpty && AwexModelCatalog.baseCodeFromPlanCode(itemCode) == base) {
+          final normCap = _normalizeBatteryCapOption(item.batteryCapacity);
+          if (normCap.isNotEmpty) {
+            freq[normCap] = (freq[normCap] ?? 0) + 1;
+          }
+        }
+      }
+      if (freq.isNotEmpty) {
+        String bestCap = '';
+        int bestCnt = -1;
+        freq.forEach((cap, cnt) {
+          if (cnt > bestCnt) {
+            bestCnt = cnt;
+            bestCap = cap;
+          }
+        });
+        if (bestCap.isNotEmpty) return bestCap;
+      }
+      final defCap = AwexModelCatalog.defaultBatteryForCode(code);
+      if (defCap.isNotEmpty) return AwexModelCatalog.normalizeBatteryToMah(defCap);
+    }
+    if (st != null && st.batteryCapacity.trim().isNotEmpty) {
+      return _normalizeBatteryCapOption(st.batteryCapacity);
     }
     return '';
   }
@@ -255,7 +293,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
 
     final wattMatch = RegExp(r'^(\d+(?:[.,]\d+)?)\s*w$', caseSensitive: false).firstMatch(candidate);
     if (wattMatch != null) {
-      return '${wattMatch.group(1)!.trim()}W';
+      return '${wattMatch.group(1)!.replaceAll(',', '.')}W';
     }
     if (RegExp(r'^[A-Za-z0-9\-]{2,10}$').hasMatch(candidate) &&
         !RegExp(r'^(XII|XI|IX|VIII|VII|VI|IV|III|II|I|V|X)$', caseSensitive: false).hasMatch(candidate)) {
@@ -344,6 +382,12 @@ class _LampActionSheetState extends State<LampActionSheet> {
 
     _hasBattery = st?.hasBattery ?? false;
     _hasModule = st?.hasModule ?? false;
+    if (_batCapCtrl.text.trim().isEmpty) {
+      final inferredBat = _inferBatteryCapacityFromModelOrHistory(_modelCtrl.text, st);
+      if (inferredBat.isNotEmpty) {
+        _batCapCtrl.text = inferredBat;
+      }
+    }
     if (_modSpecCtrl.text.trim().isEmpty) {
       final inferredMod = _inferModulePowerFromModel(_modelCtrl.text);
       if (inferredMod.isNotEmpty) {
@@ -382,9 +426,17 @@ class _LampActionSheetState extends State<LampActionSheet> {
       if (item.batteryTech.trim().isNotEmpty) statusTechs.add(item.batteryTech.trim());
       if (item.moduleSpec.trim().isNotEmpty) statusMods.add(item.moduleSpec.trim());
     }
-    _recentBatCaps = _mergeUniqueOptions(const [], statusCaps, _defaultBatCaps, _normalizeBatteryCapOption);
+    final currentInferredBat = _inferBatteryCapacityFromModelOrHistory(
+      initialModel.isNotEmpty ? initialModel : pinPrefixedModel,
+      st,
+    );
+    final capSeedOptions = currentInferredBat.isNotEmpty
+        ? [currentInferredBat, ..._defaultBatCaps]
+        : _defaultBatCaps;
+    _recentBatCaps = _mergeUniqueOptions(const [], statusCaps, capSeedOptions, _normalizeBatteryCapOption);
     _recentBatTechs = _mergeUniqueOptions(const [], statusTechs, _defaultBatTechs, _normalizeBatteryTechOption);
-    final currentInferredMod = _inferModulePowerFromModel(initialModel.isNotEmpty ? initialModel : pinPrefixedModel);
+    final activeModelText = initialModel.isNotEmpty ? initialModel : pinPrefixedModel;
+    final currentInferredMod = _inferModulePowerFromModel(activeModelText);
     final modSeedOptions = currentInferredMod.isNotEmpty
         ? [currentInferredMod, ..._defaultModSpecs]
         : _defaultModSpecs;
@@ -1724,7 +1776,16 @@ class _LampActionSheetState extends State<LampActionSheet> {
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Wymiana baterii (Ost.Wym.Bat.)'),
                   value: _hasBattery,
-                  onChanged: (v) => _markDirty(() => _hasBattery = v ?? false),
+                  onChanged: (v) => _markDirty(() {
+                    final nextVal = v ?? false;
+                    _hasBattery = nextVal;
+                    if (nextVal && _batCapCtrl.text.trim().isEmpty) {
+                      final inferredBat = _inferBatteryCapacityFromModelOrHistory(_modelCtrl.text, widget.existingStatus);
+                      if (inferredBat.isNotEmpty) {
+                        _batCapCtrl.text = inferredBat;
+                      }
+                    }
+                  }),
                 ),
                 if (_hasBattery) ...[
                   _buildRecentChipsRow(
