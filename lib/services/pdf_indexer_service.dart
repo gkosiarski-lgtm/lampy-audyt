@@ -167,7 +167,7 @@ class PdfIndexerService {
     if (verticalFragments.length >= 2) {
       verticalFragments.sort((a, b) {
         final cxDiff = ((a.left + a.right) / 2.0) - ((b.left + b.right) / 2.0);
-        if (cxDiff.abs() > 4.5) return cxDiff.compareTo(0.0);
+        if (cxDiff.abs() > 6.5) return cxDiff.compareTo(0.0);
         return a.top.compareTo(b.top);
       });
 
@@ -179,9 +179,9 @@ class PdfIndexerService {
         while (j < verticalFragments.length) {
           final next = verticalFragments[j];
           final nextCx = (next.left + next.right) / 2.0;
-          if ((nextCx - baseCx).abs() > 5.0) break;
+          if ((nextCx - baseCx).abs() > 7.5) break;
           final gap = next.top - group.last.bottom;
-          if (gap >= -4.0 && gap <= 20.0) {
+          if (gap >= -6.0 && gap <= 28.0) {
             group.add(next);
             j++;
           } else {
@@ -341,7 +341,7 @@ class PdfIndexerService {
         if (!isExplicitlyKnown) {
           if (shortSideRaw > maxAllowedShort || longSideRaw > maxAllowedLong) continue;
         } else {
-          if (shortSideRaw > 36.0 || longSideRaw > 170.0) continue;
+          if (shortSideRaw > 65.0 || longSideRaw > 260.0) continue;
         }
 
         final double rawCx = (cand.left + cand.right) / 2.0;
@@ -382,7 +382,7 @@ class PdfIndexerService {
         final double hBox = (y1 - y0).abs();
         final double shortBox = min(wBox, hBox);
         final double longBox = max(wBox, hBox);
-        if (shortBox == 0 || longBox == 0 || shortBox > 42 || longBox > 170) continue;
+        if (shortBox == 0 || longBox == 0 || shortBox > 70 || longBox > 260) continue;
 
         final String locKey =
             '${(x0 / 4.0).round()}_${(y0 / 4.0).round()}_${matchedCanonical.toLowerCase()}';
