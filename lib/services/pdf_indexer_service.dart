@@ -334,7 +334,13 @@ class PdfIndexerService {
           if (rawTxt.toUpperCase().contains('HUB')) continue;
           final match = maskRegex.firstMatch(rawTxt);
           if (match == null) continue;
-          matchedCanonical = IdUtils.formatWithMask(match.group(0)!, mask: lampMask);
+          final matchedRaw = match.group(0)!;
+          final matchedNorm = IdUtils.normalizeRaw(matchedRaw);
+          // Odrzucaj czysto literowe zlepki z legendy i tabelki (np. "FI-RM-YFIR-MYAW"):
+          // dla dopasowań wyłącznie z maski (poza knownIds) wymagaj co najmniej 3 cyfr
+          final digitCount = RegExp(r'[0-9]').allMatches(matchedNorm).length;
+          if (digitCount < 3) continue;
+          matchedCanonical = IdUtils.formatWithMask(matchedRaw, mask: lampMask);
         }
 
         // Wymiary sprawdzane niezależnie od orientacji (pozioma vs pionowa 90°)
