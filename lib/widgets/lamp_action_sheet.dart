@@ -196,14 +196,25 @@ class _LampActionSheetState extends State<LampActionSheet> {
     final parenMatch = RegExp(r'\(([^)]+)\)').firstMatch(s);
     final candidate = parenMatch != null ? parenMatch.group(1)!.trim() : s;
 
+    final parsedNum = double.tryParse(candidate.replaceAll(',', '.'));
+    if (parsedNum != null && (parsedNum > 20000 || parsedNum < 500 || (candidate.contains('.') && parsedNum > 1000))) {
+      return '';
+    }
+
     final ahMatch = RegExp(r'^(\d+(?:[.,]\d+)?)\s*ah$', caseSensitive: false).firstMatch(candidate);
     if (ahMatch != null) {
       final v = double.tryParse(ahMatch.group(1)!.replaceAll(',', '.'));
-      if (v != null && v > 0) return '${(v * 1000).round()}mAh';
+      if (v != null && v > 0) {
+        final mah = (v * 1000).round();
+        if (mah >= 500 && mah <= 20000) return '${mah}mAh';
+      }
+      return '';
     }
 
     final numMatch = RegExp(r'^(\d{3,5})\s*(?:mah|p)?$', caseSensitive: false).firstMatch(candidate);
     if (numMatch != null) {
+      final val = int.tryParse(numMatch.group(1)!) ?? 0;
+      if (val < 500 || val > 20000) return '';
       return '${numMatch.group(1)}mAh';
     }
     return '';
@@ -360,8 +371,9 @@ class _LampActionSheetState extends State<LampActionSheet> {
     }
     _modelCtrl = TextEditingController(text: initialModel);
     _mapSuggestedModel = initialModel.isNotEmpty ? initialModel : pinPrefixedModel;
+    final safeRawBat = _normalizeBatteryCapOption(st?.batteryCapacity);
     _batCapCtrl = TextEditingController(
-      text: initialBatCap.isNotEmpty ? initialBatCap : (st?.batteryCapacity ?? '').trim(),
+      text: initialBatCap.isNotEmpty ? initialBatCap : safeRawBat,
     );
     _batTechCtrl = TextEditingController(text: st?.batteryTech ?? '');
     _modSpecCtrl = TextEditingController(text: st?.moduleSpec ?? '');
@@ -431,8 +443,8 @@ class _LampActionSheetState extends State<LampActionSheet> {
       st,
     );
     final capSeedOptions = currentInferredBat.isNotEmpty
-        ? [currentInferredBat, ..._defaultBatCaps]
-        : _defaultBatCaps;
+        ? [currentInferredBat, '8000mAh', ..._defaultBatCaps]
+        : ['8000mAh', ..._defaultBatCaps];
     _recentBatCaps = _mergeUniqueOptions(const [], statusCaps, capSeedOptions, _normalizeBatteryCapOption);
     _recentBatTechs = _mergeUniqueOptions(const [], statusTechs, _defaultBatTechs, _normalizeBatteryTechOption);
     final activeModelText = initialModel.isNotEmpty ? initialModel : pinPrefixedModel;
@@ -1358,6 +1370,18 @@ class _LampActionSheetState extends State<LampActionSheet> {
     );
   }
 
+  String _formatMultiPinGroupLabel(List<LampPin> pins, int currentIdx, int total) {
+    final distinctPdfs = pins
+        .map((p) => p.pdfName.trim())
+        .where((name) => name.isNotEmpty)
+        .toSet();
+    final isTwoRzutSameLamp = total == 2 && distinctPdfs.length == 2;
+    if (isTwoRzutSameLamp) {
+      return 'Oprawa na dwóch rzutach: ${currentIdx + 1} / $total';
+    }
+    return 'Duplikat na planie: ${currentIdx + 1} / $total';
+  }
+
   Widget _buildPhotoPreviewCard({required bool isModule}) {
     final String? path = isModule ? _modulePhotoPath : _photoPath;
     final Uint8List? bytes = isModule ? _remoteModulePhotoBytes : _remotePhotoBytes;
@@ -1549,7 +1573,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
-                          'Duplikat na planie: ${currentIdx + 1} / ${list.length}',
+                          _formatMultiPinGroupLabel(list, currentIdx, list.length),
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.bold,
