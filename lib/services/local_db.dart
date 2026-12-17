@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math';
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
@@ -217,6 +218,93 @@ class LocalDb {
     return rows.map((r) => LampPin.fromMap(r)).toList();
   }
 
+
+  Future<Directory> _backupsDir() async {
+    final dbPath = await getDatabasesPath();
+    final dir = Directory(join(dbPath, 'db_backups'));
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    return dir;
+  }
+
+  Future<File?> createBackupSnapshot({String tag = 'daily', int keepLast = 14}) async {
+    final dbPath = await getDatabasesPath();
+    final activePath = join(dbPath, 'lampy_audyt_v5.db');
+    final activeFile = File(activePath);
+    if (!await activeFile.exists()) return null;
+
+    if (_database != null && _database!.isOpen) {
+      await _database!.close();
+      _database = null;
+    }
+
+    final backupsDir = await _backupsDir();
+    final now = DateTime.now();
+    final datePart = '${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    final timePart = '${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}';
+    final cleanTag = tag.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '');
+    final outFile = File(join(backupsDir.path, 'lampy_audyt_${datePart}_${timePart}_$cleanTag.db'));
+
+    await activeFile.copy(outFile.path);
+
+    final files = backupsDir
+        .listSync()
+        .whereType<File>()
+        .where((f) => f.path.toLowerCase().endsWith('.db'))
+        .toList()
+      ..sort((a, b) => b.path.compareTo(a.path));
+
+    if (files.length > keepLast) {
+      for (final oldFile in files.sublist(keepLast)) {
+        try {
+          await oldFile.delete();
+        } catch (_) {}
+      }
+    }
+
+    return outFile;
+  }
+
+  Future<void> runDailySnapshotIfNeeded({int keepLast = 14}) async {
+    final backupsDir = await _backupsDir();
+    final now = DateTime.now();
+    final todayPrefix = 'lampy_audyt_${now.year.toString().padLeft(4, '0')}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}_';
+    final alreadyToday = backupsDir
+        .listSync()
+        .whereType<File>()
+        .any((f) => basename(f.path).startsWith(todayPrefix));
+    if (!alreadyToday) {
+      await createBackupSnapshot(tag: 'daily', keepLast: keepLast);
+    }
+  }
+
+  Future<List<File>> listBackupSnapshots() async {
+    final backupsDir = await _backupsDir();
+    if (!await backupsDir.exists()) return const [];
+    final files = backupsDir
+        .listSync()
+        .whereType<File>()
+        .where((f) => f.path.toLowerCase().endsWith('.db'))
+        .toList()
+      ..sort((a, b) => b.path.compareTo(a.path));
+    return files;
+  }
+
+  Future<void> restoreFromSnapshot(File snapshotFile) async {
+    if (!await snapshotFile.exists()) {
+      throw Exception('Plik kopii zapasowej nie istnieje.');
+    }
+    await createBackupSnapshot(tag: 'pre_restore', keepLast: 14);
+    if (_database != null && _database!.isOpen) {
+      await _database!.close();
+      _database = null;
+    }
+    final dbPath = await getDatabasesPath();
+    final activePath = join(dbPath, 'lampy_audyt_v5.db');
+    await snapshotFile.copy(activePath);
+    await database;
+  }
 
   Future<List<LampPin>> findAllPinsByPartialId(String query) async {
     final cleanNorm = query.trim().toUpperCase().replaceAll(RegExp(r'[^0-9A-Z]'), '');

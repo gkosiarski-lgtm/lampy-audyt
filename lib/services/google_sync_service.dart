@@ -14,6 +14,7 @@ import '../models/lamp_record.dart';
 import 'id_utils.dart';
 import 'awex_model_catalog.dart';
 import 'local_db.dart';
+import 'photo_service.dart';
 
 class DriveItemInfo {
   final String id;
@@ -1224,10 +1225,17 @@ class GoogleSyncService {
     String fallbackId,
     String photosFolderId, {
     String? folderDateName,
+    String captionLine = '',
   }) async {
     final cleanPath = localPath.trim();
     if (cleanPath.isEmpty || !File(cleanPath).existsSync()) return '';
-    final photoFile = File(cleanPath);
+    File photoFile = File(cleanPath);
+    if (captionLine.trim().isNotEmpty) {
+      photoFile = await PhotoService.createPhotoFileWithCaptionBar(
+        sourcePath: cleanPath,
+        captionLine: captionLine,
+      );
+    }
     final ts = DateFormat('yyyy-MM-dd_HHmmss').format(DateTime.now());
     final idForName = fallbackId.replaceAll(':', '-');
     final drivePhotoName = preferredFileName.trim().isNotEmpty
@@ -1269,7 +1277,21 @@ class GoogleSyncService {
     return createdPhoto.webViewLink ?? '';
   }
 
+  static bool _flushInProgress = false;
+
   Future<String> flushOfflineQueue() async {
+    if (_flushInProgress) {
+      return 'Synchronizacja jest już w toku...';
+    }
+    _flushInProgress = true;
+    try {
+      return await _flushOfflineQueueInternal();
+    } finally {
+      _flushInProgress = false;
+    }
+  }
+
+  Future<String> _flushOfflineQueueInternal() async {
     final pending = await LocalDb.instance.getPendingQueue();
     if (pending.isEmpty) {
       return 'Wszystkie dane są już zsynchronizowane.';
@@ -1357,6 +1379,21 @@ class GoogleSyncService {
               ? extractHumanDateTimeFromText(item.modulePhotoTakenAt)
               : entryTimestamp);
 
+      final photoCaption = PhotoService.formatPhotoCaptionLine(
+        lampId: idForPhoto,
+        capacity: item.hasBattery ? _normalizeBatteryCapacityToMah(item.batteryCapacity) : '',
+        batteryTech: item.hasBattery
+            ? AwexModelCatalog.resolveBatteryTech(
+                notes: item.comment,
+                explicitTech: item.batteryTech,
+              )
+            : '',
+        moduleSpec: item.hasModule ? item.moduleSpec : '',
+        timestamp: entryTimestamp,
+        isDeleted: item.isDeleted,
+        isModule: false,
+      );
+
       final uploadedPhotoUrl = await _uploadSinglePhotoToDrive(
         driveApi,
         localPhotoPath,
@@ -1364,6 +1401,15 @@ class GoogleSyncService {
         idForPhoto,
         photosFolderId,
         folderDateName: _resolveFolderDateName(entryTimestamp),
+        captionLine: photoCaption,
+      );
+
+      final modPhotoCaption = PhotoService.formatPhotoCaptionLine(
+        lampId: idForPhoto,
+        moduleSpec: item.moduleSpec,
+        timestamp: modTimestamp,
+        isDeleted: item.isDeleted,
+        isModule: true,
       );
 
       final uploadedModulePhotoUrl = await _uploadSinglePhotoToDrive(
@@ -1373,6 +1419,7 @@ class GoogleSyncService {
         '${idForPhoto}_MOD',
         photosFolderId,
         folderDateName: _resolveFolderDateName(modTimestamp),
+        captionLine: modPhotoCaption,
       );
 
       final normBase = IdUtils.normalizeRaw(baseId);

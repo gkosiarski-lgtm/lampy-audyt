@@ -4,6 +4,90 @@ import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+
+  static String formatPhotoCaptionLine({
+    required String lampId,
+    String capacity = '',
+    String batteryTech = '',
+    String moduleSpec = '',
+    String timestamp = '',
+    bool isDeleted = false,
+    bool isModule = false,
+  }) {
+    final cleanId = lampId.trim();
+    final batParts = <String>[
+      if (capacity.trim().isNotEmpty) capacity.trim(),
+      if (batteryTech.trim().isNotEmpty) batteryTech.trim(),
+    ];
+    final batVal = batParts.join(' ');
+    final modVal = moduleSpec.trim();
+    final tsVal = timestamp.trim();
+
+    if (isModule) {
+      return [
+        if (cleanId.isNotEmpty) 'Oprawa: $cleanId',
+        if (modVal.isNotEmpty) 'Mod: $modVal',
+        if (tsVal.isNotEmpty) 'Czas $tsVal',
+      ].join(' | ');
+    }
+
+    return [
+      if (cleanId.isNotEmpty) 'Oprawa: $cleanId',
+      if (isDeleted) 'STATUS: USUNIETA',
+      if (!isDeleted && batVal.isNotEmpty) 'Bat: $batVal',
+      if (!isDeleted && modVal.isNotEmpty) 'Mod: $modVal',
+      if (tsVal.isNotEmpty) 'Czas $tsVal',
+    ].join(' | ');
+  }
+
+  static Future<File> createPhotoFileWithCaptionBar({
+    required String sourcePath,
+    required String captionLine,
+  }) async {
+    final cleanPath = sourcePath.trim();
+    final cleanCaption = _asciiSafe(captionLine.trim());
+    if (cleanPath.isEmpty || cleanCaption.isEmpty || !File(cleanPath).existsSync()) {
+      return File(cleanPath);
+    }
+
+    try {
+      final rawBytes = await File(cleanPath).readAsBytes();
+      img.Image? decoded = img.decodeImage(rawBytes);
+      if (decoded == null) return File(cleanPath);
+
+      decoded = img.bakeOrientation(decoded);
+
+      final barHeight = 56;
+      final font = decoded.width >= 1000 ? img.arial24 : img.arial14;
+      final textY = decoded.height + ((barHeight - (decoded.width >= 1000 ? 24 : 14)) ~/ 2);
+
+      final canvas = img.Image(width: decoded.width, height: decoded.height + barHeight);
+      img.fill(canvas, color: img.ColorRgb8(18, 18, 18));
+      img.compositeImage(canvas, decoded, dstX: 0, dstY: 0);
+
+      img.drawString(
+        canvas,
+        cleanCaption,
+        font: font,
+        x: 14,
+        y: textY < decoded.height + 4 ? decoded.height + 4 : textY,
+        color: img.ColorRgb8(255, 255, 255),
+      );
+
+      final tempDir = await getTemporaryDirectory();
+      final outDir = Directory(p.join(tempDir.path, 'stamped_upload_photos'));
+      if (!await outDir.exists()) {
+        await outDir.create(recursive: true);
+      }
+      final baseName = p.basenameWithoutExtension(cleanPath);
+      final outFile = File(p.join(outDir.path, '${baseName}_stamped.jpg'));
+      await outFile.writeAsBytes(img.encodeJpg(canvas, quality: 90), flush: true);
+      return outFile;
+    } catch (_) {
+      return File(cleanPath);
+    }
+  }
+
 class StampedPhotoResult {
   final File file;
   final String takenAt; // YYYY-MM-DD HH:mm
