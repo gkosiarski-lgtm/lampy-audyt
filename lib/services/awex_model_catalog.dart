@@ -36,32 +36,55 @@ class AwexModelCatalog {
 
   /// Normalizuje pojemność: zachowuje format "8000p mAh" dla wpisów z 'p' (np. "8000p", "8000p mAh"),
   /// konwertuje Ah -> mAh oraz porządkuje zapisy mAh bez wymyślania wartości.
+  static bool _looksLikeExcelDateNumber(String raw) {
+    final clean = raw.trim().replaceAll(',', '.');
+    if (clean.isEmpty) return false;
+    final parsed = double.tryParse(clean);
+    if (parsed == null) return false;
+    // Pojemność baterii w audycie opraw to wartości rzędu 500..20000 mAh;
+    // wartości > 20000 lub z częścią ułamkową serialu daty (np. 46308, 46358.0104) to daty/czasy Excela.
+    if (parsed > 20000) return true;
+    if (clean.contains('.') && parsed > 1000) return true;
+    return false;
+  }
+
   static String normalizeBatteryToMah(String raw) {
     final s = raw.trim();
     if (s.isEmpty) return '';
+    if (_looksLikeExcelDateNumber(s)) return '';
 
     final pMahMatch = RegExp(r'^(\d{3,5})\s*p\s*(?:mah)?$', caseSensitive: false).firstMatch(s);
     if (pMahMatch != null) {
+      final numVal = int.tryParse(pMahMatch.group(1)!) ?? 0;
+      if (numVal < 500 || numVal > 20000) return '';
       return '${pMahMatch.group(1)}p mAh';
     }
 
     final ahMatch = RegExp(r'^(\d+(?:[.,]\d+)?)\s*ah$', caseSensitive: false).firstMatch(s);
     if (ahMatch != null) {
       final v = double.tryParse(ahMatch.group(1)!.replaceAll(',', '.'));
-      if (v != null && v > 0) return '${(v * 1000).round()}mAh';
+      if (v != null && v > 0) {
+        final mah = (v * 1000).round();
+        if (mah >= 500 && mah <= 20000) return '${mah}mAh';
+      }
+      return '';
     }
 
     final mahMatch = RegExp(r'^(\d{3,5})\s*mah$', caseSensitive: false).firstMatch(s);
     if (mahMatch != null) {
+      final numVal = int.tryParse(mahMatch.group(1)!) ?? 0;
+      if (numVal < 500 || numVal > 20000) return '';
       return '${mahMatch.group(1)}mAh';
     }
 
-    final bareNumMatch = RegExp(r'^(\d{3,5})$').firstMatch(s);
+    final bareNumMatch = RegExp(r'^(\d{3,5})(?:\.0+)?$').firstMatch(s);
     if (bareNumMatch != null) {
+      final numVal = int.tryParse(bareNumMatch.group(1)!) ?? 0;
+      if (numVal < 500 || numVal > 20000) return '';
       return '${bareNumMatch.group(1)}mAh';
     }
 
-    return s;
+    return '';
   }
 
   /// Wyznacza technologię baterii: 'LiFePO4' jeśli występuje w uwagach, w przeciwnym razie 'NiMH'.

@@ -797,6 +797,16 @@ class GoogleSyncService {
     if (numMatch != null) {
       return '${numMatch.group(1)}mAh';
     }
+
+    // Obsługa gołej liczby w kolumnach miesięcznych (np. "8000", "8000.0", "2500", "1600")
+    final bareNumMatch = RegExp(r'^(\d{3,5})(?:\.0+)?$').firstMatch(cand);
+    if (bareNumMatch != null) {
+      final numVal = int.tryParse(bareNumMatch.group(1)!) ?? 0;
+      if (numVal >= 500 && numVal <= 20000) {
+        return '${bareNumMatch.group(1)}mAh';
+      }
+    }
+
     return '';
   }
 
