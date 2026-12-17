@@ -220,6 +220,30 @@ class _LampActionSheetState extends State<LampActionSheet> {
     return clean;
   }
 
+  String _inferModulePowerFromModel(String rawModel) {
+    final s = rawModel.trim();
+    if (s.isEmpty) return '';
+    final parsed = AwexModelCatalog.parseModelEntry(s);
+    final candidateText = parsed.fullName.isNotEmpty ? parsed.fullName : s;
+
+    // Pomijamy np. "3x1W" w opisie soczewek, jeśli przed nim lub w nazwie oprawy jest właściwa moc (np. "3,2W/SE", "3W/SE", "6W/SE", "1,2W/SE")
+    final matches = RegExp(r'(\d+(?:[.,]\d+)?)\s*W\b', caseSensitive: false).allMatches(candidateText);
+    for (final m in matches) {
+      final rawNum = m.group(1)!.trim();
+      final endIdx = m.end;
+      // Jeśli tuż za W jest x lub X (np. 3x1W), sprawdź dalej; jeśli jest /SE, spacja, koniec itp., weź to
+      final after = endIdx < candidateText.length ? candidateText[endIdx] : '';
+      if (after.toLowerCase() != 'x') {
+        final formatted = '${rawNum}W';
+        return formatted;
+      }
+    }
+    if (matches.isNotEmpty) {
+      return '${matches.first.group(1)!.trim()}W';
+    }
+    return '';
+  }
+
   String _normalizeModuleSpecOption(String? raw) {
     final s = (raw ?? '').trim();
     if (s.isEmpty) return '';
@@ -231,7 +255,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
 
     final wattMatch = RegExp(r'^(\d+(?:[.,]\d+)?)\s*w$', caseSensitive: false).firstMatch(candidate);
     if (wattMatch != null) {
-      return '${wattMatch.group(1)!.replaceAll(',', '.')}W';
+      return '${wattMatch.group(1)!.trim()}W';
     }
     if (RegExp(r'^[A-Za-z0-9\-]{2,10}$').hasMatch(candidate) &&
         !RegExp(r'^(XII|XI|IX|VIII|VII|VI|IV|III|II|I|V|X)$', caseSensitive: false).hasMatch(candidate)) {
@@ -320,6 +344,12 @@ class _LampActionSheetState extends State<LampActionSheet> {
 
     _hasBattery = st?.hasBattery ?? false;
     _hasModule = st?.hasModule ?? false;
+    if (_modSpecCtrl.text.trim().isEmpty) {
+      final inferredMod = _inferModulePowerFromModel(_modelCtrl.text);
+      if (inferredMod.isNotEmpty) {
+        _modSpecCtrl.text = inferredMod;
+      }
+    }
     _isDeleted = st?.isDeleted ?? false;
     _isOutOfBase = (st?.isOutOfBase ?? false) || widget.addNewExcelRowMode;
     _hasRelocatedCoords = (st?.hasRelocatedCoords ?? false) || widget.forceSaveCoords;
@@ -354,7 +384,11 @@ class _LampActionSheetState extends State<LampActionSheet> {
     }
     _recentBatCaps = _mergeUniqueOptions(const [], statusCaps, _defaultBatCaps, _normalizeBatteryCapOption);
     _recentBatTechs = _mergeUniqueOptions(const [], statusTechs, _defaultBatTechs, _normalizeBatteryTechOption);
-    _recentModSpecs = _mergeUniqueOptions(const [], statusMods, _defaultModSpecs, _normalizeModuleSpecOption);
+    final currentInferredMod = _inferModulePowerFromModel(initialModel.isNotEmpty ? initialModel : pinPrefixedModel);
+    final modSeedOptions = currentInferredMod.isNotEmpty
+        ? [currentInferredMod, ..._defaultModSpecs]
+        : _defaultModSpecs;
+    _recentModSpecs = _mergeUniqueOptions(const [], statusMods, modSeedOptions, _normalizeModuleSpecOption);
 
     _batCapCtrl.addListener(_onTextChanged);
     _batTechCtrl.addListener(_onTextChanged);
@@ -1726,7 +1760,16 @@ class _LampActionSheetState extends State<LampActionSheet> {
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Wymiana modułu (Ost.Wym. Mod.)'),
                   value: _hasModule,
-                  onChanged: (v) => _markDirty(() => _hasModule = v ?? false),
+                  onChanged: (v) => _markDirty(() {
+                    final nextVal = v ?? false;
+                    _hasModule = nextVal;
+                    if (nextVal && _modSpecCtrl.text.trim().isEmpty) {
+                      final inferredMod = _inferModulePowerFromModel(_modelCtrl.text);
+                      if (inferredMod.isNotEmpty) {
+                        _modSpecCtrl.text = inferredMod;
+                      }
+                    }
+                  }),
                 ),
                 if (_hasModule) ...[
                   _buildRecentChipsRow(
