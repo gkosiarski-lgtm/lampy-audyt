@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 import 'dart:ui' as ui;
@@ -67,6 +68,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
   double _currentZoom = 1.0;
 
   bool _autoPullInFlight = false;
+  Timer? _syncTimer;
 
   @override
   void initState() {
@@ -75,12 +77,29 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     _pdfController.addListener(_onPdfCameraChanged);
     LocalDb.instance.runDailySnapshotIfNeeded().catchError((_) {});
     _reloadAll().then((_) => _autoSyncWhenOnline());
+    _startSyncTimer();
+  }
+
+  void _startSyncTimer() {
+    _syncTimer?.cancel();
+    _syncTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (!mounted) return;
+      _autoSyncWhenOnline();
+    });
+  }
+
+  void _stopSyncTimer() {
+    _syncTimer?.cancel();
+    _syncTimer = null;
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
-      _autoPullSheetIfClean();
+      _startSyncTimer();
+      _autoSyncWhenOnline();
+    } else if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+      _stopSyncTimer();
     }
   }
 
@@ -132,6 +151,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
   @override
   void dispose() {
+    _stopSyncTimer();
     WidgetsBinding.instance.removeObserver(this);
     _pdfController.removeListener(_onPdfCameraChanged);
     _searchCtrl.dispose();
@@ -1419,10 +1439,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         continue;
       }
 
-      if (res?.saved == true && mounted) {
-        await _reloadAll();
-        break;
-      }
+
 
       if (res != null && res.showConflictingPinsOnMap.isNotEmpty) {
         final conflicts = List<LampPin>.from(res.showConflictingPinsOnMap);
@@ -1490,6 +1507,22 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     } finally {
       if (mounted) setState(() => _isSyncing = false);
     }
+  }
+
+  String _formatConflictBannerLabel(List<LampPin> pins, int idx, String? queryId, int? sheetCount) {
+    final distinctPdfs = pins
+        .map((p) => p.pdfName.trim())
+        .where((name) => name.isNotEmpty)
+        .toSet();
+    final isTwoRzutSameLamp = pins.length == 2 && distinctPdfs.length == 2;
+    final prefix = isTwoRzutSameLamp
+        ? 'Oprawa na dwóch rzutach (${idx + 1}/${pins.length})'
+        : 'Duplikat (${idx + 1}/${pins.length})';
+    final qPart = (queryId != null && queryId.isNotEmpty) ? ' dla $queryId' : '';
+    final sheetPart = sheetCount != null
+        ? ' • Arkusz: $sheetCount wiersz${sheetCount == 1 ? '' : 'e'}'
+        : '';
+    return '$prefix$qPart$sheetPart — strzałki przełączają, dotknięcie otwiera';
   }
 
   @override
@@ -1639,9 +1672,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      'Duplikat (${_conflictIndex + 1}/${_conflictPins.length}) dla ${_conflictQueryId ?? ""}'
-                      '${_conflictSheetCount != null ? ' • Arkusz: $_conflictSheetCount wiersz${_conflictSheetCount == 1 ? '' : 'e'}' : ''}'
-                      ' — strzałki przełączają, dotknięcie otwiera',
+_formatConflictBannerLabel(_conflictPins, _conflictIndex, _conflictQueryId, _conflictSheetCount),
                       style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
                     ),
                   ),
