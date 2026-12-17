@@ -73,7 +73,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _pdfController.addListener(_onPdfCameraChanged);
-    _reloadAll().then((_) => _autoPullSheetIfClean());
+    LocalDb.instance.runDailySnapshotIfNeeded().catchError((_) {});
+    _reloadAll().then((_) => _autoSyncWhenOnline());
   }
 
   @override
@@ -83,24 +84,34 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     }
   }
 
-  Future<void> _autoPullSheetIfClean() async {
+  Future<void> _autoSyncWhenOnline() async {
     if (_autoPullInFlight || !mounted) return;
     _autoPullInFlight = true;
     try {
+      await LocalDb.instance.runDailySnapshotIfNeeded().catchError((_) {});
       final prefs = await SharedPreferences.getInstance();
       final sheetId = prefs.getString('base_excel_id')?.trim() ?? '';
       if (sheetId.isEmpty) return;
-
-      final pending = await LocalDb.instance.getPendingCount();
-      if (pending > 0) return;
 
       final connList = await Connectivity().checkConnectivity();
       final hasNet = connList.any((c) => c != ConnectivityResult.none);
       if (!hasNet) return;
 
-      await GoogleSyncService.instance.pullSheetStateToLocal();
-      if (mounted) {
-        await _reloadAll();
+      final pending = await LocalDb.instance.getPendingCount();
+      if (pending > 0) {
+        try {
+          await GoogleSyncService.instance.flushOfflineQueue();
+          if (mounted) await _reloadAll();
+        } catch (e, st) {
+          await GoogleSyncService.saveLastError('Auto-sync: $e\n$st');
+        }
+      }
+
+      if (mounted && await LocalDb.instance.getPendingCount() == 0) {
+        await GoogleSyncService.instance.pullSheetStateToLocal();
+        if (mounted) {
+          await _reloadAll();
+        }
       }
     } catch (_) {
       // Cichy fallback w tle — nie przerywamy pracy w terenie
@@ -108,6 +119,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       _autoPullInFlight = false;
     }
   }
+
+  Future<void> _autoPullSheetIfClean() => _autoSyncWhenOnline();
 
   void _onPdfCameraChanged() {
     if (!_pdfController.isReady) return;
@@ -808,7 +821,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
     _cancelDuplicateVerification();
     await _reloadAll();
-    GoogleSyncService.instance.flushOfflineQueue().then((_) => _reloadAll()).catchError((_) {});
+    GoogleSyncService.instance.flushOfflineQueue().then((_) {
+      if (mounted) _reloadAll();
+    }).catchError((e, st) {
+      GoogleSyncService.saveLastError('Background sync: $e\n$st');
+    });
   }
 
   Future<void> _markPinDeletedWithTrace(LampPin pin) async {
@@ -901,7 +918,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       _lastHighlightedId = pin.rawId;
     });
     await _reloadAll();
-    GoogleSyncService.instance.flushOfflineQueue().then((_) => _reloadAll()).catchError((_) {});
+    GoogleSyncService.instance.flushOfflineQueue().then((_) {
+      if (mounted) _reloadAll();
+    }).catchError((e, st) {
+      GoogleSyncService.saveLastError('Background sync: $e\n$st');
+    });
   }
 
   Future<void> _handleLongPressOnPage(Offset localPosition, Size overlaySize, PdfPage page) async {
@@ -1431,7 +1452,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
             newActualId: res.duplicateNewActualId,
           );
         } else {
-          GoogleSyncService.instance.flushOfflineQueue().then((_) => _reloadAll()).catchError((_) {});
+          GoogleSyncService.instance.flushOfflineQueue().then((_) {
+      if (mounted) _reloadAll();
+    }).catchError((e, st) {
+      GoogleSyncService.saveLastError('Background sync: $e\n$st');
+    });
         }
       }
       break;
