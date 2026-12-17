@@ -167,7 +167,7 @@ class PdfIndexerService {
     if (verticalFragments.length >= 2) {
       verticalFragments.sort((a, b) {
         final cxDiff = ((a.left + a.right) / 2.0) - ((b.left + b.right) / 2.0);
-        if (cxDiff.abs() > 6.5) return cxDiff.compareTo(0.0);
+        if (cxDiff.abs() > 4.5) return cxDiff.compareTo(0.0);
         return a.top.compareTo(b.top);
       });
 
@@ -179,9 +179,9 @@ class PdfIndexerService {
         while (j < verticalFragments.length) {
           final next = verticalFragments[j];
           final nextCx = (next.left + next.right) / 2.0;
-          if ((nextCx - baseCx).abs() > 7.5) break;
+          if ((nextCx - baseCx).abs() > 5.0) break;
           final gap = next.top - group.last.bottom;
-          if (gap >= -6.0 && gap <= 28.0) {
+          if (gap >= -4.0 && gap <= 20.0) {
             group.add(next);
             j++;
           } else {
@@ -373,10 +373,61 @@ class PdfIndexerService {
           }
         }
 
-        final double x0 = cand.left + offsetX;
-        final double y0 = cand.top + offsetY;
-        final double x1 = cand.right + offsetX;
-        final double y1 = cand.bottom + offsetY;
+        double rx0 = cand.left;
+        double ry0 = cand.top;
+        double rx1 = cand.right;
+        double ry1 = cand.bottom;
+        double effPageW = pageW;
+        double effPageH = pageH;
+        bool effIsVertical = isVertical;
+
+        // Uwzględnienie obrotu strony PDF (np. 90° / 270°), gdy Syncfusion podaje wymiary/koordynaty sprzed rotacji
+        switch (page.rotation) {
+          case PdfPageRotateAngle.rotateAngle90:
+            effPageW = pageH;
+            effPageH = pageW;
+            final double tx0 = pageH - cand.bottom;
+            final double ty0 = cand.left;
+            final double tx1 = pageH - cand.top;
+            final double ty1 = cand.right;
+            rx0 = min(tx0, tx1);
+            rx1 = max(tx0, tx1);
+            ry0 = min(ty0, ty1);
+            ry1 = max(ty0, ty1);
+            effIsVertical = (ry1 - ry0).abs() > ((rx1 - rx0).abs() * 1.2);
+            break;
+          case PdfPageRotateAngle.rotateAngle180:
+            final double tx0 = pageW - cand.right;
+            final double ty0 = pageH - cand.bottom;
+            final double tx1 = pageW - cand.left;
+            final double ty1 = pageH - cand.top;
+            rx0 = min(tx0, tx1);
+            rx1 = max(tx0, tx1);
+            ry0 = min(ty0, ty1);
+            ry1 = max(ty0, ty1);
+            effIsVertical = (ry1 - ry0).abs() > ((rx1 - rx0).abs() * 1.2);
+            break;
+          case PdfPageRotateAngle.rotateAngle270:
+            effPageW = pageH;
+            effPageH = pageW;
+            final double tx0 = cand.top;
+            final double ty0 = pageW - cand.right;
+            final double tx1 = cand.bottom;
+            final double ty1 = pageW - cand.left;
+            rx0 = min(tx0, tx1);
+            rx1 = max(tx0, tx1);
+            ry0 = min(ty0, ty1);
+            ry1 = max(ty0, ty1);
+            effIsVertical = (ry1 - ry0).abs() > ((rx1 - rx0).abs() * 1.2);
+            break;
+          case PdfPageRotateAngle.rotateAngle0:
+            break;
+        }
+
+        final double x0 = rx0 + offsetX;
+        final double y0 = ry0 + offsetY;
+        final double x1 = rx1 + offsetX;
+        final double y1 = ry1 + offsetY;
 
         final double wBox = (x1 - x0).abs();
         final double hBox = (y1 - y0).abs();
@@ -389,10 +440,10 @@ class PdfIndexerService {
         if (doneLocs.contains(locKey)) continue;
         doneLocs.add(locKey);
 
-        final double boxX0 = isVertical ? (x0 - 2.0) : (x0 - 3.0);
-        final double boxY0 = isVertical ? (y0 - 3.0) : (y0 - 2.0);
-        final double boxX1 = isVertical ? (x1 + 2.0) : (x1 + 3.0);
-        final double boxY1 = isVertical ? (y1 + 3.0) : (y1 + 2.0);
+        final double boxX0 = effIsVertical ? (x0 - 2.0) : (x0 - 3.0);
+        final double boxY0 = effIsVertical ? (y0 - 3.0) : (y0 - 2.0);
+        final double boxX1 = effIsVertical ? (x1 + 2.0) : (x1 + 3.0);
+        final double boxY1 = effIsVertical ? (y1 + 3.0) : (y1 + 2.0);
 
         rawPins.add({
           'pdf_name': pdfName,
@@ -404,8 +455,8 @@ class PdfIndexerService {
           'y0': boxY0,
           'x1': boxX1,
           'y1': boxY1,
-          'page_width': pageW,
-          'page_height': pageH,
+          'page_width': effPageW,
+          'page_height': effPageH,
           'is_manual_pin': 0,
         });
       }
