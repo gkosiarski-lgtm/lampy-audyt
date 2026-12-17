@@ -217,6 +217,54 @@ class LocalDb {
     return rows.map((r) => LampPin.fromMap(r)).toList();
   }
 
+
+  Future<List<LampPin>> findAllPinsByPartialId(String query) async {
+    final cleanNorm = query.trim().toUpperCase().replaceAll(RegExp(r'[^0-9A-Z]'), '');
+    if (cleanNorm.isEmpty) return const [];
+
+    final db = await database;
+    final pinRows = await db.query('lamp_pins');
+    final statuses = await getAllStatusesMap();
+
+    final Map<String, LampPin> uniqueByKey = {};
+    for (final r in pinRows) {
+      final pin = LampPin.fromMap(r);
+      final rawNorm = pin.rawId.toUpperCase().replaceAll(RegExp(r'[^0-9A-Z]'), '');
+      final curNorm = pin.currentId.toUpperCase().replaceAll(RegExp(r'[^0-9A-Z]'), '');
+      final st = statuses[pin.rawId.toLowerCase()] ??
+          (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null);
+      final stActualNorm = (st?.actualId ?? '').toUpperCase().replaceAll(RegExp(r'[^0-9A-Z]'), '');
+      final stBaseNorm = (st?.baseId ?? '').toUpperCase().replaceAll(RegExp(r'[^0-9A-Z]'), '');
+
+      final matched = rawNorm.contains(cleanNorm) ||
+          curNorm.contains(cleanNorm) ||
+          stActualNorm.contains(cleanNorm) ||
+          stBaseNorm.contains(cleanNorm);
+
+      if (matched) {
+        final key = pin.id != null
+            ? 'id:${pin.id}'
+            : '${pin.pdfName.toLowerCase()}|${pin.pageIndex}|${pin.rawId.toLowerCase()}|${pin.x0.toStringAsFixed(1)}|${pin.y0.toStringAsFixed(1)}';
+        uniqueByKey.putIfAbsent(key, () => pin);
+      }
+    }
+
+    final result = uniqueByKey.values.toList();
+    result.sort((a, b) {
+      final aRaw = a.rawId.toUpperCase().replaceAll(RegExp(r'[^0-9A-Z]'), '');
+      final bRaw = b.rawId.toUpperCase().replaceAll(RegExp(r'[^0-9A-Z]'), '');
+      final aSuffix = aRaw.endsWith(cleanNorm) ? 0 : 1;
+      final bSuffix = bRaw.endsWith(cleanNorm) ? 0 : 1;
+      if (aSuffix != bSuffix) return aSuffix.compareTo(bSuffix);
+      final pdfCmp = a.pdfName.compareTo(b.pdfName);
+      if (pdfCmp != 0) return pdfCmp;
+      final pageCmp = a.pageIndex.compareTo(b.pageIndex);
+      if (pageCmp != 0) return pageCmp;
+      return a.rawId.compareTo(b.rawId);
+    });
+    return result;
+  }
+
   Future<List<LampPin>> findAllPinsByAnyId(String idQuery) async {
     final db = await database;
     final q = idQuery.trim().toLowerCase();
