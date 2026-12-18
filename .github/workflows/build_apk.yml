@@ -65,6 +65,7 @@ jobs:
           flutter create --platforms=android --org=pl.loginet.lampy --project-name=lampy_audyt _fresh_android
           mv _fresh_android/android android
           rm -rf _fresh_android
+          cp "$HOME/.android/debug.keystore" android/app/signing.keystore
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if [ -f "$MANIFEST" ]; then
             if ! grep -q "android.permission.CAMERA" "$MANIFEST"; then
@@ -88,21 +89,65 @@ jobs:
               fi
               GRADLE_FILE="$GRADLE_FILE" python3 - << 'EOF'
           import os
+          import re
           from pathlib import Path
 
           p = Path(os.environ["GRADLE_FILE"])
           txt = p.read_text(encoding="utf-8")
-          if "release {" in txt and "signingConfig = signingConfigs.debug" not in txt and "signingConfig signingConfigs.debug" not in txt:
-              ins = "signingConfig = signingConfigs.debug" if "=" in txt else "signingConfig signingConfigs.debug"
-              txt = txt.replace("release {", f"release {{\n            {ins}", 1)
-              p.write_text(txt, encoding="utf-8")
+          is_kts = p.suffix == ".kts"
+
+          if is_kts:
+              signing_block = """    signingConfigs {
+                  create("fixedRelease") {
+                      storeFile = file("signing.keystore")
+                      storePassword = "android"
+                      keyAlias = "androiddebugkey"
+                      keyPassword = "android"
+                  }
+              }
+          """
+              if 'create("fixedRelease")' not in txt and "buildTypes {" in txt:
+                  txt = txt.replace("buildTypes {", signing_block + "\n    buildTypes {", 1)
+              txt = re.sub(
+                  r'(getByName\("release"\)\s*\{[^}]*?signingConfig\s*=\s*)signingConfigs\.getByName\("debug"\)',
+                  r'\1signingConfigs.getByName("fixedRelease")',
+                  txt,
+              )
+              if 'signingConfigs.getByName("fixedRelease")' not in txt and "release {" in txt:
+                  txt = txt.replace("release {", 'release {\n            signingConfig = signingConfigs.getByName("fixedRelease")', 1)
+          else:
+              signing_block = """    signingConfigs {
+                  fixedRelease {
+                      storeFile file("signing.keystore")
+                      storePassword "android"
+                      keyAlias "androiddebugkey"
+                      keyPassword "android"
+                  }
+              }
+          """
+              if "fixedRelease {" not in txt and "buildTypes {" in txt:
+                  txt = txt.replace("buildTypes {", signing_block + "\n    buildTypes {", 1)
+              txt = re.sub(
+                  r'(release\s*\{[^}]*?signingConfig\s*=\s*)signingConfigs\.debug',
+                  r'\1signingConfigs.fixedRelease',
+                  txt,
+              )
+              txt = re.sub(
+                  r'(release\s*\{[^}]*?signingConfig\s+)signingConfigs\.debug',
+                  r'\1signingConfigs.fixedRelease',
+                  txt,
+              )
+              if "signingConfigs.fixedRelease" not in txt and "release {" in txt:
+                  txt = txt.replace("release {", "release {\n            signingConfig = signingConfigs.fixedRelease", 1)
+
+          p.write_text(txt, encoding="utf-8")
           EOF
-              if ! grep -qE "signingConfig\s*=?\s*signingConfigs\.debug" "$GRADLE_FILE"; then
-                echo "BŁĄD: Nie udało się wymusić signingConfig dla release w $GRADLE_FILE"
+              if ! grep -q "fixedRelease" "$GRADLE_FILE"; then
+                echo "BŁĄD: Nie udało się wymusić signingConfigs.fixedRelease w $GRADLE_FILE"
                 exit 1
               fi
               echo "=== WERYFIKACJA applicationId / signingConfig w $GRADLE_FILE ==="
-              grep -nE "applicationId|namespace|signingConfig" "$GRADLE_FILE" || true
+              grep -nE "applicationId|namespace|signingConfig|storeFile|fixedRelease" "$GRADLE_FILE" || true
             fi
           done
           PROGUARD="android/app/proguard-rules.pro"
