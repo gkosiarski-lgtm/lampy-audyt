@@ -419,7 +419,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
     }
     _isDeleted = st?.isDeleted ?? false;
     _isOutOfBase = (st?.isOutOfBase ?? false) || widget.addNewExcelRowMode;
-    _hasRelocatedCoords = (st?.hasRelocatedCoords ?? false) || widget.forceSaveCoords;
+    _hasRelocatedCoords = (st?.hasRelocatedCoords ?? false) || widget.forceSaveCoords || _isOutOfBase;
     _appendCoords = widget.appendCoordsMode;
 
     if (scanned.isNotEmpty || (widget.initialComment?.trim().isNotEmpty == true)) {
@@ -1105,6 +1105,18 @@ class _LampActionSheetState extends State<LampActionSheet> {
       if (parsedCoords.isNotEmpty) {
         targetX = parsedCoords.last.x;
         targetY = parsedCoords.last.y;
+      }
+      if (_isOutOfBase && parsedCoords.isEmpty && !widget.pin.isManualPin) {
+        setState(() => _saving = false);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Dla nowej oprawy musisz wskazać miejsce na mapie PDF (przycisk „Wskaż”).'),
+              backgroundColor: Colors.red,
+            ),
+          );
+        }
+        return;
       }
 
       final coordsEntry = _coordsCtrl.text.trim().isNotEmpty
@@ -2037,12 +2049,30 @@ class _LampActionSheetState extends State<LampActionSheet> {
                     });
                   },
                 ),
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Nowa oprawa poza bazą (nowy wiersz w Google Sheets)'),
-                  value: _isOutOfBase,
-                  onChanged: (v) => _markDirty(() => _isOutOfBase = v ?? false),
-                ),
+                if (_isOutOfBase) ...[
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFE3F2FD),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFF1565C0)),
+                    ),
+                    child: const Row(
+                      children: [
+                        Icon(Icons.info_outline, size: 18, color: Color(0xFF0D47A1)),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Nowa oprawa — zostanie dodana do arkusza. Wskaż jej miejsce na planie.',
+                            style: TextStyle(fontSize: 12, color: Color(0xFF0D47A1), fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Zaktualizuj / przenieś współrzędne PDF'),
@@ -2063,9 +2093,14 @@ class _LampActionSheetState extends State<LampActionSheet> {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      OutlinedButton(
-                        onPressed: _pickManualPinTarget,
-                        child: const Text('Wskaż'),
+                      OutlinedButton.icon(
+                        onPressed: _saving
+                            ? null
+                            : () => Navigator.of(context).pop(
+                                  const LampActionSheetResult(requestRelocateOnMap: true),
+                                ),
+                        icon: const Icon(Icons.my_location, size: 18),
+                        label: const Text('Wskaż'),
                       ),
                     ],
                   ),
