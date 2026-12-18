@@ -622,18 +622,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           title: Text('Nie znaleziono na planie: $formattedId'),
           content: const Text(
             'Ten numer nie występuje na żadnym załadowanym rysunku PDF.\n\n'
-            '• Wybierz "Dodaj nową oprawę", jeśli to dodatkowa lampa spoza planu.\n'
-            '• Wybierz "Przenieś / podmień oprawę", jeśli oprawa zmieniła miejsce lub numer.',
+            'Dotknij „Dodaj i wskaż miejsce”, aby umieścić oprawę bezpośrednio na planie.',
           ),
           actions: [
             TextButton(onPressed: () => Navigator.of(ctx).pop('cancel'), child: const Text('Anuluj')),
-            OutlinedButton(
-              onPressed: () => Navigator.of(ctx).pop('replace_old'),
-              child: const Text('Przenieś / podmień (wskażę na planie)'),
-            ),
             ElevatedButton(
               onPressed: () => Navigator.of(ctx).pop('new_lamp'),
-              child: const Text('Dodaj nową oprawę'),
+              child: const Text('Dodaj i wskaż miejsce'),
             ),
           ],
         ),
@@ -2321,6 +2316,78 @@ class _PinsOverlayPainter extends CustomPainter {
       final bool isVerticalBox = origH > (origW * 1.2);
 
       if (!hasBattery && !hasModule && !hasCommentOnly) {
+        final Color blueBorder = isActiveDup
+            ? const Color(0xFFFF6D00)
+            : (isDupMember ? const Color(0xFFF9A825) : const Color(0xFF1565C0));
+
+        if (pin.isManualPin) {
+          final String displayNum = (st != null &&
+                  st.actualId.trim().isNotEmpty &&
+                  st.actualId.trim().toLowerCase() != 'brak')
+              ? st.actualId.trim()
+              : (pin.currentId.trim().isNotEmpty ? pin.currentId.trim() : pin.rawId.trim());
+          final double shortDim = isVerticalBox ? origW : origH;
+          final double longDim = isVerticalBox ? origH : origW;
+          final double fontSize = (shortDim * 0.65).clamp(6.5, 10.5);
+
+          final textPainter = TextPainter(
+            text: TextSpan(
+              text: displayNum,
+              style: TextStyle(
+                color: const Color(0xFF0D47A1),
+                fontSize: fontSize,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            textDirection: ui.TextDirection.ltr,
+            ellipsis: '…',
+            maxLines: 1,
+          )..layout();
+
+          final double maxLabelLong = max(longDim * 1.85, 138.0);
+          final double desiredLong =
+              (textPainter.width + (8.0 * scale).clamp(4.0, 12.0)).clamp(longDim, maxLabelLong);
+          final double desiredShort = shortDim.clamp(6.0, 15.0);
+
+          final rect = Rect.fromCenter(
+            center: isVerticalBox
+                ? Offset(cx - (0.8 * scale).clamp(0.0, 1.5), cy)
+                : Offset(cx, cy - (0.8 * scale).clamp(0.0, 1.5)),
+            width: isVerticalBox ? desiredShort : desiredLong,
+            height: isVerticalBox ? desiredLong : desiredShort,
+          );
+
+          fillPaint.color = const Color(0xFFE3F2FD).withOpacity(0.92);
+          canvas.drawRect(rect, fillPaint);
+
+          strokePaint
+            ..color = blueBorder
+            ..strokeWidth = (1.8 / safeZoom).clamp(0.8, 2.8);
+          canvas.drawRect(rect, strokePaint);
+
+          if (isVerticalBox) {
+            textPainter.layout(maxWidth: max(0.0, rect.height - 4.0));
+            canvas.save();
+            canvas.translate(rect.center.dx, rect.center.dy);
+            canvas.rotate(-pi / 2);
+            textPainter.paint(
+              canvas,
+              Offset(-textPainter.width / 2.0, -textPainter.height / 2.0),
+            );
+            canvas.restore();
+          } else {
+            textPainter.layout(maxWidth: max(0.0, rect.width - 4.0));
+            final double tx = rect.left + ((rect.width - textPainter.width) / 2.0).clamp(0.0, double.infinity);
+            final double ty = rect.top + ((rect.height - textPainter.height) / 2.0).clamp(0.0, double.infinity);
+            textPainter.paint(canvas, Offset(tx, ty));
+          }
+
+          if (isSelected) {
+            _drawHighlightHalo(canvas, rect, safeZoom, isActiveDup, isDupMember);
+          }
+          continue;
+        }
+
         final double compactW = isVerticalBox ? origW.clamp(5.0, 11.0) : origW.clamp(12.0, 88.0);
         final double compactH = isVerticalBox ? origH.clamp(12.0, 88.0) : origH.clamp(5.0, 11.0);
         final rect = Rect.fromCenter(
@@ -2332,9 +2399,7 @@ class _PinsOverlayPainter extends CustomPainter {
         );
 
         strokePaint
-          ..color = isActiveDup
-              ? const Color(0xFFFF6D00)
-              : (isDupMember ? const Color(0xFFF9A825) : const Color(0xFF1565C0))
+          ..color = blueBorder
           ..strokeWidth = (1.8 / safeZoom).clamp(0.8, 2.6);
         canvas.drawRect(rect, strokePaint);
 
