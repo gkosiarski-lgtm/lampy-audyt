@@ -831,6 +831,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
     );
   }
 
+  // ignore: unused_element
   Future<void> _pickManualPinTarget() async {
     final candidates = widget.pagePins
         .where((other) => other.id != widget.pin.id)
