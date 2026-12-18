@@ -1103,6 +1103,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           }
         }
       }
+  }
+
   Future<void> _handleTapOnPage(Offset localPosition, Size overlaySize, PdfPage page) async {
     final scaleX = page.width / overlaySize.width;
     final scaleY = page.height / overlaySize.height;
