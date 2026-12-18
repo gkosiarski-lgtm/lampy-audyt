@@ -969,6 +969,24 @@ class _LampActionSheetState extends State<LampActionSheet> {
     return res == true;
   }
 
+  bool _hasNonAuditComment(String raw) {
+    final cleaned = raw
+        .split('|')
+        .map((p) => p.trim())
+        .where((p) {
+          if (p.isEmpty) return false;
+          final low = p.toLowerCase();
+          if (low.startsWith('[korekta:')) return false;
+          if (low.startsWith('korekta:')) return false;
+          if (low.startsWith('__clear_')) return false;
+          if (low.startsWith('nowe miejsce po przeniesieniu')) return false;
+          return true;
+        })
+        .join(' ')
+        .trim();
+    return cleaned.isNotEmpty;
+  }
+
   void _appendAuditNote(String note) {
     final cur = _commentCtrl.text.trim();
     if (cur.contains(note)) return;
@@ -1310,7 +1328,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
     }
 
     final bool hasCommentOnly =
-        !_hasBattery && !_hasModule && _commentCtrl.text.trim().isNotEmpty;
+        !_hasBattery && !_hasModule && _hasNonAuditComment(_commentCtrl.text);
 
     final Color bgColor;
     final Color borderColor;
@@ -2071,17 +2089,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 const SizedBox(height: 12),
                 Row(
                   children: [
-                    OutlinedButton.icon(
-                    onPressed: _saving
-                        ? null
-                        : () => Navigator.of(context).pop(
-                              const LampActionSheetResult(requestRelocateOnMap: true),
-                            ),
-                    icon: const Icon(Icons.my_location),
-                    label: const Text('Wskaż nowe miejsce na mapie'),
-                  ),
-                  const SizedBox(height: 8),
-ElevatedButton.icon(
+                    ElevatedButton.icon(
                       onPressed: _saving ? null : () => _takePhoto(isModule: false),
                       icon: const Icon(Icons.camera_alt),
                       label: Text(_photoPath != null ? 'Zrób nowe zdjęcie' : 'Zrób zdjęcie'),
