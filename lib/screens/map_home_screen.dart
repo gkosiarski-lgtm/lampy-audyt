@@ -972,11 +972,91 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       );
       if (confirm == true) {
         await LocalDb.instance.deleteManualPin(hitPin.rawId, hitPin.pdfName, hitPin.pageIndex);
+        final prefs = await SharedPreferences.getInstance();
+        final author = prefs.getString('author_name') ?? '';
+        final now = DateTime.now();
+        final stamp = DateFormat('yyyy-MM-dd HH:mm').format(now);
+        final existing = _resolveStatusForPin(hitPin);
+        final removedEntry = GoogleSyncService.formatShortCoordEntry(
+          hitPin.pdfName,
+          hitPin.centerX,
+          hitPin.centerY,
+        );
+        final remainingCoords = GoogleSyncService.removeCoordEntry(
+          existing?.coordsRaw ?? '',
+          removedEntry,
+          hitPin.pdfName,
+          hitPin.centerX,
+          hitPin.centerY,
+        );
+        final baseIdClean = IdUtils.formatMacId(hitPin.rawId, mask: _lampMask);
+        final updatedStatus = LampStatus(
+          baseId: baseIdClean,
+          actualId: existing?.actualId ?? '',
+          lampModel: existing?.lampModel ?? hitPin.detectedModel,
+          hasBattery: existing?.hasBattery ?? false,
+          batteryCapacity: existing?.batteryCapacity ?? '',
+          batteryTech: existing?.batteryTech ?? '',
+          hasModule: existing?.hasModule ?? false,
+          moduleSpec: existing?.moduleSpec ?? '',
+          isDeleted: existing?.isDeleted ?? false,
+          deletedAt: existing?.deletedAt ?? '',
+          comment: existing?.comment ?? '',
+          author: author,
+          photoLocalPath: existing?.photoLocalPath ?? '',
+          photoDriveUrl: existing?.photoDriveUrl ?? '',
+          modulePhotoLocalPath: existing?.modulePhotoLocalPath ?? '',
+          modulePhotoDriveUrl: existing?.modulePhotoDriveUrl ?? '',
+          isOutOfBase: remainingCoords.isNotEmpty ? (existing?.isOutOfBase ?? false) : false,
+          hasRelocatedCoords: remainingCoords.isNotEmpty,
+          coordsRaw: remainingCoords,
+          pdfName: remainingCoords.isNotEmpty ? hitPin.pdfName : '',
+          pageIndex: hitPin.pageIndex,
+          pinX: remainingCoords.isNotEmpty ? hitPin.centerX : null,
+          pinY: remainingCoords.isNotEmpty ? hitPin.centerY : null,
+          updatedAt: stamp,
+        );
+        await LocalDb.instance.upsertStatus(updatedStatus);
+        await LocalDb.instance.enqueueAction(
+          SyncQueueItem(
+            baseId: baseIdClean,
+            actualId: updatedStatus.actualId,
+            lampModel: updatedStatus.lampModel,
+            hasBattery: updatedStatus.hasBattery,
+            batteryCapacity: updatedStatus.batteryCapacity,
+            batteryTech: updatedStatus.batteryTech,
+            hasModule: updatedStatus.hasModule,
+            moduleSpec: updatedStatus.moduleSpec,
+            isDeleted: false,
+            deletedAt: '',
+            comment: '__CLEAR_COORD__:$removedEntry',
+            author: author,
+            photoLocalPath: '',
+            photoFileName: '',
+            photoTakenAt: stamp,
+            isOutOfBase: false,
+            hasRelocatedCoords: true,
+            coordsEntry: remainingCoords,
+            appendCoords: false,
+            addNewExcelRow: false,
+            pdfName: hitPin.pdfName,
+            pageIndex: hitPin.pageIndex,
+            pinX: hitPin.centerX,
+            pinY: hitPin.centerY,
+            createdAt: now.toIso8601String(),
+            synced: 0,
+          ),
+        );
         if (_lastHighlightedPinId == hitPin.id) {
           _lastHighlightedPinId = null;
           _lastHighlightedId = null;
         }
         await _reloadAll();
+        GoogleSyncService.instance.flushOfflineQueue().then((_) {
+          if (mounted) _reloadAll();
+        }).catchError((e, st) {
+          GoogleSyncService.saveLastError('Background sync: $e\n$st');
+        });
       }
     } else {
       await _markPinDeletedWithTrace(hitPin);
