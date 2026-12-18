@@ -1472,10 +1472,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         final targetId = IdUtils.formatMacId(activePin.rawId, mask: _lampMask);
         if (!mounted) return;
         setState(() {
-          _pendingRelocateOldId = targetId;
-          _pendingRelocateOldPin = activePin;
-          _pendingAddNewLampId = null;
-          _pendingAddNewLampModel = null;
+          _pendingRelocateBaseId = targetId;
+          _pendingNewLampIdToPlace = null;
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Dotknij na planie nowe miejsce dla $targetId')),
