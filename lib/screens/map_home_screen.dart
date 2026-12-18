@@ -359,7 +359,30 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       }
     }
 
-    return result;
+    final byId = <String, LampPin>{};
+    final out = <LampPin>[];
+    for (final pin in result) {
+      final norm = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
+      if (norm.isEmpty) {
+        out.add(pin);
+        continue;
+      }
+      final prev = byId[norm];
+      if (prev == null) {
+        byId[norm] = pin;
+        out.add(pin);
+      } else {
+        final prevIdx = out.indexWhere((p) => identical(p, prev));
+        if (prevIdx != -1) {
+          final keeper = (pin.isManualPin && !prev.isManualPin)
+              ? pin
+              : (_shouldKeepCandidatePin(pin, prev) ? pin : prev);
+          byId[norm] = keeper;
+          out[prevIdx] = keeper;
+        }
+      }
+    }
+    return out;
   }
 
   Future<String?> _findExistingPdfFile(String pdfName) async {
@@ -1054,7 +1077,75 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         });
       }
     } else {
-      await _markPinDeletedWithTrace(hitPin);
+      if (!mounted) return;
+      final action = await showModalBottomSheet<String>(
+        context: context,
+        builder: (ctx) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.close, color: Colors.red),
+                title: const Text('Skreśl na czerwono'),
+                subtitle: Text('Oznacz ${hitPin.displayId} jako skreśloną na planie'),
+                onTap: () => Navigator.of(ctx).pop('strike'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.delete_forever, color: Colors.red),
+                title: const Text('Usuń z mapy i bazy (razem z pinami)'),
+                subtitle: Text('Trwale usuwa piny i wpis ${hitPin.displayId} z lokalnej bazy'),
+                onTap: () => Navigator.of(ctx).pop('delete_db'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (action == 'strike') {
+        await _markPinDeletedWithTrace(hitPin);
+      } else if (action == 'delete_db') {
+        if (!mounted) return;
+        final confirm = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Usunąć z mapy i bazy?'),
+            content: Text(
+              'Czy na pewno trwale usunąć ${hitPin.displayId} wraz z powiązanymi pinami i wpisem z lokalnej bazy? Tej operacji nie da się cofnąć.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Anuluj'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.red,
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: const Text('Usuń z mapy i bazy'),
+              ),
+            ],
+          ),
+        );
+        if (confirm == true) {
+          final baseIdClean = IdUtils.formatMacId(hitPin.rawId, mask: _lampMask);
+          await LocalDb.instance.deleteLampCompletely(
+            baseId: baseIdClean,
+            rawId: hitPin.rawId,
+            pinId: hitPin.id,
+          );
+          if (_lastHighlightedPinId == hitPin.id) {
+            _lastHighlightedPinId = null;
+            _lastHighlightedId = null;
+          }
+          await _reloadAll();
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Usunięto ${hitPin.displayId} z mapy i bazy.')),
+            );
+          }
+        }
+      }
     }
   }
 
