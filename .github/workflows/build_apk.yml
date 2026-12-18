@@ -30,6 +30,16 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/pubspec.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
       - name: Restore fixed Android keystore from secret
         run: |
           set -e
@@ -50,6 +60,7 @@ jobs:
 
       - name: Generate fresh Flutter Android project
         run: |
+          set -e
           rm -rf android _fresh_android
           flutter create --platforms=android --org=pl.loginet.lampy --project-name=lampy_audyt _fresh_android
           mv _fresh_android/android android
@@ -76,16 +87,20 @@ jobs:
                 sed -i 's/getDefaultProguardFile("proguard-android-optimize.txt")/getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"/' "$GRADLE_FILE"
               fi
               python3 -c '
-          from pathlib import Path
-          p = Path("'"$GRADLE_FILE"'")
-          txt = p.read_text(encoding="utf-8")
-          if "release {" in txt and "signingConfig = signingConfigs.debug" not in txt and "signingConfig signingConfigs.debug" not in txt:
-              ins = "signingConfig = signingConfigs.debug" if "=" in txt else "signingConfig signingConfigs.debug"
-              txt = txt.replace("release {", f"release {{\n            {ins}", 1)
-              p.write_text(txt, encoding="utf-8")
-          '
-              echo "=== ZAWARTOŚĆ $GRADLE_FILE ==="
-              cat "$GRADLE_FILE"
+from pathlib import Path
+p = Path("'"$GRADLE_FILE"'")
+txt = p.read_text(encoding="utf-8")
+if "release {" in txt and "signingConfig = signingConfigs.debug" not in txt and "signingConfig signingConfigs.debug" not in txt:
+    ins = "signingConfig = signingConfigs.debug" if "=" in txt else "signingConfig signingConfigs.debug"
+    txt = txt.replace("release {", f"release {{\n            {ins}", 1)
+    p.write_text(txt, encoding="utf-8")
+'
+              if ! grep -qE "signingConfig\s*=?\s*signingConfigs\.debug" "$GRADLE_FILE"; then
+                echo "BŁĄD: Nie udało się wymusić signingConfig dla release w $GRADLE_FILE"
+                exit 1
+              fi
+              echo "=== WERYFIKACJA applicationId / signingConfig w $GRADLE_FILE ==="
+              grep -nE "applicationId|namespace|signingConfig" "$GRADLE_FILE" || true
             fi
           done
           PROGUARD="android/app/proguard-rules.pro"
@@ -102,9 +117,6 @@ jobs:
 
       - name: Build release APK (split per ABI)
         run: flutter build apk --release --split-per-abi
-
-      - name: Build universal release APK
-        run: flutter build apk --release
 
       - name: Verify APK signature SHA1
         run: |
