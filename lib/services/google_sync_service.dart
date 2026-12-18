@@ -1169,7 +1169,7 @@ class GoogleSyncService {
         explicitTech: batTechColVal,
       );
 
-      final bool hasModEntry = modDateVal.isNotEmpty || modPowerVal.isNotEmpty || rawModPhotoCell.isNotEmpty;
+      final bool hasModEntry = modDateVal.isNotEmpty || modPowerVal.isNotEmpty;
       final String effectiveModSpec = modPowerVal.isNotEmpty
           ? modPowerVal
           : (modDateVal.isNotEmpty ? extractHumanDateTimeFromText(modDateVal) : '');
@@ -1342,10 +1342,74 @@ class GoogleSyncService {
   }
 
   Future<String> _flushOfflineQueueInternal() async {
-    final pending = await LocalDb.instance.getPendingQueue();
-    if (pending.isEmpty) {
+    final rawPending = await LocalDb.instance.getPendingQueue();
+    if (rawPending.isEmpty) {
       return 'Wszystkie dane są już zsynchronizowane.';
     }
+    // Zwijanie wielokrotnych wpisów dla tego samego baseId (bez zmiany kolejności między różnymi lampami)
+    final Map<String, SyncQueueItem> latestByBase = {};
+    final Map<String, List<int>> supersededIdsByBase = {};
+    final List<SyncQueueItem> pending = [];
+    for (final q in rawPending) {
+      final isSpecial = q.comment.trim().startsWith('__CLEAR_COORD__:') || q.addNewExcelRow;
+      if (isSpecial || q.baseId.trim().isEmpty) {
+        pending.add(q);
+        continue;
+      }
+      final key = IdUtils.normalizeRaw(q.baseId);
+      if (latestByBase.containsKey(key)) {
+        final prev = latestByBase[key]!;
+        if (prev.id != null) {
+          supersededIdsByBase.putIfAbsent(key, () => []).add(prev.id!);
+        }
+        final prevFlags = <String>[
+          if (prev.comment.contains('__CLEAR_BAT__') && !q.hasBattery) '__CLEAR_BAT__',
+          if (prev.comment.contains('__CLEAR_MOD__') && !q.hasModule) '__CLEAR_MOD__',
+          if (prev.comment.contains('__CLEAR_DEL__') && !q.isDeleted) '__CLEAR_DEL__',
+        ];
+        final mergedComment = [
+          q.comment.trim(),
+          ...prevFlags.where((f) => !q.comment.contains(f)),
+        ].where((e) => e.isNotEmpty).join(' ');
+        latestByBase[key] = SyncQueueItem(
+          id: q.id,
+          baseId: q.baseId,
+          actualId: q.actualId,
+          lampModel: q.lampModel,
+          hasBattery: q.hasBattery,
+          batteryCapacity: q.batteryCapacity,
+          batteryTech: q.batteryTech,
+          hasModule: q.hasModule,
+          moduleSpec: q.moduleSpec,
+          isDeleted: q.isDeleted,
+          deletedAt: q.deletedAt,
+          comment: mergedComment,
+          author: q.author,
+          photoLocalPath: q.photoLocalPath.isNotEmpty ? q.photoLocalPath : prev.photoLocalPath,
+          photoFileName: q.photoFileName.isNotEmpty ? q.photoFileName : prev.photoFileName,
+          photoTakenAt: q.photoTakenAt.isNotEmpty ? q.photoTakenAt : prev.photoTakenAt,
+          existingPhotoDriveUrl: q.existingPhotoDriveUrl.isNotEmpty ? q.existingPhotoDriveUrl : prev.existingPhotoDriveUrl,
+          modulePhotoLocalPath: q.modulePhotoLocalPath.isNotEmpty ? q.modulePhotoLocalPath : prev.modulePhotoLocalPath,
+          modulePhotoFileName: q.modulePhotoFileName.isNotEmpty ? q.modulePhotoFileName : prev.modulePhotoFileName,
+          modulePhotoTakenAt: q.modulePhotoTakenAt.isNotEmpty ? q.modulePhotoTakenAt : prev.modulePhotoTakenAt,
+          existingModulePhotoDriveUrl: q.existingModulePhotoDriveUrl.isNotEmpty ? q.existingModulePhotoDriveUrl : prev.existingModulePhotoDriveUrl,
+          isOutOfBase: q.isOutOfBase,
+          hasRelocatedCoords: q.hasRelocatedCoords || prev.hasRelocatedCoords,
+          coordsEntry: q.coordsEntry.isNotEmpty ? q.coordsEntry : prev.coordsEntry,
+          appendCoords: q.appendCoords,
+          addNewExcelRow: q.addNewExcelRow,
+          pdfName: q.pdfName,
+          pageIndex: q.pageIndex,
+          pinX: q.pinX ?? prev.pinX,
+          pinY: q.pinY ?? prev.pinY,
+          createdAt: q.createdAt,
+          synced: q.synced,
+        );
+      } else {
+        latestByBase[key] = q;
+      }
+    }
+    pending.addAll(latestByBase.values);
 
     final prefs = await SharedPreferences.getInstance();
     final folderId = prefs.getString('drive_folder_id') ?? '';
@@ -1753,6 +1817,14 @@ class GoogleSyncService {
 
     for (final qId in processedQueueIds) {
       await LocalDb.instance.markQueueItemSynced(qId);
+      final normKey = IdUtils.normalizeRaw(item.baseId);
+      final oldIds = supersededIdsByBase[normKey];
+      if (oldIds != null && oldIds.isNotEmpty) {
+        for (final oldId in oldIds) {
+          await LocalDb.instance.markQueueItemSynced(oldId);
+        }
+        oldIds.clear();
+      }
     }
 
     final activeName = prefs.getString('base_excel_name') ?? 'Google Sheets';
