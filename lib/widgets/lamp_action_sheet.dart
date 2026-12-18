@@ -2085,9 +2085,13 @@ class _LampActionSheetState extends State<LampActionSheet> {
                       Expanded(
                         child: TextField(
                           controller: _coordsCtrl,
-                          decoration: const InputDecoration(
-                            labelText: 'Współrzędne PDF',
-                            border: OutlineInputBorder(),
+                          readOnly: true,
+                          enableInteractiveSelection: true,
+                          decoration: InputDecoration(
+                            labelText: 'Współrzędne PDF (podgląd)',
+                            filled: true,
+                            fillColor: Colors.black.withOpacity(0.04),
+                            border: const OutlineInputBorder(),
                             isDense: true,
                           ),
                         ),
