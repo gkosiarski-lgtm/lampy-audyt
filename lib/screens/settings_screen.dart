@@ -80,6 +80,79 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return list;
   }
 
+  String _normalizePdfKey(String name) {
+    var base = p.basename(name.trim()).toLowerCase();
+    if (base.endsWith('.pdf')) {
+      base = base.substring(0, base.length - 4);
+    }
+    base = base.replaceAll(RegExp(r'\s*\(\d+\)\s*$'), '');
+    base = base.replaceAll(RegExp(r'\.+'), '.');
+    base = base.replaceAll(RegExp(r'\s+'), ' ').trim();
+    while (base.endsWith('.')) {
+      base = base.substring(0, base.length - 1).trim();
+    }
+    return base;
+  }
+
+  Future<void> _deletePdfFromApp(String pdfName) async {
+    final baseName = p.basename(pdfName.trim());
+    if (baseName.isEmpty) return;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Usunąć rzut PDF?'),
+        content: Text(
+          'Czy usunąć plik „$baseName” z aplikacji oraz wszystkie przypisane do niego piny z lokalnej bazy?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Anuluj'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Usuń PDF'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+
+    setState(() => _busy = true);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final docsDir = await getApplicationDocumentsDirectory();
+      for (final folder in ['rzuty_pdf', 'pdfs']) {
+        final f = File(p.join(docsDir.path, folder, baseName));
+        if (f.existsSync()) {
+          await f.delete();
+        }
+      }
+      final rootF = File(p.join(docsDir.path, baseName));
+      if (rootF.existsSync()) {
+        await rootF.delete();
+      }
+      await LocalDb.instance.deletePinsForPdf(baseName);
+
+      final list = (prefs.getStringList('loaded_pdfs') ?? <String>[])
+          .where((n) => p.basename(n.trim()).toLowerCase() != baseName.toLowerCase())
+          .toList()
+        ..sort();
+      await prefs.setStringList('loaded_pdfs', list);
+      await _loadPrefs();
+      if (!mounted) return;
+      setState(() {
+        _statusLog = 'Usunięto rzut PDF: $baseName oraz powiązane piny.';
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<String?> _resolveLocalPdfPath(String pdfNameOrPath) async {
     if (File(pdfNameOrPath).existsSync()) {
       return pdfNameOrPath;
@@ -484,12 +557,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final pdfStoreDir = await _getPdfStorageDir();
       final currentList = (prefs.getStringList('loaded_pdfs') ?? <String>[]).toSet();
 
+      final existingNormKeys = currentList.map(_normalizePdfKey).toSet();
       int totalIndexed = 0;
       int importedFiles = 0;
+      int skippedDuplicates = 0;
       for (final f in result.files) {
         final srcPath = f.path;
         if (srcPath == null) continue;
         final pdfName = p.basename(f.name.isNotEmpty ? f.name : srcPath);
+        final normKey = _normalizePdfKey(pdfName);
+        if (currentList.any((e) => p.basename(e).toLowerCase() == pdfName.toLowerCase()) ||
+            existingNormKeys.contains(normKey)) {
+          skippedDuplicates++;
+          continue;
+        }
         final storedFile = File(p.join(pdfStoreDir.path, pdfName));
         if (srcPath != storedFile.path) {
           await File(srcPath).copy(storedFile.path);
@@ -503,6 +584,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           knownIds: knownIds,
         );
         currentList.add(pdfName);
+        existingNormKeys.add(normKey);
         totalIndexed += count;
         importedFiles++;
       }
@@ -627,7 +709,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   if (_loadedPdfs.isNotEmpty) ...[
                     const SizedBox(height: 8),
                     Text('Wczytane rzuty (${_loadedPdfs.length}):', style: const TextStyle(fontWeight: FontWeight.w600)),
-                    ..._loadedPdfs.map((n) => Text('• ${p.basename(n)}', style: const TextStyle(fontSize: 13))),
+                    ..._loadedPdfs.map(
+                      (n) => Row(
+                        children: [
+                          Expanded(
+                            child: Text('• ${p.basename(n)}', style: const TextStyle(fontSize: 13)),
+                          ),
+                          IconButton(
+                            icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
+                            tooltip: 'Usuń rzut PDF',
+                            visualDensity: VisualDensity.compact,
+                            onPressed: _busy ? null : () => _deletePdfFromApp(n),
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                 ],
               ),
