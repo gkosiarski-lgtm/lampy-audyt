@@ -1149,6 +1149,13 @@ class _LampActionSheetState extends State<LampActionSheet> {
         );
       }
 
+      final queueComment = [
+        comment,
+        if (_clearBatteryCols) '__CLEAR_BAT__',
+        if (_clearModuleCols) '__CLEAR_MOD__',
+        if (_clearDeletedCol) '__CLEAR_DEL__',
+      ].where((e) => e.trim().isNotEmpty).join(' ');
+
       final queueItem = SyncQueueItem(
         baseId: baseId,
         actualId: actualId,
@@ -1160,7 +1167,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
         moduleSpec: modSpec,
         isDeleted: _isDeleted,
         deletedAt: _isDeleted ? effectiveTs : '',
-        comment: comment,
+        comment: queueComment,
         author: author,
         photoLocalPath: finalPhotoPath ?? '',
         photoFileName: finalPhotoPath != null ? p.basename(finalPhotoPath) : '',
