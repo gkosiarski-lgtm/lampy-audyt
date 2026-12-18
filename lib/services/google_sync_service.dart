@@ -1442,6 +1442,7 @@ class GoogleSyncService {
 
     int syncedCount = 0;
     final List<int> processedQueueIds = [];
+    final Map<int, String> processedBaseIdByQueueId = {};
     final List<sheets.ValueRange> batchUpdates = [];
 
     List<String> ensureRowBuffer(int targetRow) {
@@ -1801,6 +1802,7 @@ class GoogleSyncService {
 
       if (qId != null) {
         processedQueueIds.add(qId);
+        processedBaseIdByQueueId[qId] = item.baseId;
       }
       syncedCount++;
     }
@@ -1817,13 +1819,16 @@ class GoogleSyncService {
 
     for (final qId in processedQueueIds) {
       await LocalDb.instance.markQueueItemSynced(qId);
-      final normKey = IdUtils.normalizeRaw(item.baseId);
-      final oldIds = supersededIdsByBase[normKey];
-      if (oldIds != null && oldIds.isNotEmpty) {
-        for (final oldId in oldIds) {
-          await LocalDb.instance.markQueueItemSynced(oldId);
+      final baseIdForQ = processedBaseIdByQueueId[qId];
+      if (baseIdForQ != null && baseIdForQ.isNotEmpty) {
+        final normKey = IdUtils.normalizeRaw(baseIdForQ);
+        final oldIds = supersededIdsByBase[normKey];
+        if (oldIds != null && oldIds.isNotEmpty) {
+          for (final oldId in oldIds) {
+            await LocalDb.instance.markQueueItemSynced(oldId);
+          }
+          oldIds.clear();
         }
-        oldIds.clear();
       }
     }
 
