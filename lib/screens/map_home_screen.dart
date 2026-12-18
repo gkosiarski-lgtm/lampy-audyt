@@ -385,6 +385,20 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     return out;
   }
 
+  String _normalizePdfKey(String name) {
+    var base = p.basename(name.trim()).toLowerCase();
+    if (base.endsWith('.pdf')) {
+      base = base.substring(0, base.length - 4);
+    }
+    base = base.replaceAll(RegExp(r'\s*\(\d+\)\s*$'), '');
+    base = base.replaceAll(RegExp(r'\.+'), '.');
+    base = base.replaceAll(RegExp(r'\s+'), ' ').trim();
+    while (base.endsWith('.')) {
+      base = base.substring(0, base.length - 1).trim();
+    }
+    return base;
+  }
+
   Future<String?> _findExistingPdfFile(String pdfName) async {
     final cleanName = p.basename(pdfName.trim());
     if (cleanName.isEmpty) return null;
@@ -414,31 +428,71 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     final diagPref = prefs.getBool('diag_coords_enabled') ?? false;
     final maskPref = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
     final appDir = await getApplicationDocumentsDirectory();
-    final combinedSet = <String>{};
-
-    for (final n in prefs.getStringList('loaded_pdfs') ?? const <String>[]) {
-      final clean = p.basename(n.trim());
-      if (clean.isNotEmpty) combinedSet.add(clean);
-    }
-
-    final allPins = await LocalDb.instance.getAllPins();
-    for (final pin in allPins) {
-      final clean = p.basename(pin.pdfName.trim());
-      if (clean.isNotEmpty) combinedSet.add(clean);
-    }
-
+    final diskFiles = <String, String>{};
     for (final folder in ['rzuty_pdf', 'pdfs']) {
       final dir = Directory(p.join(appDir.path, folder));
       if (dir.existsSync()) {
         for (final entity in dir.listSync()) {
           if (entity is File && entity.path.toLowerCase().endsWith('.pdf')) {
-            combinedSet.add(p.basename(entity.path));
+            final clean = p.basename(entity.path);
+            final key = _normalizePdfKey(clean);
+            diskFiles.putIfAbsent(key, () => clean);
           }
         }
       }
     }
 
-    final pdfs = combinedSet.toList()..sort();
+    final pinCountsByName = <String, int>{};
+    final allPins = await LocalDb.instance.getAllPins();
+    for (final pin in allPins) {
+      final clean = p.basename(pin.pdfName.trim());
+      if (clean.isNotEmpty) {
+        pinCountsByName[clean] = (pinCountsByName[clean] ?? 0) + 1;
+      }
+    }
+
+    final prefNames = (prefs.getStringList('loaded_pdfs') ?? const <String>[])
+        .map((n) => p.basename(n.trim()))
+        .where((n) => n.isNotEmpty)
+        .toList();
+
+    final chosenByKey = <String, String>{};
+    void considerName(String name, {required bool fromDisk}) {
+      if (name.isEmpty) return;
+      final key = _normalizePdfKey(name);
+      final current = chosenByKey[key];
+      if (current == null) {
+        chosenByKey[key] = name;
+        return;
+      }
+      final currentPins = pinCountsByName[current] ?? 0;
+      final candidatePins = pinCountsByName[name] ?? 0;
+      if (candidatePins > currentPins) {
+        chosenByKey[key] = name;
+      } else if (candidatePins == currentPins && fromDisk && !current.contains('(')) {
+        chosenByKey[key] = name;
+      }
+    }
+
+    for (final entry in diskFiles.entries) {
+      considerName(entry.value, fromDisk: true);
+    }
+    for (final n in prefNames) {
+      final key = _normalizePdfKey(n);
+      if (diskFiles.containsKey(key) || (pinCountsByName[n] ?? 0) > 0) {
+        considerName(n, fromDisk: false);
+      }
+    }
+    for (final entry in pinCountsByName.entries) {
+      if (entry.value > 0) {
+        final key = _normalizePdfKey(entry.key);
+        if (!diskFiles.containsKey(key)) {
+          considerName(entry.key, fromDisk: false);
+        }
+      }
+    }
+
+    final pdfs = chosenByKey.values.toList()..sort();
     await prefs.setStringList('loaded_pdfs', pdfs);
 
     final statusesMap = await LocalDb.instance.getAllStatusesMap();
@@ -972,112 +1026,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     final hitPin = _hitTestPin(tapX, tapY);
     if (hitPin == null) return;
 
-    if (hitPin.isManualPin) {
-      final confirm = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Usunąć ręczny znacznik z mapy?'),
-          content: Text('Czy usunąć z rysunku ręcznie dodaną oprawę ${hitPin.displayId}?'),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Anuluj')),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Usuń znacznik'),
-            ),
-          ],
-        ),
-      );
-      if (confirm == true) {
-        await LocalDb.instance.deleteManualPin(hitPin.rawId, hitPin.pdfName, hitPin.pageIndex);
-        final prefs = await SharedPreferences.getInstance();
-        final author = prefs.getString('author_name') ?? '';
-        final now = DateTime.now();
-        final stamp = DateFormat('yyyy-MM-dd HH:mm').format(now);
-        final existing = _resolveStatusForPin(hitPin);
-        final removedEntry = GoogleSyncService.formatShortCoordEntry(
-          hitPin.pdfName,
-          hitPin.centerX,
-          hitPin.centerY,
-        );
-        final remainingCoords = GoogleSyncService.removeCoordEntry(
-          existing?.coordsRaw ?? '',
-          removedEntry,
-          hitPin.pdfName,
-          hitPin.centerX,
-          hitPin.centerY,
-        );
-        final baseIdClean = IdUtils.formatMacId(hitPin.rawId, mask: _lampMask);
-        final updatedStatus = LampStatus(
-          baseId: baseIdClean,
-          actualId: existing?.actualId ?? '',
-          lampModel: existing?.lampModel ?? hitPin.detectedModel,
-          hasBattery: existing?.hasBattery ?? false,
-          batteryCapacity: existing?.batteryCapacity ?? '',
-          batteryTech: existing?.batteryTech ?? '',
-          hasModule: existing?.hasModule ?? false,
-          moduleSpec: existing?.moduleSpec ?? '',
-          isDeleted: existing?.isDeleted ?? false,
-          deletedAt: existing?.deletedAt ?? '',
-          comment: existing?.comment ?? '',
-          author: author,
-          photoLocalPath: existing?.photoLocalPath ?? '',
-          photoDriveUrl: existing?.photoDriveUrl ?? '',
-          modulePhotoLocalPath: existing?.modulePhotoLocalPath ?? '',
-          modulePhotoDriveUrl: existing?.modulePhotoDriveUrl ?? '',
-          isOutOfBase: remainingCoords.isNotEmpty ? (existing?.isOutOfBase ?? false) : false,
-          hasRelocatedCoords: remainingCoords.isNotEmpty,
-          coordsRaw: remainingCoords,
-          pdfName: remainingCoords.isNotEmpty ? hitPin.pdfName : '',
-          pageIndex: hitPin.pageIndex,
-          pinX: remainingCoords.isNotEmpty ? hitPin.centerX : null,
-          pinY: remainingCoords.isNotEmpty ? hitPin.centerY : null,
-          updatedAt: stamp,
-        );
-        await LocalDb.instance.upsertStatus(updatedStatus);
-        await LocalDb.instance.enqueueAction(
-          SyncQueueItem(
-            baseId: baseIdClean,
-            actualId: updatedStatus.actualId,
-            lampModel: updatedStatus.lampModel,
-            hasBattery: updatedStatus.hasBattery,
-            batteryCapacity: updatedStatus.batteryCapacity,
-            batteryTech: updatedStatus.batteryTech,
-            hasModule: updatedStatus.hasModule,
-            moduleSpec: updatedStatus.moduleSpec,
-            isDeleted: false,
-            deletedAt: '',
-            comment: '__CLEAR_COORD__:$removedEntry',
-            author: author,
-            photoLocalPath: '',
-            photoFileName: '',
-            photoTakenAt: stamp,
-            isOutOfBase: false,
-            hasRelocatedCoords: true,
-            coordsEntry: remainingCoords,
-            appendCoords: false,
-            addNewExcelRow: false,
-            pdfName: hitPin.pdfName,
-            pageIndex: hitPin.pageIndex,
-            pinX: hitPin.centerX,
-            pinY: hitPin.centerY,
-            createdAt: now.toIso8601String(),
-            synced: 0,
-          ),
-        );
-        if (_lastHighlightedPinId == hitPin.id) {
-          _lastHighlightedPinId = null;
-          _lastHighlightedId = null;
-        }
-        await _reloadAll();
-        GoogleSyncService.instance.flushOfflineQueue().then((_) {
-          if (mounted) _reloadAll();
-        }).catchError((e, st) {
-          GoogleSyncService.saveLastError('Background sync: $e\n$st');
-        });
-      }
-    } else {
-      if (!mounted) return;
+    if (!mounted) return;
       final action = await showModalBottomSheet<String>(
         context: context,
         builder: (ctx) => SafeArea(
@@ -1090,6 +1039,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
                 subtitle: Text('Oznacz ${hitPin.displayId} jako skreśloną na planie'),
                 onTap: () => Navigator.of(ctx).pop('strike'),
               ),
+              if (hitPin.isManualPin)
+                ListTile(
+                  leading: const Icon(Icons.delete_outline, color: Colors.orange),
+                  title: const Text('Usuń tylko ręczny znacznik'),
+                  subtitle: Text('Usuwa wyłącznie znacznik ${hitPin.displayId} z rysunku'),
+                  onTap: () => Navigator.of(ctx).pop('delete_manual'),
+                ),
               ListTile(
                 leading: const Icon(Icons.delete_forever, color: Colors.red),
                 title: const Text('Usuń z mapy i bazy (razem z pinami)'),
@@ -1102,6 +1058,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       );
       if (action == 'strike') {
         await _markPinDeletedWithTrace(hitPin);
+      } else if (action == 'delete_manual') {
+        await LocalDb.instance.deleteManualPin(hitPin.rawId, hitPin.pdfName, hitPin.pageIndex);
+        if (_lastHighlightedPinId == hitPin.id) {
+          _lastHighlightedPinId = null;
+          _lastHighlightedId = null;
+        }
+        await _reloadAll();
       } else if (action == 'delete_db') {
         if (!mounted) return;
         final confirm = await showDialog<bool>(
@@ -1112,15 +1075,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
               'Czy na pewno trwale usunąć ${hitPin.displayId} wraz z powiązanymi pinami i wpisem z lokalnej bazy? Tej operacji nie da się cofnąć.',
             ),
             actions: [
-              TextButton(
-                onPressed: () => Navigator.of(ctx).pop(false),
-                child: const Text('Anuluj'),
-              ),
+              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Anuluj')),
               ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.red,
-                  foregroundColor: Colors.white,
-                ),
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
                 onPressed: () => Navigator.of(ctx).pop(true),
                 child: const Text('Usuń z mapy i bazy'),
               ),
@@ -1146,9 +1103,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           }
         }
       }
-    }
-  }
-
   Future<void> _handleTapOnPage(Offset localPosition, Size overlaySize, PdfPage page) async {
     final scaleX = page.width / overlaySize.width;
     final scaleY = page.height / overlaySize.height;
