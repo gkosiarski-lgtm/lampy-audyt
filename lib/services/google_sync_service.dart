@@ -353,6 +353,46 @@ class GoogleSyncService {
     return parts.join(';');
   }
 
+  static String removeCoordEntry(
+    String existingRaw,
+    String targetEntry,
+    String pdfName,
+    double x,
+    double y,
+  ) {
+    final trimmed = existingRaw.trim();
+    if (trimmed.isEmpty) return '';
+    final cleanTarget = targetEntry.trim().toLowerCase();
+    final prefix = IdUtils.extractPlanPrefix(pdfName).toUpperCase();
+    final rx = x.round();
+    final ry = y.round();
+    final alt1 = '$prefix:$rx,$ry'.toLowerCase();
+    final alt2 = '$x,$y'.toLowerCase();
+
+    final parts = trimmed
+        .split(';')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .where((part) {
+          final pLow = part.toLowerCase();
+          if (cleanTarget.isNotEmpty && pLow == cleanTarget) return false;
+          if (pLow == alt1 || pLow == alt2) return false;
+          final m = RegExp(r'^([A-Za-z0-9_-]+)\s*:\s*(-?\d+(?:[.,]\d+)?)\s*,\s*(-?\d+(?:[.,]\d+)?)$')
+              .firstMatch(part);
+          if (m != null) {
+            final pPrefix = m.group(1)!.toUpperCase();
+            final px = double.tryParse(m.group(2)!.replaceAll(',', '.'));
+            final py = double.tryParse(m.group(3)!.replaceAll(',', '.'));
+            if (pPrefix == prefix && px != null && py != null) {
+              if ((px - x).abs() <= 2.0 && (py - y).abs() <= 2.0) return false;
+            }
+          }
+          return true;
+        })
+        .toList();
+    return parts.join(';');
+  }
+
   final GoogleSignIn _googleSignIn = GoogleSignIn(
     serverClientId: _kServerClientId,
     scopes: [
@@ -1177,7 +1217,7 @@ class GoogleSyncService {
 
       await LocalDb.instance.upsertStatus(status);
 
-      for (final pt in parsedCoordsList) {
+      if (!isDeleted) for (final pt in parsedCoordsList) {
         final targetPdf = drawingName.isNotEmpty
             ? drawingName
             : (pt.planPrefix.isNotEmpty ? pt.planPrefix : '');
@@ -1620,6 +1660,11 @@ class GoogleSyncService {
         }
       }
 
+      final bool isClearCoordOnly = item.comment.trim().startsWith('__CLEAR_COORD__:');
+      final String removedCoordEntry = isClearCoordOnly
+          ? item.comment.trim().substring('__CLEAR_COORD__:'.length).trim()
+          : '';
+
       if (item.isDeleted) {
         final delTime = item.deletedAt.trim().isNotEmpty
             ? extractHumanDateTimeFromText(item.deletedAt)
@@ -1627,7 +1672,7 @@ class GoogleSyncService {
         writeCell(cols.deletedLamps, targetRow, delTime);
       }
 
-      if (item.comment.trim().isNotEmpty) {
+      if (item.comment.trim().isNotEmpty && !isClearCoordOnly) {
         writeCell(cols.notes, targetRow, item.comment.trim());
       }
 
@@ -1637,23 +1682,35 @@ class GoogleSyncService {
           : (currentPrefsAuthor.isNotEmpty
               ? currentPrefsAuthor
               : (item.author.trim().isNotEmpty ? item.author.trim() : fallbackEmail));
-      if (effectiveAuthor.isNotEmpty) {
+      if (effectiveAuthor.isNotEmpty && !isClearCoordOnly) {
         writeCell(cols.author, targetRow, effectiveAuthor);
       }
 
-      final bool shouldSaveCoords = item.hasRelocatedCoords || item.isOutOfBase || item.addNewExcelRow;
-      if (shouldSaveCoords && cols.pdfCoords != -1) {
-        final double? cxVal = item.pinX;
-        final double? cyVal = item.pinY;
-        if (cxVal != null && cyVal != null) {
-          final entry = item.coordsEntry.trim().isNotEmpty
-              ? item.coordsEntry.trim()
-              : formatShortCoordEntry(item.pdfName, cxVal, cyVal);
-          final existingCoords = _cellStr(rowBuf, cols.pdfCoords);
-          final finalCoords = item.appendCoords
-              ? mergeCoordEntries(existingCoords, entry)
-              : entry;
-          writeCell(cols.pdfCoords, targetRow, finalCoords);
+      if (isClearCoordOnly && cols.pdfCoords != -1) {
+        final existingCoords = _cellStr(rowBuf, cols.pdfCoords);
+        final nextCoords = removeCoordEntry(
+          existingCoords,
+          removedCoordEntry,
+          item.pdfName,
+          item.pinX ?? 0.0,
+          item.pinY ?? 0.0,
+        );
+        writeCell(cols.pdfCoords, targetRow, nextCoords);
+      } else {
+        final bool shouldSaveCoords = item.hasRelocatedCoords || item.isOutOfBase || item.addNewExcelRow;
+        if (shouldSaveCoords && cols.pdfCoords != -1) {
+          final double? cxVal = item.pinX;
+          final double? cyVal = item.pinY;
+          if (cxVal != null && cyVal != null) {
+            final entry = item.coordsEntry.trim().isNotEmpty
+                ? item.coordsEntry.trim()
+                : formatShortCoordEntry(item.pdfName, cxVal, cyVal);
+            final existingCoords = _cellStr(rowBuf, cols.pdfCoords);
+            final finalCoords = item.appendCoords
+                ? mergeCoordEntries(existingCoords, entry)
+                : entry;
+            writeCell(cols.pdfCoords, targetRow, finalCoords);
+          }
         }
       }
 
