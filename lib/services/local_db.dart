@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 import '../models/lamp_record.dart';
+import 'id_utils.dart';
 
 typedef LampStatusMap = Map<String, LampStatus>;
 

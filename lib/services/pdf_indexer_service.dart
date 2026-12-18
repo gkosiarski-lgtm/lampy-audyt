@@ -493,7 +493,9 @@ class PdfIndexerService {
     final extractedPins = rawMaps.map((m) => LampPin.fromMap(m)).toList();
     final verticalGroups = <String, List<LampPin>>{};
     for (final pin in extractedPins) {
-      final isVert = pin.height > pin.width * 1.35;
+      final w = (pin.x1 - pin.x0).abs();
+      final h = (pin.y1 - pin.y0).abs();
+      final isVert = h > w * 1.35;
       final norm = IdUtils.normalizeRaw(pin.rawId);
       if (isVert && norm.length >= 2) {
         final key = '${pin.pdfName}|${pin.pageIndex}|${(pin.centerX / 35.0).round()}';
@@ -509,10 +511,10 @@ class PdfIndexerService {
         if (combinedRaw.length >= 8 && letterCount <= 4) {
           final first = group.first;
           final last = group.last;
-          final cx = group.map((p) => p.centerX).reduce((a, b) => a + b) / group.length;
-          final cy = (first.top + last.bottom) / 2.0;
-          final h = (last.bottom - first.top).abs().clamp(24.0, 260.0);
-          final w = group.map((p) => p.width).reduce(max).clamp(10.0, 60.0);
+          final minX = group.map((p) => min(p.x0, p.x1)).reduce(min);
+          final maxX = group.map((p) => max(p.x0, p.x1)).reduce(max);
+          final minY = min(first.y0, first.y1);
+          final maxY = max(last.y0, last.y1);
           synthesizedVerticalPins.add(
             LampPin(
               id: null,
@@ -520,12 +522,14 @@ class PdfIndexerService {
               pageIndex: first.pageIndex,
               rawId: combinedRaw,
               currentId: combinedRaw,
-              centerX: cx,
-              centerY: cy,
-              width: w,
-              height: h,
-              isManualPin: false,
               detectedModel: first.detectedModel,
+              x0: minX,
+              y0: minY,
+              x1: maxX,
+              y1: maxY,
+              pageWidth: first.pageWidth,
+              pageHeight: first.pageHeight,
+              isManualPin: false,
             ),
           );
         }

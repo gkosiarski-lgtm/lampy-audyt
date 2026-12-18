@@ -723,29 +723,29 @@ class GoogleSyncService {
         .toList();
   }
 
-  List<List<dynamic>> _deduplicateSheetRowsByNormalizedId(List<List<dynamic>> rows) {
+  List<List<String>> _deduplicateSheetRowsByNormalizedId(List<List<String>> rows) {
     final seen = <String, int>{};
-    final out = <List<dynamic>>[];
+    final out = <List<String>>[];
     for (final row in rows) {
       if (row.isEmpty) continue;
-      final rawKey = row.length > 1 ? row[1].toString() : row[0].toString();
+      final rawKey = row.length > 1 ? row[1] : row[0];
       final norm = IdUtils.normalizeRaw(rawKey).toLowerCase();
       if (norm.isEmpty) {
-        out.add(row);
+        out.add(List<String>.from(row));
         continue;
       }
       if (!seen.containsKey(norm)) {
         seen[norm] = out.length;
-        out.add(List<dynamic>.from(row));
+        out.add(List<String>.from(row));
       } else {
         final idx = seen[norm]!;
         final existing = out[idx];
         for (int i = 0; i < row.length; i++) {
           final val = row[i];
-          final isEmpty = val == null || val.toString().trim().isEmpty;
+          final isEmpty = val.trim().isEmpty;
           if (i >= existing.length) {
             existing.add(val);
-          } else if ((existing[i] == null || existing[i].toString().trim().isEmpty) && !isEmpty) {
+          } else if (existing[i].trim().isEmpty && !isEmpty) {
             existing[i] = val;
           }
         }
@@ -754,7 +754,7 @@ class GoogleSyncService {
     return out;
   }
 
-  List<List<dynamic>> deduplicateRowsForExport(List<List<dynamic>> rows) {
+  List<List<String>> deduplicateRowsForExport(List<List<String>> rows) {
     return _deduplicateSheetRowsByNormalizedId(rows);
   }
 
