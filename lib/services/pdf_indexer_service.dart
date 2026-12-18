@@ -158,16 +158,16 @@ class PdfIndexerService {
     // 3. Łączenie rozbitych pionowo segmentów (gdy CAD zapisał obrócony o 90° napis jako osobne linie/znaki)
     final List<_TextCandidate> verticalFragments = candidates
         .where((c) =>
-            c.text.length <= 10 &&
-            c.shortSide <= 24.0 &&
-            c.longSide <= 50.0 &&
+            c.text.length <= 16 &&
+            c.shortSide <= 28.0 &&
+            c.longSide <= 85.0 &&
             RegExp(r'^[0-9A-Za-z\-]+$').hasMatch(c.text))
         .toList();
 
     if (verticalFragments.length >= 2) {
       verticalFragments.sort((a, b) {
         final cxDiff = ((a.left + a.right) / 2.0) - ((b.left + b.right) / 2.0);
-        if (cxDiff.abs() > 4.5) return cxDiff.compareTo(0.0);
+        if (cxDiff.abs() > 6.5) return cxDiff.compareTo(0.0);
         return a.top.compareTo(b.top);
       });
 
@@ -179,9 +179,9 @@ class PdfIndexerService {
         while (j < verticalFragments.length) {
           final next = verticalFragments[j];
           final nextCx = (next.left + next.right) / 2.0;
-          if ((nextCx - baseCx).abs() > 5.0) break;
+          if ((nextCx - baseCx).abs() > 7.5) break;
           final gap = next.top - group.last.bottom;
-          if (gap >= -4.0 && gap <= 20.0) {
+          if (gap >= -6.0 && gap <= 30.0) {
             group.add(next);
             j++;
           } else {
