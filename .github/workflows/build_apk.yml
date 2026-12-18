@@ -86,15 +86,17 @@ jobs:
                 sed -i 's/getDefaultProguardFile(\x27proguard-android-optimize.txt\x27)/getDefaultProguardFile(\x27proguard-android-optimize.txt\x27), "proguard-rules.pro"/' "$GRADLE_FILE"
                 sed -i 's/getDefaultProguardFile("proguard-android-optimize.txt")/getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"/' "$GRADLE_FILE"
               fi
-              python3 -c '
-from pathlib import Path
-p = Path("'"$GRADLE_FILE"'")
-txt = p.read_text(encoding="utf-8")
-if "release {" in txt and "signingConfig = signingConfigs.debug" not in txt and "signingConfig signingConfigs.debug" not in txt:
-    ins = "signingConfig = signingConfigs.debug" if "=" in txt else "signingConfig signingConfigs.debug"
-    txt = txt.replace("release {", f"release {{\n            {ins}", 1)
-    p.write_text(txt, encoding="utf-8")
-'
+              GRADLE_FILE="$GRADLE_FILE" python3 - << 'EOF'
+          import os
+          from pathlib import Path
+
+          p = Path(os.environ["GRADLE_FILE"])
+          txt = p.read_text(encoding="utf-8")
+          if "release {" in txt and "signingConfig = signingConfigs.debug" not in txt and "signingConfig signingConfigs.debug" not in txt:
+              ins = "signingConfig = signingConfigs.debug" if "=" in txt else "signingConfig signingConfigs.debug"
+              txt = txt.replace("release {", f"release {{\n            {ins}", 1)
+              p.write_text(txt, encoding="utf-8")
+          EOF
               if ! grep -qE "signingConfig\s*=?\s*signingConfigs\.debug" "$GRADLE_FILE"; then
                 echo "BŁĄD: Nie udało się wymusić signingConfig dla release w $GRADLE_FILE"
                 exit 1
