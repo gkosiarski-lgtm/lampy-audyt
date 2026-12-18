@@ -1468,6 +1468,21 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         ),
       );
 
+      if (res?.requestRelocateOnMap == true) {
+        final targetId = IdUtils.formatMacId(activePin.rawId, mask: _lampMask);
+        if (!mounted) return;
+        setState(() {
+          _pendingRelocateOldId = targetId;
+          _pendingRelocateOldPin = activePin;
+          _pendingAddNewLampId = null;
+          _pendingAddNewLampModel = null;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Dotknij na planie nowe miejsce dla $targetId')),
+        );
+        return;
+      }
+
       if (res?.backToMapWithDuplicates == true) {
         final currentPin = activePin;
         setState(() {
