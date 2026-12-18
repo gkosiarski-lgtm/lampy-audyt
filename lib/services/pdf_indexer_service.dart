@@ -491,7 +491,22 @@ class PdfIndexerService {
       ),
     );
     final extractedPins = rawMaps.map((m) => LampPin.fromMap(m)).toList();
-    await LocalDb.instance.replacePinsForPdf(pdfName, extractedPins);
-    return extractedPins.length;
+    final counts = <String, int>{};
+    for (final pin in extractedPins) {
+      final key = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
+      if (key.isNotEmpty) {
+        counts[key] = (counts[key] ?? 0) + 1;
+      }
+    }
+    final filteredPins = extractedPins.where((pin) {
+      final key = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
+      if (key.isEmpty) return true;
+      final count = counts[key] ?? 0;
+      if (count > 10 && key.contains('y3')) return false;
+      if (count > 20) return false;
+      return true;
+    }).toList();
+    await LocalDb.instance.replacePinsForPdf(pdfName, filteredPins);
+    return filteredPins.length;
   }
 }

@@ -173,6 +173,45 @@ class LocalDb {
     }
   }
 
+  Future<void> deleteLampCompletely({
+    required String baseId,
+    required String rawId,
+    int? pinId,
+  }) async {
+    final db = await database;
+    final cleanBase = baseId.trim().toLowerCase();
+    final cleanRaw = rawId.trim().toLowerCase();
+    await db.transaction((txn) async {
+      if (pinId != null) {
+        await txn.delete('lamp_pins', where: 'id = ?', whereArgs: [pinId]);
+      }
+      if (cleanRaw.isNotEmpty) {
+        await txn.delete(
+          'lamp_pins',
+          where: 'LOWER(raw_id) = ? OR LOWER(current_id) = ?',
+          whereArgs: [cleanRaw, cleanRaw],
+        );
+      }
+      if (cleanBase.isNotEmpty) {
+        await txn.delete(
+          'lamp_pins',
+          where: 'LOWER(raw_id) = ? OR LOWER(current_id) = ?',
+          whereArgs: [cleanBase, cleanBase],
+        );
+        await txn.delete(
+          'lamp_statuses',
+          where: 'LOWER(base_id) = ?',
+          whereArgs: [cleanBase],
+        );
+        await txn.delete(
+          'sync_queue',
+          where: 'LOWER(base_id) = ?',
+          whereArgs: [cleanBase],
+        );
+      }
+    });
+  }
+
   Future<void> deleteManualPin(String rawId, String pdfName, int pageIndex) async {
     final db = await database;
     await db.delete(
