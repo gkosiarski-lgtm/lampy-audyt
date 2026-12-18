@@ -185,29 +185,50 @@ class LocalDb {
       if (pinId != null) {
         await txn.delete('lamp_pins', where: 'id = ?', whereArgs: [pinId]);
       }
-      if (cleanRaw.isNotEmpty) {
-        await txn.delete(
-          'lamp_pins',
-          where: 'LOWER(raw_id) = ? OR LOWER(current_id) = ?',
-          whereArgs: [cleanRaw, cleanRaw],
-        );
+      final normRaw = IdUtils.normalizeRaw(rawId).toLowerCase();
+      final normBase = IdUtils.normalizeRaw(baseId).toLowerCase();
+      final keys = <String>{
+        if (cleanRaw.isNotEmpty) cleanRaw,
+        if (cleanBase.isNotEmpty) cleanBase,
+        if (normRaw.isNotEmpty) normRaw,
+        if (normBase.isNotEmpty) normBase,
+      };
+      if (keys.isNotEmpty) {
+        final allPins = await txn.query('lamp_pins', columns: ['id', 'raw_id', 'current_id']);
+        final idsToDelete = <int>[];
+        for (final row in allPins) {
+          final rNorm = IdUtils.normalizeRaw(row['raw_id']?.toString()).toLowerCase();
+          final cNorm = IdUtils.normalizeRaw(row['current_id']?.toString()).toLowerCase();
+          final rLow = (row['raw_id']?.toString() ?? '').trim().toLowerCase();
+          final cLow = (row['current_id']?.toString() ?? '').trim().toLowerCase();
+          if (keys.contains(rNorm) || keys.contains(cNorm) || keys.contains(rLow) || keys.contains(cLow)) {
+            final idVal = row['id'];
+            if (idVal is int) idsToDelete.add(idVal);
+          }
+        }
+        for (final idVal in idsToDelete) {
+          await txn.delete('lamp_pins', where: 'id = ?', whereArgs: [idVal]);
+        }
       }
-      if (cleanBase.isNotEmpty) {
-        await txn.delete(
-          'lamp_pins',
-          where: 'LOWER(raw_id) = ? OR LOWER(current_id) = ?',
-          whereArgs: [cleanBase, cleanBase],
-        );
-        await txn.delete(
-          'lamp_statuses',
-          where: 'LOWER(base_id) = ?',
-          whereArgs: [cleanBase],
-        );
-        await txn.delete(
-          'sync_queue',
-          where: 'LOWER(base_id) = ?',
-          whereArgs: [cleanBase],
-        );
+      if (cleanBase.isNotEmpty || normBase.isNotEmpty) {
+        final statuses = await txn.query('lamp_statuses', columns: ['base_id']);
+        for (final row in statuses) {
+          final bRaw = (row['base_id']?.toString() ?? '').trim();
+          final bLow = bRaw.toLowerCase();
+          final bNorm = IdUtils.normalizeRaw(bRaw).toLowerCase();
+          if (keys.contains(bLow) || keys.contains(bNorm)) {
+            await txn.delete('lamp_statuses', where: 'base_id = ?', whereArgs: [bRaw]);
+          }
+        }
+        final queueRows = await txn.query('sync_queue', columns: ['id', 'base_id']);
+        for (final row in queueRows) {
+          final bRaw = (row['base_id']?.toString() ?? '').trim();
+          final bLow = bRaw.toLowerCase();
+          final bNorm = IdUtils.normalizeRaw(bRaw).toLowerCase();
+          if (keys.contains(bLow) || keys.contains(bNorm)) {
+            await txn.delete('sync_queue', where: 'id = ?', whereArgs: [row['id']]);
+          }
+        }
       }
     });
   }

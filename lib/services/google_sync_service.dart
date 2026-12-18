@@ -723,6 +723,41 @@ class GoogleSyncService {
         .toList();
   }
 
+  List<List<dynamic>> _deduplicateSheetRowsByNormalizedId(List<List<dynamic>> rows) {
+    final seen = <String, int>{};
+    final out = <List<dynamic>>[];
+    for (final row in rows) {
+      if (row.isEmpty) continue;
+      final rawKey = row.length > 1 ? row[1].toString() : row[0].toString();
+      final norm = IdUtils.normalizeRaw(rawKey).toLowerCase();
+      if (norm.isEmpty) {
+        out.add(row);
+        continue;
+      }
+      if (!seen.containsKey(norm)) {
+        seen[norm] = out.length;
+        out.add(List<dynamic>.from(row));
+      } else {
+        final idx = seen[norm]!;
+        final existing = out[idx];
+        for (int i = 0; i < row.length; i++) {
+          final val = row[i];
+          final isEmpty = val == null || val.toString().trim().isEmpty;
+          if (i >= existing.length) {
+            existing.add(val);
+          } else if ((existing[i] == null || existing[i].toString().trim().isEmpty) && !isEmpty) {
+            existing[i] = val;
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  List<List<dynamic>> deduplicateRowsForExport(List<List<dynamic>> rows) {
+    return _deduplicateSheetRowsByNormalizedId(rows);
+  }
+
   Future<String> updateDrawingNamesAndModelsInSheet() async {
     final prefs = await SharedPreferences.getInstance();
     final spreadsheetId = prefs.getString('base_excel_id')?.trim() ?? '';
@@ -758,7 +793,8 @@ class GoogleSyncService {
 
     final sheetsApi = await _getSheetsApi();
     final sheetTitle = await _resolveFirstSheetTitle(sheetsApi, spreadsheetId);
-    final rows = await _fetchSheetGrid(sheetsApi, spreadsheetId, sheetTitle, valueRenderOption: 'FORMATTED_VALUE');
+    final rawRows = await _fetchSheetGrid(sheetsApi, spreadsheetId, sheetTitle, valueRenderOption: 'FORMATTED_VALUE');
+    final rows = _deduplicateSheetRowsByNormalizedId(rawRows);
     if (rows.isEmpty) return 'Arkusz Google Sheets jest pusty.';
 
     final cols = _SheetColumns.resolve(rows.first);

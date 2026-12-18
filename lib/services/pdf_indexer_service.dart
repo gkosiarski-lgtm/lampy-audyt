@@ -491,14 +491,55 @@ class PdfIndexerService {
       ),
     );
     final extractedPins = rawMaps.map((m) => LampPin.fromMap(m)).toList();
-    final counts = <String, int>{};
+    final verticalGroups = <String, List<LampPin>>{};
     for (final pin in extractedPins) {
+      final isVert = pin.height > pin.width * 1.35;
+      final norm = IdUtils.normalizeRaw(pin.rawId);
+      if (isVert && norm.length >= 2) {
+        final key = '${pin.pdfName}|${pin.pageIndex}|${(pin.centerX / 35.0).round()}';
+        verticalGroups.putIfAbsent(key, () => []).add(pin);
+      }
+    }
+    final synthesizedVerticalPins = <LampPin>[];
+    for (final entry in verticalGroups.entries) {
+      final group = entry.value..sort((a, b) => a.centerY.compareTo(b.centerY));
+      if (group.length >= 2) {
+        final combinedRaw = IdUtils.normalizeRaw(group.map((p) => p.rawId).join());
+        final letterCount = RegExp(r'[A-Z]').allMatches(combinedRaw).length;
+        if (combinedRaw.length >= 8 && letterCount <= 4) {
+          final first = group.first;
+          final last = group.last;
+          final cx = group.map((p) => p.centerX).reduce((a, b) => a + b) / group.length;
+          final cy = (first.top + last.bottom) / 2.0;
+          final h = (last.bottom - first.top).abs().clamp(24.0, 260.0);
+          final w = group.map((p) => p.width).reduce(max).clamp(10.0, 60.0);
+          synthesizedVerticalPins.add(
+            LampPin(
+              id: null,
+              pdfName: first.pdfName,
+              pageIndex: first.pageIndex,
+              rawId: combinedRaw,
+              currentId: combinedRaw,
+              centerX: cx,
+              centerY: cy,
+              width: w,
+              height: h,
+              isManualPin: false,
+              detectedModel: first.detectedModel,
+            ),
+          );
+        }
+      }
+    }
+    final mergedExtracted = <LampPin>[...extractedPins, ...synthesizedVerticalPins];
+    final counts = <String, int>{};
+    for (final pin in mergedExtracted) {
       final key = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
       if (key.isNotEmpty) {
         counts[key] = (counts[key] ?? 0) + 1;
       }
     }
-    final filteredPins = extractedPins.where((pin) {
+    final filteredPins = mergedExtracted.where((pin) {
       final key = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
       if (key.isEmpty) return true;
       final letterCount = RegExp(r'[A-Z]').allMatches(key.toUpperCase()).length;
