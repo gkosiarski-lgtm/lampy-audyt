@@ -501,6 +501,8 @@ class PdfIndexerService {
     final filteredPins = extractedPins.where((pin) {
       final key = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
       if (key.isEmpty) return true;
+      final letterCount = RegExp(r'[A-Z]').allMatches(key.toUpperCase()).length;
+      if (letterCount > 4) return false;
       final count = counts[key] ?? 0;
       if (count > 10 && key.contains('y3')) return false;
       if (count > 20) return false;

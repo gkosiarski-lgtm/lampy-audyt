@@ -4,7 +4,7 @@ class IdUtils {
   /// Czyści i normalizuje numer do postaci wielkich liter bez zbędnych znaków
   static String normalizeRaw(String? input) {
     if (input == null) return '';
-    return input.toUpperCase().replaceAll(RegExp(r'[^0-9A-Z]'), '');
+    return input.toUpperCase().replaceAll('O', '0').replaceAll(RegExp(r'[^0-9A-Z]'), '');
   }
 
   /// Formatuje numer zgodnie z maską (domyślnie xx-xx-xxxx-xxxx)
