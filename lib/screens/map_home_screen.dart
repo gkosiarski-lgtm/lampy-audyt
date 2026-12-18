@@ -2240,7 +2240,6 @@ class _PinsOverlayPainter extends CustomPainter {
     }
   }
 
-  @override
     bool _hasNonAuditComment(String raw) {
     final cleaned = raw
         .split('|')
@@ -2259,6 +2258,7 @@ class _PinsOverlayPainter extends CustomPainter {
     return cleaned.isNotEmpty;
   }
 
+  @override
   void paint(Canvas canvas, Size size) {
     final safeZoom = zoom.clamp(1.0, 24.0);
     final Paint strokePaint = Paint()..style = PaintingStyle.stroke;
