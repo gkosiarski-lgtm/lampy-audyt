@@ -212,6 +212,17 @@ class LocalDb {
     });
   }
 
+  Future<void> deletePinsForPdf(String pdfName) async {
+    final db = await database;
+    final clean = pdfName.trim();
+    if (clean.isEmpty) return;
+    await db.delete(
+      'lamp_pins',
+      where: 'LOWER(pdf_name) = ?',
+      whereArgs: [clean.toLowerCase()],
+    );
+  }
+
   Future<void> deleteManualPin(String rawId, String pdfName, int pageIndex) async {
     final db = await database;
     await db.delete(
