@@ -1374,7 +1374,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       await _openLampActionSheet(
         newPin,
         prefilledScannedId: targetId,
-        initialComment: 'Nowe miejsce po przeniesieniu (poprzednie skreślone)',
+        initialComment: '[korekta: nowe miejsce po przeniesieniu (poprzednie skreślone)]',
         forceSaveCoords: true,
       );
       return;
@@ -2241,6 +2241,24 @@ class _PinsOverlayPainter extends CustomPainter {
   }
 
   @override
+    bool _hasNonAuditComment(String raw) {
+    final cleaned = raw
+        .split('|')
+        .map((p) => p.trim())
+        .where((p) {
+          if (p.isEmpty) return false;
+          final low = p.toLowerCase();
+          if (low.startsWith('[korekta:')) return false;
+          if (low.startsWith('korekta:')) return false;
+          if (low.startsWith('__clear_')) return false;
+          if (low.startsWith('nowe miejsce po przeniesieniu')) return false;
+          return true;
+        })
+        .join(' ')
+        .trim();
+    return cleaned.isNotEmpty;
+  }
+
   void paint(Canvas canvas, Size size) {
     final safeZoom = zoom.clamp(1.0, 24.0);
     final Paint strokePaint = Paint()..style = PaintingStyle.stroke;
@@ -2276,8 +2294,11 @@ class _PinsOverlayPainter extends CustomPainter {
       final bool isDeleted = st?.isDeleted ?? false;
       final bool hasBattery = !isDeleted && (st?.hasBattery ?? false);
       final bool hasModule = !isDeleted && (st?.hasModule ?? false);
-      final bool hasCommentOnly =
-          !isDeleted && !hasBattery && !hasModule && st != null && st.comment.trim().isNotEmpty;
+      final bool hasCommentOnly = !isDeleted &&
+          !hasBattery &&
+          !hasModule &&
+          st != null &&
+          _hasNonAuditComment(st.comment);
 
       if (isDeleted) {
         final rect = Rect.fromLTRB(left, top, right, bottom);
