@@ -1583,7 +1583,10 @@ class GoogleSyncService {
           ? item.comment.trim()
           : (cols.notes != -1 ? _cellStr(rowBuf, cols.notes) : '');
 
-      if (item.hasModule) {
+      if (clearMod) {
+        if (cols.moduleDate != -1) writeCell(cols.moduleDate, targetRow, '');
+        if (cols.moduleSpec != -1) writeCell(cols.moduleSpec, targetRow, '');
+      } else if (item.hasModule) {
         final modSpec = item.moduleSpec.trim().isNotEmpty ? item.moduleSpec.trim() : 'wymieniony';
         if (cols.modulePower != -1) {
           writeCell(cols.lastModDate, targetRow, modTimestamp);
@@ -1615,7 +1618,11 @@ class GoogleSyncService {
         }
       }
 
-      if (item.hasBattery) {
+      if (clearBat) {
+        if (cols.batteryDate != -1) writeCell(cols.batteryDate, targetRow, '');
+        if (cols.batteryCapacity != -1) writeCell(cols.batteryCapacity, targetRow, '');
+        if (cols.batteryTech != -1) writeCell(cols.batteryTech, targetRow, '');
+      } else if (item.hasBattery) {
         final normCap = _normalizeBatteryCapacityToMah(item.batteryCapacity);
         final cleanTech = AwexModelCatalog.resolveBatteryTech(
           notes: notesText,
@@ -1660,20 +1667,32 @@ class GoogleSyncService {
         }
       }
 
-      final bool isClearCoordOnly = item.comment.trim().startsWith('__CLEAR_COORD__:');
+      final String rawComment = item.comment.trim();
+      final bool clearBat = rawComment.contains('__CLEAR_BAT__');
+      final bool clearMod = rawComment.contains('__CLEAR_MOD__');
+      final bool clearDel = rawComment.contains('__CLEAR_DEL__');
+      final String cleanComment = rawComment
+          .replaceAll('__CLEAR_BAT__', '')
+          .replaceAll('__CLEAR_MOD__', '')
+          .replaceAll('__CLEAR_DEL__', '')
+          .replaceAll(RegExp(r'\s*\|\s*\|'), ' | ')
+          .trim();
+      final bool isClearCoordOnly = cleanComment.startsWith('__CLEAR_COORD__:');
       final String removedCoordEntry = isClearCoordOnly
-          ? item.comment.trim().substring('__CLEAR_COORD__:'.length).trim()
+          ? cleanComment.substring('__CLEAR_COORD__:'.length).trim()
           : '';
 
-      if (item.isDeleted) {
+      if (clearDel && cols.deletedLamps != -1) {
+        writeCell(cols.deletedLamps, targetRow, '');
+      } else if (item.isDeleted) {
         final delTime = item.deletedAt.trim().isNotEmpty
             ? extractHumanDateTimeFromText(item.deletedAt)
             : entryTimestamp;
         writeCell(cols.deletedLamps, targetRow, delTime);
       }
 
-      if (item.comment.trim().isNotEmpty && !isClearCoordOnly) {
-        writeCell(cols.notes, targetRow, item.comment.trim());
+      if (cleanComment.isNotEmpty && !isClearCoordOnly) {
+        writeCell(cols.notes, targetRow, cleanComment);
       }
 
       final currentPrefsAuthor = prefs.getString('author_name')?.trim() ?? '';
