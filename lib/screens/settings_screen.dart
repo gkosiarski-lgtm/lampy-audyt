@@ -53,29 +53,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<List<String>> _fetchAndSyncLoadedPdfNames([SharedPreferences? existingPrefs]) async {
     final prefs = existingPrefs ?? await SharedPreferences.getInstance();
-    final set = <String>{};
-
-    for (final n in prefs.getStringList('loaded_pdfs') ?? const <String>[]) {
-      final clean = p.basename(n.trim());
-      if (clean.isNotEmpty) set.add(clean);
-    }
-
-    final pins = await LocalDb.instance.getAllPins();
-    for (final pin in pins) {
-      final clean = p.basename(pin.pdfName.trim());
-      if (clean.isNotEmpty) set.add(clean);
-    }
-
+    final diskFiles = <String, String>{};
     final pdfDir = await _getPdfStorageDir();
     if (pdfDir.existsSync()) {
       for (final entity in pdfDir.listSync()) {
         if (entity is File && entity.path.toLowerCase().endsWith('.pdf')) {
-          set.add(p.basename(entity.path));
+          final clean = p.basename(entity.path);
+          diskFiles.putIfAbsent(_normalizePdfKey(clean), () => clean);
         }
       }
     }
 
-    final list = set.toList()..sort();
+    final pinCounts = <String, int>{};
+    final pins = await LocalDb.instance.getAllPins();
+    for (final pin in pins) {
+      final clean = p.basename(pin.pdfName.trim());
+      if (clean.isNotEmpty) {
+        pinCounts[clean] = (pinCounts[clean] ?? 0) + 1;
+      }
+    }
+
+    final chosen = <String, String>{};
+    for (final n in diskFiles.values) {
+      chosen[_normalizePdfKey(n)] = n;
+    }
+    for (final n in prefs.getStringList('loaded_pdfs') ?? const <String>[]) {
+      final clean = p.basename(n.trim());
+      if (clean.isEmpty) continue;
+      final key = _normalizePdfKey(clean);
+      if (!chosen.containsKey(key) && (pinCounts[clean] ?? 0) > 0) {
+        chosen[key] = clean;
+      }
+    }
+    for (final entry in pinCounts.entries) {
+      if (entry.value > 0) {
+        final key = _normalizePdfKey(entry.key);
+        chosen.putIfAbsent(key, () => entry.key);
+      }
+    }
+
+    final list = chosen.values.toList()..sort();
     await prefs.setStringList('loaded_pdfs', list);
     return list;
   }

@@ -385,6 +385,20 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     return out;
   }
 
+  String _normalizePdfKey(String name) {
+    var base = p.basename(name.trim()).toLowerCase();
+    if (base.endsWith('.pdf')) {
+      base = base.substring(0, base.length - 4);
+    }
+    base = base.replaceAll(RegExp(r'\s*\(\d+\)\s*$'), '');
+    base = base.replaceAll(RegExp(r'\.+'), '.');
+    base = base.replaceAll(RegExp(r'\s+'), ' ').trim();
+    while (base.endsWith('.')) {
+      base = base.substring(0, base.length - 1).trim();
+    }
+    return base;
+  }
+
   Future<String?> _findExistingPdfFile(String pdfName) async {
     final cleanName = p.basename(pdfName.trim());
     if (cleanName.isEmpty) return null;
@@ -414,31 +428,71 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     final diagPref = prefs.getBool('diag_coords_enabled') ?? false;
     final maskPref = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
     final appDir = await getApplicationDocumentsDirectory();
-    final combinedSet = <String>{};
-
-    for (final n in prefs.getStringList('loaded_pdfs') ?? const <String>[]) {
-      final clean = p.basename(n.trim());
-      if (clean.isNotEmpty) combinedSet.add(clean);
-    }
-
-    final allPins = await LocalDb.instance.getAllPins();
-    for (final pin in allPins) {
-      final clean = p.basename(pin.pdfName.trim());
-      if (clean.isNotEmpty) combinedSet.add(clean);
-    }
-
+    final diskFiles = <String, String>{};
     for (final folder in ['rzuty_pdf', 'pdfs']) {
       final dir = Directory(p.join(appDir.path, folder));
       if (dir.existsSync()) {
         for (final entity in dir.listSync()) {
           if (entity is File && entity.path.toLowerCase().endsWith('.pdf')) {
-            combinedSet.add(p.basename(entity.path));
+            final clean = p.basename(entity.path);
+            final key = _normalizePdfKey(clean);
+            diskFiles.putIfAbsent(key, () => clean);
           }
         }
       }
     }
 
-    final pdfs = combinedSet.toList()..sort();
+    final pinCountsByName = <String, int>{};
+    final allPins = await LocalDb.instance.getAllPins();
+    for (final pin in allPins) {
+      final clean = p.basename(pin.pdfName.trim());
+      if (clean.isNotEmpty) {
+        pinCountsByName[clean] = (pinCountsByName[clean] ?? 0) + 1;
+      }
+    }
+
+    final prefNames = (prefs.getStringList('loaded_pdfs') ?? const <String>[])
+        .map((n) => p.basename(n.trim()))
+        .where((n) => n.isNotEmpty)
+        .toList();
+
+    final chosenByKey = <String, String>{};
+    void considerName(String name, {required bool fromDisk}) {
+      if (name.isEmpty) return;
+      final key = _normalizePdfKey(name);
+      final current = chosenByKey[key];
+      if (current == null) {
+        chosenByKey[key] = name;
+        return;
+      }
+      final currentPins = pinCountsByName[current] ?? 0;
+      final candidatePins = pinCountsByName[name] ?? 0;
+      if (candidatePins > currentPins) {
+        chosenByKey[key] = name;
+      } else if (candidatePins == currentPins && fromDisk && !current.contains('(')) {
+        chosenByKey[key] = name;
+      }
+    }
+
+    for (final entry in diskFiles.entries) {
+      considerName(entry.value, fromDisk: true);
+    }
+    for (final n in prefNames) {
+      final key = _normalizePdfKey(n);
+      if (diskFiles.containsKey(key) || (pinCountsByName[n] ?? 0) > 0) {
+        considerName(n, fromDisk: false);
+      }
+    }
+    for (final entry in pinCountsByName.entries) {
+      if (entry.value > 0) {
+        final key = _normalizePdfKey(entry.key);
+        if (!diskFiles.containsKey(key)) {
+          considerName(entry.key, fromDisk: false);
+        }
+      }
+    }
+
+    final pdfs = chosenByKey.values.toList()..sort();
     await prefs.setStringList('loaded_pdfs', pdfs);
 
     final statusesMap = await LocalDb.instance.getAllStatusesMap();
