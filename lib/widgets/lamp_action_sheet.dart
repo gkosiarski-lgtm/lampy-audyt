@@ -32,6 +32,10 @@ class LampActionSheetResult {
   final String coordsEntry;
   final bool addNewExcelRow;
   final bool appendCoords;
+  final bool clearBatteryCols;
+  final bool clearModuleCols;
+  final bool clearDeletedCol;
+  final bool requestRelocateOnMap;
   final List<LampPin> startDuplicateVerificationPins;
   final String? duplicateNewActualId;
   final List<LampPin> showConflictingPinsOnMap;
@@ -57,6 +61,10 @@ class LampActionSheetResult {
     this.coordsEntry = '',
     this.addNewExcelRow = false,
     this.appendCoords = false,
+    this.clearBatteryCols = false,
+    this.clearModuleCols = false,
+    this.clearDeletedCol = false,
+    this.requestRelocateOnMap = false,
     this.startDuplicateVerificationPins = const [],
     this.duplicateNewActualId,
     this.showConflictingPinsOnMap = const [],
@@ -117,6 +125,9 @@ class _LampActionSheetState extends State<LampActionSheet> {
   late bool _hasBattery;
   late bool _hasModule;
   late bool _isDeleted;
+  bool _clearBatteryCols = false;
+  bool _clearModuleCols = false;
+  bool _clearDeletedCol = false;
   late bool _isOutOfBase;
   late bool _hasRelocatedCoords;
   late bool _appendCoords;
@@ -930,6 +941,40 @@ class _LampActionSheetState extends State<LampActionSheet> {
     return res ?? _DuplicateDecision.cancel;
   }
 
+  Future<bool> _confirmUncheckDialog({
+    required String title,
+    required String message,
+  }) async {
+    final res = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Nie'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Tak, wyczyść'),
+          ),
+        ],
+      ),
+    );
+    return res == true;
+  }
+
+  void _appendAuditNote(String note) {
+    final cur = _commentCtrl.text.trim();
+    if (cur.contains(note)) return;
+    _commentCtrl.text = cur.isEmpty ? note : '$cur | $note';
+  }
+
   Future<void> _save() async {
     if (_saving) return;
 
@@ -1166,6 +1211,9 @@ class _LampActionSheetState extends State<LampActionSheet> {
           coordsEntry: coordsEntry,
           addNewExcelRow: addNewRow,
           appendCoords: _appendCoords,
+          clearBatteryCols: _clearBatteryCols,
+          clearModuleCols: _clearModuleCols,
+          clearDeletedCol: _clearDeletedCol,
         ),
       );
     } finally {
@@ -1800,16 +1848,34 @@ class _LampActionSheetState extends State<LampActionSheet> {
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Wymiana baterii (Ost.Wym.Bat.)'),
                   value: _hasBattery,
-                  onChanged: (v) => _markDirty(() {
+                  onChanged: (v) async {
                     final nextVal = v ?? false;
-                    _hasBattery = nextVal;
-                    if (nextVal && _batCapCtrl.text.trim().isEmpty) {
-                      final inferredBat = _inferBatteryCapacityFromModelOrHistory(_modelCtrl.text, widget.existingStatus);
-                      if (inferredBat.isNotEmpty) {
-                        _batCapCtrl.text = inferredBat;
-                      }
+                    if (!nextVal && ((widget.existingStatus?.hasBattery ?? false) || _batCapCtrl.text.trim().isNotEmpty || _batTechCtrl.text.trim().isNotEmpty)) {
+                      final ok = await _confirmUncheckDialog(
+                        title: 'Wyczyścić dane baterii?',
+                        message: 'Odznaczenie usunie z Google Sheets dane o baterii (pojemność, technologia, data wymiany). Czy na pewno wyczyścić te pola?',
+                      );
+                      if (!ok || !mounted) return;
+                      _markDirty(() {
+                        _hasBattery = false;
+                        _clearBatteryCols = true;
+                        _batCapCtrl.clear();
+                        _batTechCtrl.clear();
+                        _appendAuditNote('[korekta: wyczyszczono dane baterii]');
+                      });
+                      return;
                     }
-                  }),
+                    _markDirty(() {
+                      _hasBattery = nextVal;
+                      if (nextVal) _clearBatteryCols = false;
+                      if (nextVal && _batCapCtrl.text.trim().isEmpty) {
+                        final inferredBat = _inferBatteryCapacityFromModelOrHistory(_modelCtrl.text, widget.existingStatus);
+                        if (inferredBat.isNotEmpty) {
+                          _batCapCtrl.text = inferredBat;
+                        }
+                      }
+                    });
+                  },
                 ),
                 if (_hasBattery) ...[
                   _buildRecentChipsRow(
@@ -1845,16 +1911,33 @@ class _LampActionSheetState extends State<LampActionSheet> {
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Wymiana modułu (Ost.Wym. Mod.)'),
                   value: _hasModule,
-                  onChanged: (v) => _markDirty(() {
+                  onChanged: (v) async {
                     final nextVal = v ?? false;
-                    _hasModule = nextVal;
-                    if (nextVal && _modSpecCtrl.text.trim().isEmpty) {
-                      final inferredMod = _inferModulePowerFromModel(_modelCtrl.text);
-                      if (inferredMod.isNotEmpty) {
-                        _modSpecCtrl.text = inferredMod;
-                      }
+                    if (!nextVal && ((widget.existingStatus?.hasModule ?? false) || _modSpecCtrl.text.trim().isNotEmpty)) {
+                      final ok = await _confirmUncheckDialog(
+                        title: 'Wyczyścić dane modułu?',
+                        message: 'Odznaczenie usunie z Google Sheets dane o module (moc/specyfikacja, data wymiany). Czy na pewno wyczyścić te pola?',
+                      );
+                      if (!ok || !mounted) return;
+                      _markDirty(() {
+                        _hasModule = false;
+                        _clearModuleCols = true;
+                        _modSpecCtrl.clear();
+                        _appendAuditNote('[korekta: wyczyszczono dane modułu]');
+                      });
+                      return;
                     }
-                  }),
+                    _markDirty(() {
+                      _hasModule = nextVal;
+                      if (nextVal) _clearModuleCols = false;
+                      if (nextVal && _modSpecCtrl.text.trim().isEmpty) {
+                        final inferredMod = _inferModulePowerFromModel(_modelCtrl.text);
+                        if (inferredMod.isNotEmpty) {
+                          _modSpecCtrl.text = inferredMod;
+                        }
+                      }
+                    });
+                  },
                 ),
                 if (_hasModule) ...[
                   _buildRecentChipsRow(
@@ -1908,7 +1991,26 @@ class _LampActionSheetState extends State<LampActionSheet> {
                   contentPadding: EdgeInsets.zero,
                   title: const Text('Lampa usunięta / zdemontowana'),
                   value: _isDeleted,
-                  onChanged: (v) => _markDirty(() => _isDeleted = v ?? false),
+                  onChanged: (v) async {
+                    final nextVal = v ?? false;
+                    if (!nextVal && ((widget.existingStatus?.isDeleted ?? false) || (widget.existingStatus?.deletedAt.trim().isNotEmpty ?? false))) {
+                      final ok = await _confirmUncheckDialog(
+                        title: 'Cofnąć usunięcie lampy?',
+                        message: 'Odznaczenie usunie z Google Sheets datę w kolumnie Lampy usunięte i cofnie czerwone skreślenie na planie. Czy na pewno wyczyścić?',
+                      );
+                      if (!ok || !mounted) return;
+                      _markDirty(() {
+                        _isDeleted = false;
+                        _clearDeletedCol = true;
+                        _appendAuditNote('[korekta: cofnięto status lampy usuniętej]');
+                      });
+                      return;
+                    }
+                    _markDirty(() {
+                      _isDeleted = nextVal;
+                      if (nextVal) _clearDeletedCol = false;
+                    });
+                  },
                 ),
                 CheckboxListTile(
                   contentPadding: EdgeInsets.zero,
@@ -1962,7 +2064,17 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 const SizedBox(height: 12),
                 Row(
                   children: [
-                    ElevatedButton.icon(
+                    OutlinedButton.icon(
+                    onPressed: _saving
+                        ? null
+                        : () => Navigator.of(context).pop(
+                              const LampActionSheetResult(requestRelocateOnMap: true),
+                            ),
+                    icon: const Icon(Icons.my_location),
+                    label: const Text('Wskaż nowe miejsce na mapie'),
+                  ),
+                  const SizedBox(height: 8),
+ElevatedButton.icon(
                       onPressed: _saving ? null : () => _takePhoto(isModule: false),
                       icon: const Icon(Icons.camera_alt),
                       label: Text(_photoPath != null ? 'Zrób nowe zdjęcie' : 'Zrób zdjęcie'),
