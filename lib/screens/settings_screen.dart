@@ -623,7 +623,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       setState(() {
         _statusLog =
-            'Zaindeksowano $totalIndexed opraw z $importedFiles plików PDF (X=${_formatOffset(ox)}, Y=${_formatOffset(oy)}, maska: "$maskVal").$excelMsg';
+            'Zaindeksowano $totalIndexed opraw z $importedFiles plików PDF (X=${_formatOffset(ox)}, Y=${_formatOffset(oy)}, maska: "$maskVal").$excelMsg' + (skippedDuplicates > 0 ? ' (pominięto duplikaty: $skippedDuplicates)' : '');
       });
     } catch (e, st) {
       await _recordError(e, st);
