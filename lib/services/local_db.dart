@@ -24,7 +24,7 @@ class LocalDb {
     final path = join(dbPath, filePath);
     return await openDatabase(
       path,
-      version: 4,
+      version: 5,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
     );
@@ -46,6 +46,20 @@ class LocalDb {
     if (oldVersion < 4) {
       await _addColumnIfMissing(db, 'sync_queue', 'existing_photo_drive_url', 'TEXT');
       await _addColumnIfMissing(db, 'sync_queue', 'existing_module_photo_drive_url', 'TEXT');
+    }
+    if (oldVersion < 5) {
+      await _addColumnIfMissing(db, 'lamp_pins', 'pin_uid', 'TEXT');
+      await _addColumnIfMissing(db, 'lamp_pins', 'manual_locked', 'INTEGER NOT NULL DEFAULT 0');
+      await _addColumnIfMissing(db, 'lamp_pins', 'moved_at_ms', 'INTEGER');
+      await _addColumnIfMissing(db, 'lamp_pins', 'deleted_by_user', 'INTEGER NOT NULL DEFAULT 0');
+
+      await _addColumnIfMissing(db, 'lamp_statuses', 'updated_at_ms', 'INTEGER');
+      await _addColumnIfMissing(db, 'lamp_statuses', 'updated_by', 'TEXT');
+      await _addColumnIfMissing(db, 'lamp_statuses', 'dirty_local', 'INTEGER NOT NULL DEFAULT 0');
+      await _addColumnIfMissing(db, 'lamp_statuses', 'has_conflict', 'INTEGER NOT NULL DEFAULT 0');
+
+      await _addColumnIfMissing(db, 'sync_queue', 'pin_uid', 'TEXT');
+      await _addColumnIfMissing(db, 'sync_queue', 'op_type', 'TEXT');
     }
   }
 
@@ -252,6 +266,19 @@ class LocalDb {
       where: 'LOWER(raw_id) = ? AND pdf_name = ? AND page_index = ? AND is_manual_pin = 1',
       whereArgs: [rawId.toLowerCase(), pdfName, pageIndex],
     );
+  }
+
+  Future<void> deleteManualPinById(int? pinId, String rawId, String pdfName, int pageIndex) async {
+    final db = await database;
+    if (pinId != null) {
+      final deleted = await db.delete(
+        'lamp_pins',
+        where: 'id = ? AND is_manual_pin = 1',
+        whereArgs: [pinId],
+      );
+      if (deleted > 0) return;
+    }
+    await deleteManualPin(rawId, pdfName, pageIndex);
   }
 
   Future<void> updatePinCurrentId(String rawId, String newCurrentId) async {
@@ -553,5 +580,62 @@ class LocalDb {
   Future<void> markQueueItemSynced(int id) async {
     final db = await database;
     await db.update('sync_queue', {'synced': 1}, where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> markPinManualLock(int pinId, {int? movedAtMs, bool locked = true}) async {
+    final db = await database;
+    await db.update(
+      'lamp_pins',
+      {
+        'manual_locked': locked ? 1 : 0,
+        'moved_at_ms': movedAtMs ?? DateTime.now().millisecondsSinceEpoch,
+      },
+      where: 'id = ?',
+      whereArgs: [pinId],
+    );
+  }
+
+  Future<void> setPinDeletedByUser(int pinId, {bool deleted = true}) async {
+    final db = await database;
+    await db.update(
+      'lamp_pins',
+      {'deleted_by_user': deleted ? 1 : 0},
+      where: 'id = ?',
+      whereArgs: [pinId],
+    );
+  }
+
+  Future<void> markStatusControl({
+    required String baseId,
+    required int updatedAtMs,
+    String? updatedBy,
+    int dirtyLocal = 1,
+    int hasConflict = 0,
+  }) async {
+    final db = await database;
+    final clean = baseId.trim();
+    if (clean.isEmpty) return;
+    await db.update(
+      'lamp_statuses',
+      {
+        'updated_at_ms': updatedAtMs,
+        if (updatedBy != null) 'updated_by': updatedBy,
+        'dirty_local': dirtyLocal,
+        'has_conflict': hasConflict,
+      },
+      where: 'LOWER(base_id) = ?',
+      whereArgs: [clean.toLowerCase()],
+    );
+  }
+
+  /// Last-Write-Wins helper: zwraca true, jeśli zdalny rekord ma nowszy timestamp.
+  bool shouldApplyRemoteLww({
+    required int? remoteUpdatedAtMs,
+    required int? localUpdatedAtMs,
+    bool dirtyLocal = false,
+  }) {
+    if (remoteUpdatedAtMs == null) return false;
+    if (localUpdatedAtMs == null) return !dirtyLocal;
+    return remoteUpdatedAtMs > localUpdatedAtMs;
   }
 }
