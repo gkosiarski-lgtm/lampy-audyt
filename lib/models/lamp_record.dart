@@ -108,6 +108,7 @@ class LampPin {
 }
 
 class LampStatus {
+  final String idl; // unikalny klucz wiersza w arkuszu (np. 00001-99999)
   final String baseId; // klucz z kolumny Stary numer (czerwony) lub ID dla nowej oprawy
   final String actualId; // kolumna Aktualny numer
   final String lampModel; // kolumna Model Oprawy (np. q1, q2, q5)
@@ -134,6 +135,7 @@ class LampStatus {
   final double? pinY;
 
   LampStatus({
+    this.idl = '',
     required this.baseId,
     this.actualId = '',
     this.lampModel = '',
@@ -169,7 +171,8 @@ class LampStatus {
   }
 
   Map<String, dynamic> toMap() => {
-        'base_id': baseId,
+        'idl': idl,
+      'base_id': baseId,
         'actual_id': actualId,
         'lamp_model': lampModel,
         'has_battery': hasBattery ? 1 : 0,
@@ -225,6 +228,7 @@ class LampStatus {
 
 class SyncQueueItem {
   final int? id;
+  final String idl;
   final String baseId;
   final String actualId;
   final String lampModel;
@@ -259,6 +263,7 @@ class SyncQueueItem {
 
   SyncQueueItem({
     this.id,
+    this.idl = '',
     required this.baseId,
     required this.actualId,
     this.lampModel = '',
