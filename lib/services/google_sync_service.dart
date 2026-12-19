@@ -1,3 +1,26 @@
+
+enum SyncStopReason {
+  none,
+  networkCircuitOpen,
+  hardItemError,
+}
+
+class SyncCycleResult {
+  final int pushedCount;
+  final int pulledCount;
+  final int pendingQueueCount;
+  final SyncStopReason stopReason;
+  final String? message;
+
+  const SyncCycleResult({
+    required this.pushedCount,
+    required this.pulledCount,
+    required this.pendingQueueCount,
+    this.stopReason = SyncStopReason.none,
+    this.message,
+  });
+}
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -75,6 +98,7 @@ class _SheetColumns {
   final int lampModel;
   final int deletedLamps;
   final int author;
+  final int idl;
   final int pdfCoords;
 
   _SheetColumns({
@@ -93,6 +117,7 @@ class _SheetColumns {
     required this.lampModel,
     required this.deletedLamps,
     required this.author,
+    this.idl = -1,
     required this.pdfCoords,
   });
 
@@ -162,6 +187,7 @@ class _SheetColumns {
       lampModel: _findColumn(headerRow, ['model oprawy']),
       deletedLamps: _findColumn(headerRow, ['lampy usunięte', 'lampy usuniete']),
       author: _findColumn(headerRow, ['autor']),
+      idl: _findColumn(headerRow, ['idl', 'id_l']),
       pdfCoords: _findColumn(headerRow, ['współrzędne pdf', 'wspolrzedne pdf']),
     );
   }
@@ -337,6 +363,12 @@ class GoogleSyncService {
   static String formatShortCoordEntry(String pdfName, double x, double y) {
     final prefix = IdUtils.extractPlanPrefix(pdfName);
     return '$prefix:${x.round()},${y.round()}';
+  }
+
+
+  static String formatIdl(int number) {
+    final clamped = number.clamp(1, 99999);
+    return clamped.toString().padLeft(5, '0');
   }
 
   static String mergeCoordEntries(String existingRaw, String newEntry) {

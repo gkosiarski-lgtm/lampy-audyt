@@ -24,7 +24,7 @@ class LocalDb {
     final path = join(dbPath, filePath);
     return await openDatabase(
       path,
-      version: 5,
+      version: 6,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
     );
@@ -46,6 +46,10 @@ class LocalDb {
     if (oldVersion < 4) {
       await _addColumnIfMissing(db, 'sync_queue', 'existing_photo_drive_url', 'TEXT');
       await _addColumnIfMissing(db, 'sync_queue', 'existing_module_photo_drive_url', 'TEXT');
+    }
+    if (oldVersion < 6) {
+      await _addColumnIfMissing(db, 'lamp_statuses', 'idl', 'TEXT');
+      await _addColumnIfMissing(db, 'sync_queue', 'idl', 'TEXT');
     }
     if (oldVersion < 5) {
       await _addColumnIfMissing(db, 'lamp_pins', 'pin_uid', 'TEXT');
@@ -92,6 +96,7 @@ class LocalDb {
 
     await db.execute('''
       CREATE TABLE lamp_statuses (
+        idl TEXT,
         base_id TEXT PRIMARY KEY,
         actual_id TEXT,
         lamp_model TEXT,
@@ -122,6 +127,7 @@ class LocalDb {
     await db.execute('''
       CREATE TABLE sync_queue (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
+        idl TEXT,
         base_id TEXT NOT NULL,
         actual_id TEXT,
         lamp_model TEXT,
@@ -563,6 +569,19 @@ class LocalDb {
   Future<int> enqueueAction(SyncQueueItem item) async {
     final db = await database;
     return await db.insert('sync_queue', item.toMap());
+  }
+
+
+  Future<int> getPendingQueueCount() async {
+    final db = await database;
+    final res = await db.rawQuery('SELECT COUNT(*) AS cnt FROM sync_queue');
+    if (res.isEmpty) return 0;
+    return (res.first['cnt'] as int?) ?? 0;
+  }
+
+  Future<void> deleteQueueItemById(int id) async {
+    final db = await database;
+    await db.delete('sync_queue', where: 'id = ?', whereArgs: [id]);
   }
 
   Future<List<SyncQueueItem>> getPendingQueue() async {
