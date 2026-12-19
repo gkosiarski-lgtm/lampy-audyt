@@ -1512,6 +1512,7 @@ class GoogleSyncService {
     final List<int> processedQueueIds = [];
     final Map<int, String> processedBaseIdByQueueId = {};
     final List<sheets.ValueRange> batchUpdates = [];
+    final Set<int> clearedCoordRows = <int>{};
 
     List<String> ensureRowBuffer(int targetRow) {
       while (rows.length <= targetRow) {
@@ -1841,6 +1842,10 @@ class GoogleSyncService {
       }
 
       if (isClearCoordOnly && cols.pdfCoords != -1) {
+        await LocalDb.instance.cancelPendingCoordUpdatesForLamp(
+          baseId,
+          pdfName: item.pdfName,
+        );
         final existingCoords = _cellStr(rowBuf, cols.pdfCoords);
         final nextCoords = removeCoordEntry(
           existingCoords,
@@ -1850,8 +1855,10 @@ class GoogleSyncService {
           item.pinY ?? 0.0,
         );
         writeCell(cols.pdfCoords, targetRow, nextCoords);
+        clearedCoordRows.add(targetRow);
       } else {
-        final bool shouldSaveCoords = item.hasRelocatedCoords || item.isOutOfBase || item.addNewExcelRow;
+        final bool shouldSaveCoords = !clearedCoordRows.contains(targetRow) &&
+            (item.hasRelocatedCoords || item.isOutOfBase || item.addNewExcelRow);
         if (shouldSaveCoords && cols.pdfCoords != -1) {
           final double? cxVal = item.pinX;
           final double? cyVal = item.pinY;
