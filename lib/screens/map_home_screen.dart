@@ -1059,7 +1059,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       if (action == 'strike') {
         await _markPinDeletedWithTrace(hitPin);
       } else if (action == 'delete_manual') {
-        await LocalDb.instance.deleteManualPin(hitPin.rawId, hitPin.pdfName, hitPin.pageIndex);
+        await LocalDb.instance.deleteManualPinById(hitPin.id, hitPin.rawId, hitPin.pdfName, hitPin.pageIndex);
         if (_lastHighlightedPinId == hitPin.id) {
           _lastHighlightedPinId = null;
           _lastHighlightedId = null;
