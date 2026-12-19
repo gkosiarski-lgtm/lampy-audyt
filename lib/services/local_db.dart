@@ -596,6 +596,39 @@ class LocalDb {
     return (res.first['cnt'] as int?) ?? 0;
   }
 
+  Future<void> cancelPendingCoordUpdatesForLamp(String baseId, {String? pdfName}) async {
+    final db = await database;
+    final normTarget = IdUtils.normalizeRaw(baseId).toLowerCase();
+    if (normTarget.isEmpty) return;
+    final rows = await db.query('sync_queue', where: 'synced = 0');
+    final cleanPdf = (pdfName ?? '').trim().toLowerCase();
+    for (final r in rows) {
+      final id = r['id'] as int?;
+      if (id == null) continue;
+      final qBase = (r['base_id'] ?? '').toString();
+      if (IdUtils.normalizeRaw(qBase).toLowerCase() != normTarget) continue;
+      final comment = (r['comment'] ?? '').toString();
+      if (comment.trim().startsWith('__CLEAR_COORD__:')) continue;
+      final hasReloc = (r['has_relocated_coords'] ?? 0) == 1;
+      final coordsEntry = (r['coords_entry'] ?? '').toString().trim();
+      final qPdf = (r['pdf_name'] ?? '').toString().trim().toLowerCase();
+      if (hasReloc || coordsEntry.isNotEmpty) {
+        if (cleanPdf.isEmpty || qPdf.isEmpty || qPdf == cleanPdf) {
+          await db.update(
+            'sync_queue',
+            {
+              'has_relocated_coords': 0,
+              'coords_entry': '',
+              'append_coords': 0,
+            },
+            where: 'id = ?',
+            whereArgs: [id],
+          );
+        }
+      }
+    }
+  }
+
   Future<void> markQueueItemSynced(int id) async {
     final db = await database;
     await db.update('sync_queue', {'synced': 1}, where: 'id = ?', whereArgs: [id]);
