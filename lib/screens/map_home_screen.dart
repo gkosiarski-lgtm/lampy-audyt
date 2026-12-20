@@ -1529,66 +1529,14 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       final prefs = await SharedPreferences.getInstance();
       final author = prefs.getString('author_name') ?? '';
 
-      if (oldPin != null) {
-        final existingOldSt = _resolveStatusForPin(oldPin);
-        final oldStatus = LampStatus(
-          baseId: IdUtils.formatMacId(oldPin.rawId, mask: _lampMask),
-          actualId: existingOldSt?.actualId ?? '',
-          hasBattery: false,
-          batteryCapacity: '',
-          batteryTech: '',
-          hasModule: false,
-          moduleSpec: '',
-          isDeleted: true,
-          deletedAt: stamp,
-          comment: 'Przeniesiono do (${tapX.round()}, ${tapY.round()})',
-          author: author,
-          photoLocalPath: '',
-          photoDriveUrl: '',
-          isOutOfBase: oldPin.isManualPin,
-          hasRelocatedCoords: false,
-          coordsRaw: existingOldSt?.coordsRaw ?? '',
-          pdfName: oldPin.pdfName,
-          pageIndex: oldPin.pageIndex,
-          pinX: oldPin.centerX,
-          pinY: oldPin.centerY,
-          updatedAt: stamp,
-        );
-        await LocalDb.instance.upsertStatus(oldStatus);
-        await LocalDb.instance.enqueueAction(
-          SyncQueueItem(
-            baseId: oldStatus.baseId,
-            actualId: oldStatus.actualId,
-            hasBattery: false,
-            batteryCapacity: '',
-            batteryTech: '',
-            hasModule: false,
-            moduleSpec: '',
-            isDeleted: true,
-            deletedAt: stamp,
-            comment: 'Przeniesiono do (${tapX.round()}, ${tapY.round()})',
-            author: author,
-            photoLocalPath: '',
-            photoFileName: '',
-            photoTakenAt: stamp,
-            isOutOfBase: oldPin.isManualPin,
-            hasRelocatedCoords: false,
-            pdfName: oldPin.pdfName,
-            pageIndex: oldPin.pageIndex,
-            pinX: oldPin.centerX,
-            pinY: oldPin.centerY,
-            createdAt: now.toIso8601String(),
-            synced: 0,
-          ),
-        );
-      }
-
+      final existingOldSt = oldPin != null ? _resolveStatusForPin(oldPin) : null;
       final newId = oldPin != null ? IdUtils.formatMacId(oldPin.rawId, mask: _lampMask) : targetId;
       final newPin = LampPin(
         pdfName: _selectedPdf,
         pageIndex: _selectedPage,
         rawId: newId,
         currentId: targetId != newId ? targetId : '',
+        idl: existingOldSt?.idl ?? (oldPin?.idl ?? ''),
         x0: tapX - _manualPinHalfWidth(newId),
         y0: tapY - 3.5,
         x1: tapX + _manualPinHalfWidth(newId),
@@ -1599,13 +1547,18 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       );
 
       await LocalDb.instance.insertOrUpdateManualPin(newPin);
-      final updatedPins = _deduplicatePins(await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage));
+      final refreshedStatuses = await LocalDb.instance.getAllStatusesMap();
+      final updatedPins = _deduplicatePins(
+        await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage),
+        statuses: refreshedStatuses.values.toList(),
+      );
 
       if (!mounted) return;
       setState(() {
         _pendingRelocateBaseId = null;
+        _statuses = refreshedStatuses;
         _pagePins = updatedPins;
-        _pinStatusCache = _buildPinStatusCache(updatedPins, _statuses.values.toList());
+        _pinStatusCache = _buildPinStatusCache(updatedPins, refreshedStatuses.values.toList());
         _lastHighlightedId = newPin.rawId;
         _diagInfo = _diagEnabled ? _buildDiagText(newPin) : null;
       });
@@ -1613,7 +1566,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       await _openLampActionSheet(
         newPin,
         prefilledScannedId: targetId,
-        initialComment: '[korekta: nowe miejsce po przeniesieniu (poprzednie skreślone)]',
+        initialComment: existingOldSt?.comment ?? '',
         forceSaveCoords: true,
       );
       return;
