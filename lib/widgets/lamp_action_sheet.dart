@@ -1224,7 +1224,6 @@ class _LampActionSheetState extends State<LampActionSheet> {
         hasRelocatedCoords: _hasRelocatedCoords,
         coordsEntry: coordsEntry,
         addNewExcelRow: (addNewRow) && _addAsNewRecord,
-              linkTwinOnMap: !_addAsNewRecord,
         appendCoords: _appendCoords,
         createdAt: now.toIso8601String(),
       );
