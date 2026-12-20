@@ -582,7 +582,7 @@ class LocalDb {
       if (baseKey.isNotEmpty) {
         map[baseKey] = s;
       }
-      final idlKey = (s.idl ?? '').trim().toLowerCase();
+      final idlKey = s.idl.trim().toLowerCase();
       if (idlKey.isNotEmpty) {
         map['idl:$idlKey'] = s;
       }
