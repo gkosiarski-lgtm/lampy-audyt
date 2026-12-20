@@ -1243,6 +1243,8 @@ class GoogleSyncService {
           ? modPowerVal
           : (modDateVal.isNotEmpty ? extractHumanDateTimeFromText(modDateVal) : '');
 
+      final rowIdl = cols.idl != -1 ? _cellStr(row, cols.idl) : '';
+      final effectiveIdl = rowIdl.trim();
       final parsedCoordsList = parseAllPdfCoords(coordsRaw);
       final firstCoord = parsedCoordsList.isNotEmpty ? parsedCoordsList.first : null;
 
