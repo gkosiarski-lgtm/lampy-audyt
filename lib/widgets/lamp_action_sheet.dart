@@ -1011,8 +1011,9 @@ class _LampActionSheetState extends State<LampActionSheet> {
         ? (IdUtils.extractLampIdFromText(rawAct, mask: lampMask) ?? rawAct.toUpperCase())
         : '';
 
+    final bool isExplicitNewRow = _isOutOfBase || widget.addNewExcelRowMode;
     final idToCheck = actualId.isNotEmpty ? actualId : (_isOutOfBase ? baseId : '');
-    if (idToCheck.isNotEmpty) {
+    if (idToCheck.isNotEmpty && !isExplicitNewRow) {
       final conflictingPins = _findConflictingPins(idToCheck, baseId);
       final hasOtherStatusDup = _isDuplicateInOtherStatuses(idToCheck, baseId);
       if (conflictingPins.isNotEmpty || hasOtherStatusDup) {
@@ -1163,29 +1164,32 @@ class _LampActionSheetState extends State<LampActionSheet> {
 
       await LocalDb.instance.upsertStatus(status);
 
-      if (widget.pin.id != null && actualId.isNotEmpty) {
+      if (!addNewRow && widget.pin.id != null && actualId.isNotEmpty) {
         await LocalDb.instance.updateSpecificPinCurrentId(widget.pin.id!, actualId);
       }
 
-      if (_hasRelocatedCoords && widget.pin.id != null) {
+      if (_hasRelocatedCoords) {
         final halfW = (widget.pin.x1 - widget.pin.x0).abs() / 2.0;
         final halfH = (widget.pin.y1 - widget.pin.y0).abs() / 2.0;
-        await LocalDb.instance.insertOrUpdateManualPin(
-          LampPin(
-            id: widget.pin.id,
-            pdfName: widget.pin.pdfName,
-            pageIndex: widget.pin.pageIndex,
-            rawId: baseId,
-            currentId: actualId,
-            x0: targetX - halfW,
-            y0: targetY - halfH,
-            x1: targetX + halfW,
-            y1: targetY + halfH,
-            pageWidth: widget.pin.pageWidth,
-            pageHeight: widget.pin.pageHeight,
-            isManualPin: true,
-          ),
+        final manualPin = LampPin(
+          id: addNewRow ? null : widget.pin.id,
+          pdfName: widget.pin.pdfName,
+          pageIndex: widget.pin.pageIndex,
+          rawId: baseId,
+          currentId: actualId,
+          x0: targetX - halfW,
+          y0: targetY - halfH,
+          x1: targetX + halfW,
+          y1: targetY + halfH,
+          pageWidth: widget.pin.pageWidth,
+          pageHeight: widget.pin.pageHeight,
+          isManualPin: true,
         );
+        if (addNewRow) {
+          await LocalDb.instance.insertNewManualPin(manualPin);
+        } else if (widget.pin.id != null) {
+          await LocalDb.instance.insertOrUpdateManualPin(manualPin);
+        }
       }
 
       final queueComment = [
@@ -2135,7 +2139,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                     onChanged: (v) => _markDirty(() => _addAsNewRecord = v ?? true),
                     title: const Text('Dodaj jako nowy rekord w bazie'),
                     subtitle: const Text(
-                      'Tak: osobny wiersz. Nie: wspólne IDL (rzut).',
+                      'Nowa lampa: osobny wiersz (nowe IDL). Odznaczone: nowy rzut lampy (ten sam IDL).',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
