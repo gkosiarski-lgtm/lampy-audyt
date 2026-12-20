@@ -292,8 +292,8 @@ class LocalDb {
     final db = await database;
     await db.delete(
       'lamp_pins',
-      where: 'LOWER(raw_id) = ? AND pdf_name = ? AND page_index = ? AND is_manual_pin = 1',
-      whereArgs: [rawId.toLowerCase(), pdfName, pageIndex],
+      where: 'LOWER(raw_id) = ? AND LOWER(pdf_name) = ? AND page_index = ? AND is_manual_pin = 1',
+      whereArgs: [rawId.toLowerCase(), pdfName.toLowerCase(), pageIndex],
     );
   }
 
@@ -578,11 +578,13 @@ class LocalDb {
     final LampStatusMap map = {};
     for (final r in rows) {
       final s = LampStatus.fromMap(r);
-      map[s.baseId.toLowerCase()] = s;
-      if (!s.isDeleted &&
-          s.actualId.trim().isNotEmpty &&
-          s.actualId.trim().toLowerCase() != 'brak') {
-        map.putIfAbsent(s.actualId.trim().toLowerCase(), () => s);
+      final baseKey = s.baseId.trim().toLowerCase();
+      if (baseKey.isNotEmpty) {
+        map[baseKey] = s;
+      }
+      final idlKey = (s.idl ?? '').trim().toLowerCase();
+      if (idlKey.isNotEmpty) {
+        map['idl:$idlKey'] = s;
       }
     }
     return map;
