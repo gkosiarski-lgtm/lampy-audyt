@@ -1563,9 +1563,15 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         _diagInfo = _diagEnabled ? _buildDiagText(newPin) : null;
       });
 
+      final pickedCoords = GoogleSyncService.formatShortCoordEntry(
+        _selectedPdf,
+        tapX,
+        tapY,
+      );
       await _openLampActionSheet(
         newPin,
         prefilledScannedId: targetId,
+        prefilledCoords: pickedCoords,
         initialComment: existingOldSt?.comment ?? '',
         forceSaveCoords: true,
       );
@@ -1624,6 +1630,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
   Future<void> _openLampActionSheet(
     LampPin pin, {
     String? prefilledScannedId,
+    String? prefilledCoords,
     String? initialComment,
     bool forceSaveCoords = false,
     bool appendCoordsMode = false,
@@ -1632,6 +1639,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
   }) async {
     LampPin activePin = pin;
     String? activeScannedId = prefilledScannedId;
+    String? activePrefilledCoords = prefilledCoords;
     String? activeComment = initialComment;
     bool activeForceCoords = forceSaveCoords;
     bool activeAppendCoords = appendCoordsMode;
@@ -1651,6 +1659,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           pin: activePin,
           existingStatus: existing,
           prefilledScannedId: activeScannedId,
+          prefilledCoords: activePrefilledCoords,
           initialComment: activeComment,
           pagePins: _pagePins,
           allStatuses: _statuses,
@@ -1704,6 +1713,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         });
         activePin = nextPin;
         activeScannedId = null;
+        activePrefilledCoords = null;
         activeComment = null;
         activeForceCoords = false;
         activeAppendCoords = false;
