@@ -344,8 +344,18 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     return candArea < existArea;
   }
 
-  List<LampPin> _deduplicatePins(List<LampPin> rawPins) {
+  List<LampPin> _deduplicatePins(List<LampPin> rawPins, {List<LampStatus>? statuses}) {
     if (rawPins.isEmpty) return const [];
+
+    final statusList = statuses ?? _statuses.values.toList();
+    final Set<String> relocatedNormIds = <String>{};
+    for (final st in statusList) {
+      if (!st.hasRelocatedCoords || st.coordsRaw.trim().isEmpty) continue;
+      final b = IdUtils.normalizeRaw(st.baseId).toLowerCase();
+      final a = IdUtils.normalizeRaw(st.actualId).toLowerCase();
+      if (b.isNotEmpty) relocatedNormIds.add(b);
+      if (a.isNotEmpty && a != 'brak') relocatedNormIds.add(a);
+    }
 
     final autoPins = rawPins.where((p) => !p.isManualPin).toList();
     final areas = autoPins.where((p) => _pinBoxArea(p) > 0).map(_pinBoxArea).toList()..sort();
@@ -354,10 +364,20 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     final double medianArea = areas.isEmpty ? 0.0 : areas[areas.length ~/ 2];
     final double medianH = heights.isEmpty ? 0.0 : heights[heights.length ~/ 2];
 
-    final filtered =
-        rawPins.where((p) => !_isClearlyOversizedNoisePin(p, medianArea, medianH)).toList();
-    final List<LampPin> result = [];
+    final filtered = rawPins.where((p) {
+      if (_isClearlyOversizedNoisePin(p, medianArea, medianH)) return false;
+      if (!p.isManualPin && relocatedNormIds.isNotEmpty) {
+        final nr = IdUtils.normalizeRaw(p.rawId).toLowerCase();
+        final nc = IdUtils.normalizeRaw(p.currentId).toLowerCase();
+        if ((nr.isNotEmpty && relocatedNormIds.contains(nr)) ||
+            (nc.isNotEmpty && relocatedNormIds.contains(nc))) {
+          return false;
+        }
+      }
+      return true;
+    }).toList();
 
+    final List<LampPin> result = [];
     for (final pin in filtered) {
       final normId = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
       int? matchedIdx;
@@ -404,7 +424,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         byId[norm] = pin;
         out.add(pin);
       } else if (prev.isManualPin) {
-        // Ręcznie dodany/przeniesiony pin pozostaje niezależny od ramki z indeksowania.
         out.add(pin);
       } else {
         final prevIdx = out.indexWhere((p) => identical(p, prev));
@@ -540,7 +559,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     String? resolvedPathNext;
     if (selectedPdfNext.isNotEmpty) {
       final rawPins = await LocalDb.instance.getPinsForPage(selectedPdfNext, _selectedPage);
-      pagePinsNext = _deduplicatePins(rawPins);
+      pagePinsNext = _deduplicatePins(rawPins, statuses: allStatusesList);
       resolvedPathNext = await _findExistingPdfFile(selectedPdfNext);
     }
 
@@ -563,7 +582,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
   Future<void> _loadPdfPageData(String pdfName, int pageIndex) async {
     final rawPins = await LocalDb.instance.getPinsForPage(pdfName, pageIndex);
-    final pins = _deduplicatePins(rawPins);
+    final pins = _deduplicatePins(rawPins, statuses: allStatuses);
     final resolvedPath = await _findExistingPdfFile(pdfName);
     final allStatuses = _statuses.values.toList();
     final pinCache = _buildPinStatusCache(pins, allStatuses);
