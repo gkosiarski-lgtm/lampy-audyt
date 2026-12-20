@@ -1223,7 +1223,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
         isOutOfBase: _isOutOfBase,
         hasRelocatedCoords: _hasRelocatedCoords,
         coordsEntry: coordsEntry,
-        addNewExcelRow: (addNewRow) && _addAsNewRecord,
+        addNewExcelRow: (addNewRow || widget.addNewExcelRowMode) && _addAsNewRecord,
         appendCoords: _appendCoords,
         createdAt: now.toIso8601String(),
       );
