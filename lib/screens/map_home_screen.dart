@@ -56,6 +56,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
   String? _pendingNewLampIdToPlace;
   ({double x, double y, int pageIndex, double pageW, double pageH, String id, bool asNew})? _pendingAddSpot;
   ({double x, double y, int pageIndex, double pageW, double pageH, String id, bool asNew})? _peekAddDraft;
+  final TextEditingController _quickAddIdCtrl = TextEditingController();
+  bool _quickAddBusy = false;
 
   List<LampPin> _dupQueue = [];
   int _dupIndex = 0;
@@ -156,6 +158,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     WidgetsBinding.instance.removeObserver(this);
     _pdfController.removeListener(_onPdfCameraChanged);
     _searchCtrl.dispose();
+    _quickAddIdCtrl.dispose();
     super.dispose();
   }
 
@@ -246,6 +249,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
   LampStatus? _resolveStatusForPin(LampPin pin) {
     final cached = _pinStatusCache[_pinKey(pin)];
     if (cached != null) return cached;
+    if (pin.isManualPin && pin.rawId.toLowerCase().startsWith('brak-nowa')) {
+      return null;
+    }
     return _statuses[pin.rawId.toLowerCase()] ??
         (pin.currentId.isNotEmpty ? _statuses[pin.currentId.toLowerCase()] : null);
   }
@@ -1767,180 +1773,133 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     String? initialId,
     bool initialAsNew = true,
   }) async {
-    String? prefilledId = initialId;
-    bool addAsNewRecord = initialAsNew;
-
-    if (prefilledId == null) {
-      final choice = await showModalBottomSheet<String>(
-        context: context,
-        builder: (ctx) => SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                leading: const Icon(Icons.add_location_alt, color: Colors.blue),
-                title: const Text('Dodaj nową lampę tutaj'),
-                subtitle: Text('${_selectedPdf} • str. ${page.pageNumber}'),
-                onTap: () => Navigator.of(ctx).pop('manual'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.qr_code_scanner, color: Colors.teal),
-                title: const Text('Skanuj numer i dodaj tutaj'),
-                onTap: () => Navigator.of(ctx).pop('scan'),
-              ),
-            ],
-          ),
-        ),
+    _quickAddIdCtrl.text = initialId ?? '';
+    setState(() {
+      _peekAddDraft = (
+        x: tapX,
+        y: tapY,
+        pageIndex: page.pageNumber - 1,
+        pageW: page.width,
+        pageH: page.height,
+        id: initialId ?? '',
+        asNew: initialAsNew,
       );
-      if (choice == null || !mounted) return;
+    });
+  }
 
-      if (choice == 'scan') {
-        final scanned = await Navigator.of(context).push<String>(
-          MaterialPageRoute(builder: (_) => const ScannerScreen()),
-        );
-        if (scanned == null || scanned.trim().isEmpty || !mounted) return;
-        prefilledId = IdUtils.formatMacId(scanned.trim(), mask: _lampMask);
-      }
-    }
-
-    final idCtrl = TextEditingController(text: prefilledId ?? '');
-    final entered = await showDialog<({String id, bool asNew, bool peekMap})>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          title: const Text('Nowa lampa'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: idCtrl,
-                autofocus: true,
-                decoration: const InputDecoration(
-                  labelText: 'Numer oprawy (MAC / ID)',
-                  hintText: 'np. 00-15-184C-60C6',
-                ),
-              ),
-              const SizedBox(height: 8),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                value: addAsNewRecord,
-                onChanged: (v) => setLocal(() => addAsNewRecord = v ?? true),
-                title: const Text('Dodaj jako nowy rekord w bazie'),
-                controlAffinity: ListTileControlAffinity.leading,
-                dense: true,
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Anuluj')),
-            TextButton.icon(
-              icon: const Icon(Icons.map_outlined, size: 18),
-              label: const Text('Podejrzyj plan'),
-              onPressed: () => Navigator.of(ctx).pop(
-                (id: idCtrl.text.trim(), asNew: addAsNewRecord, peekMap: true),
-              ),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(
-                (id: idCtrl.text.trim(), asNew: addAsNewRecord, peekMap: false),
-              ),
-              child: const Text('Dalej'),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (entered == null || !mounted) return;
-
-    if (entered.peekMap) {
+  Future<void> _scanForQuickAddBar() async {
+    final draft = _peekAddDraft;
+    if (draft == null || _quickAddBusy) return;
+    setState(() => _quickAddBusy = true);
+    try {
+      final scanned = await Navigator.of(context).push<String>(
+        MaterialPageRoute(builder: (_) => const ScannerScreen()),
+      );
+      if (scanned == null || scanned.trim().isEmpty || !mounted) return;
+      final formatted = IdUtils.formatMacId(scanned.trim(), mask: _lampMask);
+      _quickAddIdCtrl.text = formatted;
       setState(() {
         _peekAddDraft = (
-          x: tapX,
-          y: tapY,
-          pageIndex: page.pageNumber - 1,
-          pageW: page.width,
-          pageH: page.height,
-          id: entered.id,
-          asNew: entered.asNew,
+          x: draft.x,
+          y: draft.y,
+          pageIndex: draft.pageIndex,
+          pageW: draft.pageW,
+          pageH: draft.pageH,
+          id: formatted,
+          asNew: draft.asNew,
         );
       });
-      return;
+    } finally {
+      if (mounted) setState(() => _quickAddBusy = false);
     }
+  }
 
-    if (entered.id.isEmpty) return;
+  Future<void> _submitQuickAddBar() async {
+    final draft = _peekAddDraft;
+    if (draft == null || _quickAddBusy) return;
+    final rawId = _quickAddIdCtrl.text.trim();
+    if (rawId.isEmpty) return;
 
-    final formattedId = IdUtils.formatMacId(entered.id, mask: _lampMask);
-    final allDbPins = await LocalDb.instance.getAllPins();
-    final matches = _dedupPinsForConflict(
-      allDbPins.where((p) =>
-          p.rawId.toLowerCase() == formattedId.toLowerCase() ||
-          p.currentId.toLowerCase() == formattedId.toLowerCase()).toList(),
-    );
-
-    bool forceNewRow = entered.asNew;
-    String? initialComment;
-
-    if (matches.isNotEmpty) {
-      final mode = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Numer już istnieje'),
-          content: Text('Znaleziono ${matches.length} dopas. dla $formattedId.'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop('show_map'),
-              child: const Text('Pokaż na mapie'),
-            ),
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop('same_idl'),
-              child: const Text('Nowy rzut'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop('new_row'),
-              child: const Text('Nowy wiersz'),
-            ),
-          ],
-        ),
+    setState(() => _quickAddBusy = true);
+    try {
+      final formattedId = IdUtils.formatMacId(rawId, mask: _lampMask);
+      final allDbPins = await LocalDb.instance.getAllPins();
+      final matches = _dedupPinsForConflict(
+        allDbPins.where((p) =>
+            p.rawId.toLowerCase() == formattedId.toLowerCase() ||
+            p.currentId.toLowerCase() == formattedId.toLowerCase()).toList(),
       );
-      if (mode == null || !mounted) return;
-      if (mode == 'show_map') {
-        setState(() {
-          _pendingAddSpot = (
-            x: tapX,
-            y: tapY,
-            pageIndex: page.pageNumber - 1,
-            pageW: page.width,
-            pageH: page.height,
-            id: formattedId,
-            asNew: entered.asNew,
-          );
-          _conflictPins = matches;
-          _conflictQueryId = formattedId;
-          _conflictIndex = 0;
-          _lastHighlightedPinId = matches.first.id;
-          _lastHighlightedId = matches.first.rawId;
-        });
-        _zoomToPins(matches);
-        return;
-      }
-      if (mode == 'same_idl') {
-        forceNewRow = false;
-      } else {
-        forceNewRow = true;
-        initialComment = 'powtórzony numer na planie - duplikat';
-      }
-    }
 
-    await _continuePendingAddSpot(
-      tapX: tapX,
-      tapY: tapY,
-      pageIndex: page.pageNumber - 1,
-      pageW: page.width,
-      pageH: page.height,
-      formattedId: formattedId,
-      forceNewRow: forceNewRow,
-      initialComment: initialComment,
-    );
+      bool forceNewRow = draft.asNew;
+      String? initialComment;
+
+      if (matches.isNotEmpty && mounted) {
+        final mode = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Numer już istnieje'),
+            content: Text('Znaleziono ${matches.length} dopas. dla $formattedId.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop('show_map'),
+                child: const Text('Pokaż na mapie'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop('same_idl'),
+                child: const Text('Nowy rzut'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop('new_row'),
+                child: const Text('Nowy wiersz'),
+              ),
+            ],
+          ),
+        );
+        if (mode == null || !mounted) return;
+        if (mode == 'show_map') {
+          setState(() {
+            _pendingAddSpot = (
+              x: draft.x,
+              y: draft.y,
+              pageIndex: draft.pageIndex,
+              pageW: draft.pageW,
+              pageH: draft.pageH,
+              id: formattedId,
+              asNew: draft.asNew,
+            );
+            _peekAddDraft = null;
+            _conflictPins = matches;
+            _conflictQueryId = formattedId;
+            _conflictIndex = 0;
+            _lastHighlightedPinId = matches.first.id;
+            _lastHighlightedId = matches.first.rawId;
+          });
+          _zoomToPins(matches);
+          return;
+        }
+        if (mode == 'same_idl') {
+          forceNewRow = false;
+        } else {
+          forceNewRow = true;
+          initialComment = 'powtórzony numer na planie - duplikat';
+        }
+      }
+
+      if (!mounted) return;
+      setState(() => _peekAddDraft = null);
+      await _continuePendingAddSpot(
+        tapX: draft.x,
+        tapY: draft.y,
+        pageIndex: draft.pageIndex,
+        pageW: draft.pageW,
+        pageH: draft.pageH,
+        formattedId: formattedId,
+        forceNewRow: forceNewRow,
+        initialComment: initialComment,
+      );
+    } finally {
+      if (mounted) setState(() => _quickAddBusy = false);
+    }
   }
 
   Future<void> _continuePendingAddSpot({
@@ -2132,43 +2091,98 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
             ),
 
           if (_peekAddDraft != null)
-            Container(
-              width: double.infinity,
-              color: Colors.indigo.shade800,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Row(
-                children: [
-                  const Icon(Icons.pan_tool_alt, color: Colors.white, size: 18),
-                  const SizedBox(width: 8),
-                  const Expanded(
-                    child: Text(
-                      'Podgląd planu — przesuń/przybliż i wróć do wpisywania',
-                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+            Material(
+              color: Colors.indigo.shade900.withOpacity(0.78),
+              elevation: 4,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.add_location_alt, color: Colors.white, size: 18),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: TextField(
+                            controller: _quickAddIdCtrl,
+                            style: const TextStyle(color: Colors.white, fontSize: 13),
+                            decoration: InputDecoration(
+                              isDense: true,
+                              hintText: 'Wpisz numer z planu (mapa działa pod spodem)',
+                              hintStyle: const TextStyle(color: Colors.white70, fontSize: 12),
+                              filled: true,
+                              fillColor: Colors.black.withOpacity(0.28),
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(6),
+                                borderSide: BorderSide.none,
+                              ),
+                            ),
+                            onSubmitted: (_) => _submitQuickAddBar(),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Skanuj',
+                          icon: const Icon(Icons.qr_code_scanner, color: Colors.white, size: 20),
+                          onPressed: _quickAddBusy ? null : _scanForQuickAddBar,
+                        ),
+                        FilledButton(
+                          style: FilledButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          ),
+                          onPressed: _quickAddBusy ? null : _submitQuickAddBar,
+                          child: const Text('Dalej', style: TextStyle(fontSize: 12)),
+                        ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.close, color: Colors.white, size: 20),
+                          onPressed: () => setState(() => _peekAddDraft = null),
+                        ),
+                      ],
                     ),
-                  ),
-                  TextButton(
-                    style: TextButton.styleFrom(foregroundColor: Colors.white),
-                    onPressed: () async {
-                      final draft = _peekAddDraft!;
-                      setState(() => _peekAddDraft = null);
-                      final page = _findControllerPage(draft.pageIndex);
-                      if (page == null || !mounted) return;
-                      await _showEmptySpotAddMenu(
-                        draft.x,
-                        draft.y,
-                        page,
-                        initialId: draft.id,
-                        initialAsNew: draft.asNew,
-                      );
-                    },
-                    child: const Text('Wróć', style: TextStyle(fontWeight: FontWeight.bold)),
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.close, color: Colors.white),
-                    onPressed: () => setState(() => _peekAddDraft = null),
-                  ),
-                ],
+                    Row(
+                      children: [
+                        SizedBox(
+                          height: 28,
+                          width: 28,
+                          child: Checkbox(
+                            value: _peekAddDraft!.asNew,
+                            side: const BorderSide(color: Colors.white70),
+                            activeColor: Colors.amber,
+                            checkColor: Colors.black,
+                            onChanged: (v) {
+                              final d = _peekAddDraft!;
+                              setState(() {
+                                _peekAddDraft = (
+                                  x: d.x,
+                                  y: d.y,
+                                  pageIndex: d.pageIndex,
+                                  pageW: d.pageW,
+                                  pageH: d.pageH,
+                                  id: _quickAddIdCtrl.text.trim(),
+                                  asNew: v ?? true,
+                                );
+                              });
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        const Expanded(
+                          child: Text(
+                            'Nowa lampa (nowe IDL). Odznaczone: nowy rzut lampy (ten sam IDL).',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: Colors.white, fontSize: 11),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
 
