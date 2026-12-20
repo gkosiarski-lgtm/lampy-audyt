@@ -1052,7 +1052,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     if (!hitPin.isManualPin) return false;
     final normTarget = IdUtils.normalizeRaw(hitPin.rawId).toLowerCase();
     final normCur = IdUtils.normalizeRaw(hitPin.currentId).toLowerCase();
-    final hasOtherIndexedPin = _pagePins.any((p) {
+    final hasIndexedPin = _pagePins.any((p) {
       if (p.isManualPin) return false;
       if (hitPin.id != null && p.id == hitPin.id) return false;
       final r = IdUtils.normalizeRaw(p.rawId).toLowerCase();
@@ -1060,20 +1060,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       return (normTarget.isNotEmpty && (r == normTarget || c == normTarget)) ||
           (normCur.isNotEmpty && (r == normCur || c == normCur));
     });
-    if (hasOtherIndexedPin) return true;
+    if (!hasIndexedPin) return false;
 
     final rawCoords = status?.coordsRaw ?? '';
     if (rawCoords.trim().isEmpty) return false;
-    final parsed = GoogleSyncService.parseAllPdfCoords(rawCoords);
-    if (parsed.length <= 1) return false;
-    final hitPrefix = hitPin.pdfName.toLowerCase();
-    return parsed.any((pt) {
-      final ptPrefix = pt.planPrefix.trim().toLowerCase();
-      final samePdf = ptPrefix.isEmpty || hitPrefix.startsWith(ptPrefix) || ptPrefix.startsWith(hitPrefix);
-      final samePage = pt.pageIndex == hitPin.pageIndex;
-      final dist = sqrt(pow(pt.x - hitPin.centerX, 2) + pow(pt.y - hitPin.centerY, 2));
-      return !(samePdf && samePage && dist < 24.0);
-    });
+    return GoogleSyncService.parseAllPdfCoords(rawCoords).isNotEmpty;
   }
 
   Future<void> _handleLongPressOnPage(Offset localPosition, Size overlaySize, PdfPage page) async {
