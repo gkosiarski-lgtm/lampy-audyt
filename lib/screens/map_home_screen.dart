@@ -1041,8 +1041,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
               if (hitPin.isManualPin)
                 ListTile(
                   leading: const Icon(Icons.delete_outline, color: Colors.orange),
-                  title: const Text('Usuń tylko ręczny znacznik'),
-                  subtitle: Text('Usuwa wyłącznie znacznik ${hitPin.displayId} z rysunku'),
+                  title: const Text('Usuń ręczny znacznik i koordynaty'),
+                  subtitle: Text('Usuwa znacznik ${hitPin.displayId} z rysunku, czyści oczekujące koordynaty i kolejkuje __CLEAR_COORD__ dla arkusza'),
                   onTap: () => Navigator.of(ctx).pop('delete_manual'),
                 ),
               ListTile(
@@ -1058,12 +1058,103 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       if (action == 'strike') {
         await _markPinDeletedWithTrace(hitPin);
       } else if (action == 'delete_manual') {
+        final baseIdClean = IdUtils.formatMacId(hitPin.rawId, mask: _lampMask);
+        final existingSt = _resolveStatusForPin(hitPin);
+        final coordEntryToRemove = (existingSt?.coordsRaw.trim().isNotEmpty == true)
+            ? existingSt!.coordsRaw.trim()
+            : GoogleSyncService.formatShortCoordEntry(
+                hitPin.pdfName,
+                hitPin.centerX,
+                hitPin.centerY,
+              );
+        await LocalDb.instance.cancelPendingCoordUpdatesForLamp(
+          baseIdClean,
+          pdfName: hitPin.pdfName,
+        );
         await LocalDb.instance.deleteManualPinById(hitPin.id, hitPin.rawId, hitPin.pdfName, hitPin.pageIndex);
+        if (existingSt != null) {
+          final updatedCoords = GoogleSyncService.removeCoordEntry(
+            existingSt.coordsRaw,
+            coordEntryToRemove,
+            hitPin.pdfName,
+            hitPin.centerX,
+            hitPin.centerY,
+          );
+          await LocalDb.instance.upsertStatus(
+            LampStatus(
+              baseId: existingSt.baseId,
+              actualId: existingSt.actualId,
+              lampModel: existingSt.lampModel,
+              hasBattery: existingSt.hasBattery,
+              batteryCapacity: existingSt.batteryCapacity,
+              batteryTech: existingSt.batteryTech,
+              hasModule: existingSt.hasModule,
+              moduleSpec: existingSt.moduleSpec,
+              isDeleted: existingSt.isDeleted,
+              deletedAt: existingSt.deletedAt,
+              comment: existingSt.comment,
+              author: existingSt.author,
+              photoLocalPath: existingSt.photoLocalPath,
+              photoDriveUrl: existingSt.photoDriveUrl,
+              modulePhotoLocalPath: existingSt.modulePhotoLocalPath,
+              modulePhotoDriveUrl: existingSt.modulePhotoDriveUrl,
+              isOutOfBase: existingSt.isOutOfBase,
+              hasRelocatedCoords: GoogleSyncService.parseAllPdfCoords(updatedCoords).isNotEmpty,
+              coordsRaw: updatedCoords,
+              pdfName: existingSt.pdfName,
+              pageIndex: existingSt.pageIndex,
+              pinX: existingSt.pinX,
+              pinY: existingSt.pinY,
+              updatedAt: existingSt.updatedAt,
+            ),
+          );
+        }
+        final prefs = await SharedPreferences.getInstance();
+        final author = prefs.getString('author_name') ?? '';
+        await LocalDb.instance.enqueueAction(
+          SyncQueueItem(
+            baseId: baseIdClean,
+            actualId: existingSt?.actualId ?? '',
+            lampModel: existingSt?.lampModel ?? '',
+            hasBattery: existingSt?.hasBattery ?? false,
+            batteryCapacity: existingSt?.batteryCapacity ?? '',
+            batteryTech: existingSt?.batteryTech ?? '',
+            hasModule: existingSt?.hasModule ?? false,
+            moduleSpec: existingSt?.moduleSpec ?? '',
+            isDeleted: existingSt?.isDeleted ?? false,
+            deletedAt: existingSt?.deletedAt ?? '',
+            comment: '__CLEAR_COORD__:$coordEntryToRemove',
+            author: author,
+            photoLocalPath: '',
+            photoFileName: '',
+            photoTakenAt: '',
+            existingPhotoDriveUrl: existingSt?.photoDriveUrl ?? '',
+            modulePhotoLocalPath: '',
+            modulePhotoFileName: '',
+            modulePhotoTakenAt: '',
+            existingModulePhotoDriveUrl: existingSt?.modulePhotoDriveUrl ?? '',
+            isOutOfBase: existingSt?.isOutOfBase ?? false,
+            hasRelocatedCoords: false,
+            coordsEntry: '',
+            appendCoords: false,
+            addNewExcelRow: false,
+            pdfName: hitPin.pdfName,
+            pageIndex: hitPin.pageIndex,
+            pinX: hitPin.centerX,
+            pinY: hitPin.centerY,
+            createdAt: DateTime.now().toIso8601String(),
+          ),
+        );
         if (_lastHighlightedPinId == hitPin.id) {
           _lastHighlightedPinId = null;
           _lastHighlightedId = null;
         }
         await _reloadAll();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Usunięto ręczny znacznik ${hitPin.displayId} i zakolejkowano czyszczenie koordynatów.')),
+          );
+        }
       } else if (action == 'delete_db') {
         if (!mounted) return;
         final confirm = await showDialog<bool>(
