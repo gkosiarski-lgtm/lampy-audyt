@@ -139,7 +139,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     }
   }
 
-  Future<void> _autoPullSheetIfClean() => _autoSyncWhenOnline();
 
   void _onPdfCameraChanged() {
     if (!_pdfController.isReady) return;
@@ -1059,95 +1058,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       if (action == 'strike') {
         await _markPinDeletedWithTrace(hitPin);
       } else if (action == 'delete_manual') {
-        final baseIdClean = IdUtils.formatMacId(hitPin.rawId, mask: _lampMask);
-        await LocalDb.instance.deleteManualPinById(
-          hitPin.id,
-          hitPin.rawId,
-          hitPin.pdfName,
-          hitPin.pageIndex,
-        );
-        await LocalDb.instance.cancelPendingCoordUpdatesForLamp(
-          baseIdClean,
-          pdfName: hitPin.pdfName,
-        );
-        final existingSt = _resolveStatusForPin(hitPin);
-        final coordEntryToRemove = GoogleSyncService.formatShortCoordEntry(
-          hitPin.pdfName,
-          hitPin.centerX,
-          hitPin.centerY,
-        );
-        final remainingCoords = GoogleSyncService.removeCoordEntry(
-          existingSt?.coordsRaw ?? '',
-          coordEntryToRemove,
-          hitPin.pdfName,
-          hitPin.centerX,
-          hitPin.centerY,
-        );
-        if (existingSt != null) {
-          await LocalDb.instance.upsertStatus(
-            LampStatus(
-              baseId: existingSt.baseId,
-              actualId: existingSt.actualId,
-              lampModel: existingSt.lampModel,
-              hasBattery: existingSt.hasBattery,
-              batteryCapacity: existingSt.batteryCapacity,
-              batteryTech: existingSt.batteryTech,
-              hasModule: existingSt.hasModule,
-              moduleSpec: existingSt.moduleSpec,
-              isDeleted: existingSt.isDeleted,
-              deletedAt: existingSt.deletedAt,
-              comment: existingSt.comment,
-              author: existingSt.author,
-              photoLocalPath: existingSt.photoLocalPath,
-              photoDriveUrl: existingSt.photoDriveUrl,
-              modulePhotoLocalPath: existingSt.modulePhotoLocalPath,
-              modulePhotoDriveUrl: existingSt.modulePhotoDriveUrl,
-              isOutOfBase: existingSt.isOutOfBase,
-              hasRelocatedCoords: remainingCoords.isNotEmpty,
-              coordsRaw: remainingCoords,
-              pdfName: remainingCoords.isNotEmpty ? existingSt.pdfName : '',
-              pageIndex: remainingCoords.isNotEmpty ? existingSt.pageIndex : 0,
-              pinX: remainingCoords.isNotEmpty ? existingSt.pinX : null,
-              pinY: remainingCoords.isNotEmpty ? existingSt.pinY : null,
-              updatedAt: DateFormat('yyyy-MM-dd HH:mm').format(DateTime.now()),
-            ),
-          );
-        }
-        await LocalDb.instance.enqueueAction(
-          SyncQueueItem(
-            baseId: baseIdClean,
-            actualId: existingSt?.actualId ?? '',
-            lampModel: existingSt?.lampModel ?? '',
-            hasBattery: false,
-            batteryCapacity: '',
-            batteryTech: '',
-            hasModule: false,
-            moduleSpec: '',
-            isDeleted: false,
-            deletedAt: '',
-            comment: '__CLEAR_COORD__:$coordEntryToRemove',
-            author: _authorName,
-            photoLocalPath: '',
-            photoFileName: '',
-            photoTakenAt: '',
-            existingPhotoDriveUrl: existingSt?.photoDriveUrl ?? '',
-            modulePhotoLocalPath: '',
-            modulePhotoFileName: '',
-            modulePhotoTakenAt: '',
-            existingModulePhotoDriveUrl: existingSt?.modulePhotoDriveUrl ?? '',
-            isOutOfBase: false,
-            hasRelocatedCoords: false,
-            coordsEntry: '',
-            appendCoords: false,
-            addNewExcelRow: false,
-            pdfName: hitPin.pdfName,
-            pageIndex: hitPin.pageIndex,
-            pinX: hitPin.centerX,
-            pinY: hitPin.centerY,
-            createdAt: DateTime.now().toIso8601String(),
-            synced: 0,
-          ),
-        );
+        await LocalDb.instance.deleteManualPinById(hitPin.id, hitPin.rawId, hitPin.pdfName, hitPin.pageIndex);
         if (_lastHighlightedPinId == hitPin.id) {
           _lastHighlightedPinId = null;
           _lastHighlightedId = null;
