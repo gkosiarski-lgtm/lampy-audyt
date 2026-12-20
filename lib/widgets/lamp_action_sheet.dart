@@ -159,6 +159,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
   String _savedAuthor = '';
   String _savedUpdatedAt = '';
   bool _saving = false;
+  bool _syncingFromDb = false;
   bool _hasDirtyEdits = false;
   late bool _isSavedInDb;
   bool _isModelUnverified = false;
@@ -1331,6 +1332,103 @@ class _LampActionSheetState extends State<LampActionSheet> {
     ].join(' | ');
   }
 
+  Future<void> _syncFromDatabase({bool showFeedback = true}) async {
+    if (_syncingFromDb || _saving) return;
+    if (showFeedback && _hasDirtyEdits) {
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Nadpisać zmiany danymi z bazy?'),
+          content: const Text(
+            'W formularzu są niezapisane zmiany. Pobranie aktualnego stanu z lokalnej bazy '
+            'nadpisze pola bieżącym rekordem.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Anuluj'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Pobierz z bazy'),
+            ),
+          ],
+        ),
+      );
+      if (confirm != true || !mounted) return;
+    }
+
+    setState(() => _syncingFromDb = true);
+    try {
+      final idl = (widget.existingStatus?.idl ?? '').trim();
+      LampStatus? fresh;
+      if (idl.isNotEmpty) {
+        fresh = await LocalDb.instance.getStatusByIdl(idl);
+      }
+      if (fresh == null) {
+        final allMap = await LocalDb.instance.getAllStatusesMap();
+        final rawKey = widget.pin.rawId.trim().toLowerCase();
+        final curKey = widget.pin.currentId.trim().toLowerCase();
+        if (rawKey.isNotEmpty) {
+          fresh = allMap[rawKey];
+        }
+        if (fresh == null && curKey.isNotEmpty) {
+          fresh = allMap[curKey];
+        }
+      }
+      if (!mounted) return;
+      if (fresh == null) {
+        if (showFeedback) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Brak wpisu dla tej oprawy w lokalnej bazie.')),
+          );
+        }
+        return;
+      }
+
+      setState(() {
+        final nextActual = fresh!.actualId.trim();
+        if (nextActual.isNotEmpty && nextActual.toLowerCase() != 'brak') {
+          _currentIdCtrl.text = nextActual;
+        }
+        if (fresh.lampModel.trim().isNotEmpty) {
+          _modelCtrl.text = AwexModelCatalog.toPrefixedDisplay(fresh.lampModel.trim());
+        }
+        _hasBattery = fresh.hasBattery;
+        _batCapCtrl.text = _normalizeBatteryCapOption(fresh.batteryCapacity);
+        _batTechCtrl.text = _normalizeBatteryTechOption(fresh.batteryTech);
+        _hasModule = fresh.hasModule;
+        _modSpecCtrl.text = _normalizeModuleSpecOption(fresh.moduleSpec);
+        _isDeleted = fresh.isDeleted;
+        _commentCtrl.text = fresh.comment;
+        _coordsCtrl.text = fresh.coordsRaw;
+        _isOutOfBase = fresh.isOutOfBase;
+        _hasRelocatedCoords = fresh.hasRelocatedCoords;
+        _existingPhotoUrl = fresh.photoDriveUrl.trim().isNotEmpty ? fresh.photoDriveUrl.trim() : null;
+        _existingModulePhotoUrl =
+            fresh.modulePhotoDriveUrl.trim().isNotEmpty ? fresh.modulePhotoDriveUrl.trim() : null;
+        _savedAuthor = fresh.author;
+        _savedUpdatedAt = fresh.updatedAt;
+        _clearBatteryCols = false;
+        _clearModuleCols = false;
+        _clearDeletedCol = false;
+        _hasDirtyEdits = false;
+        _isSavedInDb = true;
+      });
+
+      if (showFeedback && mounted) {
+        final pending = await LocalDb.instance.getPendingQueueCount();
+        if (!mounted) return;
+        final suffix = pending > 0 ? ' (w kolejce do wysłania: $pending)' : '';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Zsynchronizowano stan oprawy z bazą$suffix.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _syncingFromDb = false);
+    }
+  }
+
   Widget _buildLampNumberBadge() {
     final String displayBase = _currentIdCtrl.text.trim().isNotEmpty
         ? _currentIdCtrl.text.trim()
@@ -1620,6 +1718,20 @@ class _LampActionSheetState extends State<LampActionSheet> {
                       children: [
                         _buildLampNumberBadge(),
                         _buildDbSavedBadge(),
+                        IconButton(
+                          tooltip: 'Synchronizuj stan oprawy z bazą',
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                          onPressed: _syncingFromDb ? null : () => _syncFromDatabase(showFeedback: true),
+                          icon: _syncingFromDb
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.sync, size: 20),
+                        ),
                       ],
                     ),
                   ],
