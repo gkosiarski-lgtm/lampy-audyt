@@ -1066,8 +1066,10 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     if (rawCoords.trim().isEmpty) return false;
     final parsed = GoogleSyncService.parseAllPdfCoords(rawCoords);
     if (parsed.length <= 1) return false;
+    final hitPrefix = hitPin.pdfName.toLowerCase();
     return parsed.any((pt) {
-      final samePdf = pt.pdfName.toLowerCase() == hitPin.pdfName.toLowerCase();
+      final ptPrefix = pt.planPrefix.trim().toLowerCase();
+      final samePdf = ptPrefix.isEmpty || hitPrefix.startsWith(ptPrefix) || ptPrefix.startsWith(hitPrefix);
       final samePage = pt.pageIndex == hitPin.pageIndex;
       final dist = sqrt(pow(pt.x - hitPin.centerX, 2) + pow(pt.y - hitPin.centerY, 2));
       return !(samePdf && samePage && dist < 24.0);
@@ -1222,23 +1224,19 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       } else if (action == 'delete_db') {
         if (!mounted) return;
         final existingSt = _resolveStatusForPin(hitPin);
-        final idlInfo = (existingSt?.idl?.trim().isNotEmpty == true)
-            ? 'IDL: ${existingSt!.idl!.trim()}'
+        final idlVal = (existingSt?.idl ?? '').trim();
+        final idlInfo = idlVal.isNotEmpty
+            ? 'IDL: $idlVal'
             : 'brak przypisanego IDL (dopasowanie po numerze/wierszu)';
         final confirm = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
             title: const Text('Potwierdź trwałe usunięcie'),
             content: Text(
-              'Co i skąd zostanie usunięte:
-'
-              '• Mapa (${hitPin.pdfName}, str. ${hitPin.pageIndex + 1}): piny dla ${hitPin.displayId}
-'
-              '• Lokalna baza (SQLite): wpis i powiązane rekordy
-'
-              '• Arkusz (Google Sheets): wyczyszczenie wszystkich wartości wiersza (z zachowaniem IDL; $idlInfo)
-
-'
+              'Co i skąd zostanie usunięte:\n'
+              '• Mapa (${hitPin.pdfName}, str. ${hitPin.pageIndex + 1}): piny dla ${hitPin.displayId}\n'
+              '• Lokalna baza (SQLite): wpis i powiązane rekordy\n'
+              '• Arkusz (Google Sheets): wyczyszczenie wszystkich wartości wiersza (z zachowaniem IDL; $idlInfo)\n\n'
               'Tej operacji nie da się cofnąć.',
             ),
             actions: [
@@ -1268,7 +1266,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           );
           await LocalDb.instance.enqueueAction(
             SyncQueueItem(
-              idl: existingSt?.idl,
+              idl: existingSt?.idl ?? '',
               baseId: baseIdClean,
               actualId: '',
               lampModel: '',
