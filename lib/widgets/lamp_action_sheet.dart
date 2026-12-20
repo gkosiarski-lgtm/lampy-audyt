@@ -2129,6 +2129,19 @@ class _LampActionSheetState extends State<LampActionSheet> {
                     value: _appendCoords,
                     onChanged: (v) => _markDirty(() => _appendCoords = v ?? false),
                   ),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: _addAsNewRecord,
+                    onChanged: (v) => _markDirty(() => _addAsNewRecord = v ?? true),
+                    title: const Text('Dodaj jako nowy rekord w bazie'),
+                    subtitle: const Text(
+                      'Tak: osobny wiersz. Nie: wspólne IDL (rzut).',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    controlAffinity: ListTileControlAffinity.leading,
+                    dense: true,
+                  ),
                 ],
                 const SizedBox(height: 8),
                 TextField(
@@ -2143,17 +2156,6 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 const SizedBox(height: 12),
                 Row(
                   children: [
-
-            CheckboxListTile(
-              value: _addAsNewRecord,
-              onChanged: (v) => setState(() => _addAsNewRecord = v ?? true),
-              title: const Text('Dodaj jako nowy rekord w bazie'),
-              subtitle: const Text(
-                'Zaznaczone: osobny wiersz / duplikat. Odznaczone: szukaj bliźniaka (ten sam rzut / wspólne IDL).',
-              ),
-              controlAffinity: ListTileControlAffinity.leading,
-              dense: true,
-            ),
                     ElevatedButton.icon(
                       onPressed: _saving ? null : () => _takePhoto(isModule: false),
                       icon: const Icon(Icons.camera_alt),
