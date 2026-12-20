@@ -1029,7 +1029,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     final tapY = localPosition.dy * scaleY;
 
     final hitPin = _hitTestPin(tapX, tapY);
-    if (hitPin == null) return;
+    if (hitPin == null) {
+      if (!mounted) return;
+      await _showEmptySpotAddMenu(tapX, tapY, page);
+      return;
+    }
 
     if (!mounted) return;
       final action = await showModalBottomSheet<String>(
@@ -1740,6 +1744,177 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     }
   }
 
+
+  List<LampPin> _dedupPinsForConflict(List<LampPin> pins) {
+    final seen = <String>{};
+    final out = <LampPin>[];
+    for (final p in pins) {
+      final key = '${p.pdfName.toLowerCase()}|${p.pageIndex}|${p.rawId.toUpperCase()}|${(p.centerX / 12).round()}|${(p.centerY / 12).round()}';
+      if (seen.add(key)) out.add(p);
+    }
+    return out;
+  }
+
+  Future<void> _showEmptySpotAddMenu(double tapX, double tapY, PdfPage page) async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.add_location_alt, color: Colors.blue),
+              title: const Text('Dodaj nową lampę w tym miejscu'),
+              subtitle: Text('Rzuty/koordynaty: ${page.pageNumber} (${tapX.round()}, ${tapY.round()})'),
+              onTap: () => Navigator.of(ctx).pop('manual'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.qr_code_scanner, color: Colors.teal),
+              title: const Text('Zeskanuj numer i dodaj w tym miejscu'),
+              subtitle: const Text('Otwórz skaner dla nowego znacznika na planie'),
+              onTap: () => Navigator.of(ctx).pop('scan'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+
+    String? prefilledId;
+    if (choice == 'scan') {
+      final scanned = await Navigator.of(context).push<String>(
+        MaterialPageRoute(builder: (_) => const ScannerScreen()),
+      );
+      if (scanned == null || scanned.trim().isEmpty || !mounted) return;
+      prefilledId = IdUtils.formatMacId(scanned.trim(), mask: _lampMask);
+    }
+
+    final idCtrl = TextEditingController(text: prefilledId ?? '');
+    bool addAsNewRecord = true;
+    final entered = await showDialog<({String id, bool asNew})>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('Nowa lampa na planie'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: idCtrl,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: 'Numer oprawy (MAC / ID)',
+                  hintText: 'np. 00-15-184C-60C6',
+                ),
+              ),
+              const SizedBox(height: 10),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                value: addAsNewRecord,
+                onChanged: (v) => setLocal(() => addAsNewRecord = v ?? true),
+                title: const Text('Dodaj jako nowy rekord w bazie'),
+                subtitle: const Text(
+                  'Zaznaczone: osobny wiersz / duplikat. Odznaczone: tryb wspólnego IDL (drugi rzut).',
+                ),
+                controlAffinity: ListTileControlAffinity.leading,
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Anuluj'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop((id: idCtrl.text.trim(), asNew: addAsNewRecord)),
+              child: const Text('Dalej'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (entered == null || entered.id.isEmpty || !mounted) return;
+
+    final formattedId = IdUtils.formatMacId(entered.id, mask: _lampMask);
+    final matches = _dedupPinsForConflict(
+      _allPins.where((p) =>
+          p.rawId.toLowerCase() == formattedId.toLowerCase() ||
+          p.currentId.toLowerCase() == formattedId.toLowerCase()).toList(),
+    );
+
+    bool forceNewRow = entered.asNew;
+    String? initialComment;
+
+    if (matches.isNotEmpty) {
+      final mode = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Wykryto duplikat numeru'),
+          content: Text(
+            'Numer $formattedId występuje już w bazie/na planie (${matches.length} dopas.). '
+            'Wybierz tryb zapisu albo obejrzyj bliźniaka na mapie.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop('show_map'),
+              child: const Text('Pokaż bliźniaka na mapie'),
+            ),
+            OutlinedButton(
+              onPressed: () => Navigator.of(ctx).pop('same_idl'),
+              child: const Text('Nowy rzut (wspólny IDL)'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop('new_row'),
+              child: const Text('Duplikat błędu (nowy wiersz)'),
+            ),
+          ],
+        ),
+      );
+      if (mode == null || !mounted) return;
+      if (mode == 'show_map') {
+        setState(() {
+          _conflictPins = matches;
+          _conflictQueryId = formattedId;
+          _conflictIndex = 0;
+          _lastHighlightedPinId = matches.first.id;
+          _lastHighlightedId = matches.first.rawId;
+        });
+        _zoomToPins(matches);
+        return;
+      }
+      if (mode == 'same_idl') {
+        forceNewRow = false;
+      } else {
+        forceNewRow = true;
+        initialComment = 'powtórzony numer na planie - duplikat';
+      }
+    }
+
+    final newPin = LampPin(
+      id: 'manual_${DateTime.now().millisecondsSinceEpoch}',
+      rawId: formattedId,
+      currentId: formattedId,
+      pdfName: _activePdfName ?? '',
+      pageIndex: page.pageNumber - 1,
+      centerX: tapX,
+      centerY: tapY,
+      bboxLeft: tapX - 18,
+      bboxTop: tapY - 10,
+      bboxRight: tapX + 18,
+      bboxBottom: tapY + 10,
+      isManualPin: true,
+    );
+
+    await _openLampActionSheet(
+      newPin,
+      prefilledScannedId: formattedId,
+      initialComment: initialComment,
+      forceSaveCoords: true,
+      appendCoordsMode: !forceNewRow,
+      addNewExcelRowMode: forceNewRow,
+    );
+  }
+
   String _formatConflictBannerLabel(List<LampPin> pins, int idx, String? queryId, int? sheetCount) {
     final distinctPdfs = pins
         .map((p) => p.pdfName.trim())
@@ -1918,6 +2093,14 @@ _formatConflictBannerLabel(_conflictPins, _conflictIndex, _conflictQueryId, _con
                     tooltip: 'Następny duplikat',
                     icon: const Icon(Icons.arrow_forward, color: Colors.white),
                     onPressed: _conflictIndex < _conflictPins.length - 1 ? () => _stepConflictPin(1) : null,
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: 'Otwórz kartę wybranego duplikatu',
+                    icon: const Icon(Icons.edit_note, color: Colors.white),
+                    onPressed: _conflictPins.isNotEmpty
+                        ? () => _openLampActionSheet(_conflictPins[_conflictIndex.clamp(0, _conflictPins.length - 1)])
+                        : null,
                   ),
                   IconButton(
                     visualDensity: VisualDensity.compact,
