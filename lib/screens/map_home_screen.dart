@@ -582,9 +582,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
   Future<void> _loadPdfPageData(String pdfName, int pageIndex) async {
     final rawPins = await LocalDb.instance.getPinsForPage(pdfName, pageIndex);
+    final allStatuses = _statuses.values.toList();
     final pins = _deduplicatePins(rawPins, statuses: allStatuses);
     final resolvedPath = await _findExistingPdfFile(pdfName);
-    final allStatuses = _statuses.values.toList();
     final pinCache = _buildPinStatusCache(pins, allStatuses);
 
     if (!mounted) return;
