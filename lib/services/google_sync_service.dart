@@ -1299,6 +1299,7 @@ class GoogleSyncService {
             pageIndex: pt.pageIndex,
             rawId: extractedBase,
             currentId: extractedActual,
+            idl: effectiveIdl,
             detectedModel: effectiveModel,
             x0: pt.x - halfW,
             y0: pt.y - halfH,
