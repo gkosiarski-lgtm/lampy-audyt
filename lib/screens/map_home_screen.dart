@@ -1048,6 +1048,32 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     });
   }
 
+  bool _canClearManualCoords(LampPin hitPin, LampStatus? status) {
+    if (!hitPin.isManualPin) return false;
+    final normTarget = IdUtils.normalizeRaw(hitPin.rawId).toLowerCase();
+    final normCur = IdUtils.normalizeRaw(hitPin.currentId).toLowerCase();
+    final hasOtherIndexedPin = _pagePins.any((p) {
+      if (p.isManualPin) return false;
+      if (hitPin.id != null && p.id == hitPin.id) return false;
+      final r = IdUtils.normalizeRaw(p.rawId).toLowerCase();
+      final c = IdUtils.normalizeRaw(p.currentId).toLowerCase();
+      return (normTarget.isNotEmpty && (r == normTarget || c == normTarget)) ||
+          (normCur.isNotEmpty && (r == normCur || c == normCur));
+    });
+    if (hasOtherIndexedPin) return true;
+
+    final rawCoords = status?.coordsRaw ?? '';
+    if (rawCoords.trim().isEmpty) return false;
+    final parsed = GoogleSyncService.parseAllPdfCoords(rawCoords);
+    if (parsed.length <= 1) return false;
+    return parsed.any((pt) {
+      final samePdf = pt.pdfName.toLowerCase() == hitPin.pdfName.toLowerCase();
+      final samePage = pt.pageIndex == hitPin.pageIndex;
+      final dist = sqrt(pow(pt.x - hitPin.centerX, 2) + pow(pt.y - hitPin.centerY, 2));
+      return !(samePdf && samePage && dist < 24.0);
+    });
+  }
+
   Future<void> _handleLongPressOnPage(Offset localPosition, Size overlaySize, PdfPage page) async {
     final scaleX = page.width / overlaySize.width;
     final scaleY = page.height / overlaySize.height;
@@ -1074,7 +1100,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
                 subtitle: Text('Oznacz ${hitPin.displayId} jako skreśloną na planie'),
                 onTap: () => Navigator.of(ctx).pop('strike'),
               ),
-              if (hitPin.isManualPin)
+              if (_canClearManualCoords(hitPin, _resolveStatusForPin(hitPin)))
                 ListTile(
                   leading: const Icon(Icons.delete_outline, color: Colors.orange),
                   title: const Text('Usuń ręczny znacznik i koordynaty'),
@@ -1083,8 +1109,10 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
                 ),
               ListTile(
                 leading: const Icon(Icons.delete_forever, color: Colors.red),
-                title: const Text('Usuń z mapy i bazy (razem z pinami)'),
-                subtitle: Text('Trwale usuwa piny i wpis ${hitPin.displayId} z lokalnej bazy'),
+                title: const Text('Usuń z mapy, bazy i wyczyść wiersz (z zachowaniem IDL)'),
+                subtitle: Text(
+                  'Usuwa piny i wpis ${hitPin.displayId} z lokalnej bazy oraz kolejkuje czyszczenie wiersza w arkuszu (bez kasowania IDL)',
+                ),
                 onTap: () => Navigator.of(ctx).pop('delete_db'),
               ),
             ],
@@ -1193,29 +1221,85 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         }
       } else if (action == 'delete_db') {
         if (!mounted) return;
+        final existingSt = _resolveStatusForPin(hitPin);
+        final idlInfo = (existingSt?.idl?.trim().isNotEmpty == true)
+            ? 'IDL: ${existingSt!.idl!.trim()}'
+            : 'brak przypisanego IDL (dopasowanie po numerze/wierszu)';
         final confirm = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
-            title: const Text('Usunąć z mapy i bazy?'),
+            title: const Text('Potwierdź trwałe usunięcie'),
             content: Text(
-              'Czy na pewno trwale usunąć ${hitPin.displayId} wraz z powiązanymi pinami i wpisem z lokalnej bazy? Tej operacji nie da się cofnąć.',
+              'Co i skąd zostanie usunięte:
+'
+              '• Mapa (${hitPin.pdfName}, str. ${hitPin.pageIndex + 1}): piny dla ${hitPin.displayId}
+'
+              '• Lokalna baza (SQLite): wpis i powiązane rekordy
+'
+              '• Arkusz (Google Sheets): wyczyszczenie wszystkich wartości wiersza (z zachowaniem IDL; $idlInfo)
+
+'
+              'Tej operacji nie da się cofnąć.',
             ),
             actions: [
               TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Anuluj')),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
                 onPressed: () => Navigator.of(ctx).pop(true),
-                child: const Text('Usuń z mapy i bazy'),
+                child: const Text('Usuń i wyczyść wiersz'),
               ),
             ],
           ),
         );
         if (confirm == true) {
           final baseIdClean = IdUtils.formatMacId(hitPin.rawId, mask: _lampMask);
+          final prefs = await SharedPreferences.getInstance();
+          final author = prefs.getString('author_name') ?? '';
+          final nowIso = DateTime.now().toIso8601String();
+
+          await LocalDb.instance.cancelPendingCoordUpdatesForLamp(
+            baseIdClean,
+            pdfName: hitPin.pdfName,
+          );
           await LocalDb.instance.deleteLampCompletely(
             baseId: baseIdClean,
             rawId: hitPin.rawId,
             pinId: hitPin.id,
+          );
+          await LocalDb.instance.enqueueAction(
+            SyncQueueItem(
+              idl: existingSt?.idl,
+              baseId: baseIdClean,
+              actualId: '',
+              lampModel: '',
+              hasBattery: false,
+              batteryCapacity: '',
+              batteryTech: '',
+              hasModule: false,
+              moduleSpec: '',
+              isDeleted: false,
+              deletedAt: '',
+              comment: '__CLEAR_ROW_KEEP_IDL__',
+              author: author,
+              photoLocalPath: '',
+              photoFileName: '',
+              photoTakenAt: '',
+              existingPhotoDriveUrl: '',
+              modulePhotoLocalPath: '',
+              modulePhotoFileName: '',
+              modulePhotoTakenAt: '',
+              existingModulePhotoDriveUrl: '',
+              isOutOfBase: false,
+              hasRelocatedCoords: false,
+              coordsEntry: '',
+              appendCoords: false,
+              addNewExcelRow: false,
+              pdfName: hitPin.pdfName,
+              pageIndex: hitPin.pageIndex,
+              pinX: hitPin.centerX,
+              pinY: hitPin.centerY,
+              createdAt: nowIso,
+            ),
           );
           if (_lastHighlightedPinId == hitPin.id) {
             _lastHighlightedPinId = null;
@@ -1224,7 +1308,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           await _reloadAll();
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Usunięto ${hitPin.displayId} z mapy i bazy.')),
+              SnackBar(
+                content: Text(
+                  'Usunięto ${hitPin.displayId} z mapy i lokalnej bazy oraz zakolejkowano czyszczenie wiersza w arkuszu (IDL zachowane).',
+                ),
+              ),
             );
           }
         }
