@@ -42,6 +42,8 @@ class LampActionSheetResult {
   final String? conflictQueryId;
   final LampPin? navigateToDuplicatePin;
   final bool backToMapWithDuplicates;
+  final bool linkTwinOnMap;
+  final String? twinTargetIdl;
 
   const LampActionSheetResult({
     this.saved = false,
@@ -71,6 +73,8 @@ class LampActionSheetResult {
     this.conflictQueryId,
     this.navigateToDuplicatePin,
     this.backToMapWithDuplicates = false,
+    this.linkTwinOnMap = false,
+    this.twinTargetIdl,
   });
 }
 
@@ -107,6 +111,7 @@ class LampActionSheet extends StatefulWidget {
 }
 
 class _LampActionSheetState extends State<LampActionSheet> {
+  bool _addAsNewRecord = true;
   final _picker = ImagePicker();
 
   static const String _kRecentBatCapKey = 'recent_battery_caps';
@@ -1218,7 +1223,8 @@ class _LampActionSheetState extends State<LampActionSheet> {
         isOutOfBase: _isOutOfBase,
         hasRelocatedCoords: _hasRelocatedCoords,
         coordsEntry: coordsEntry,
-        addNewExcelRow: addNewRow,
+        addNewExcelRow: (addNewRow) && _addAsNewRecord,
+              linkTwinOnMap: !_addAsNewRecord,
         appendCoords: _appendCoords,
         createdAt: now.toIso8601String(),
       );
@@ -2138,6 +2144,17 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 const SizedBox(height: 12),
                 Row(
                   children: [
+
+            CheckboxListTile(
+              value: _addAsNewRecord,
+              onChanged: (v) => setState(() => _addAsNewRecord = v ?? true),
+              title: const Text('Dodaj jako nowy rekord w bazie'),
+              subtitle: const Text(
+                'Zaznaczone: osobny wiersz / duplikat. Odznaczone: szukaj bliźniaka (ten sam rzut / wspólne IDL).',
+              ),
+              controlAffinity: ListTileControlAffinity.leading,
+              dense: true,
+            ),
                     ElevatedButton.icon(
                       onPressed: _saving ? null : () => _takePhoto(isModule: false),
                       icon: const Icon(Icons.camera_alt),
