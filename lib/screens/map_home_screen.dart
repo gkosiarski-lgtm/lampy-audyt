@@ -1836,8 +1836,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     if (entered == null || entered.id.isEmpty || !mounted) return;
 
     final formattedId = IdUtils.formatMacId(entered.id, mask: _lampMask);
+    final allDbPins = await LocalDb.instance.getAllPins();
     final matches = _dedupPinsForConflict(
-      _allPins.where((p) =>
+      allDbPins.where((p) =>
           p.rawId.toLowerCase() == formattedId.toLowerCase() ||
           p.currentId.toLowerCase() == formattedId.toLowerCase()).toList(),
     );
@@ -1891,17 +1892,16 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     }
 
     final newPin = LampPin(
-      id: 'manual_${DateTime.now().millisecondsSinceEpoch}',
+      pdfName: _selectedPdf,
+      pageIndex: page.pageNumber - 1,
       rawId: formattedId,
       currentId: formattedId,
-      pdfName: _activePdfName ?? '',
-      pageIndex: page.pageNumber - 1,
-      centerX: tapX,
-      centerY: tapY,
-      bboxLeft: tapX - 18,
-      bboxTop: tapY - 10,
-      bboxRight: tapX + 18,
-      bboxBottom: tapY + 10,
+      x0: tapX - 18,
+      y0: tapY - 10,
+      x1: tapX + 18,
+      y1: tapY + 10,
+      pageWidth: page.width,
+      pageHeight: page.height,
       isManualPin: true,
     );
 
