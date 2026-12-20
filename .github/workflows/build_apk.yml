@@ -167,7 +167,7 @@ jobs:
         run: |
           BASE_VER=$(grep '^version:' pubspec.yaml | sed 's/version:[[:space:]]*//' | cut -d'+' -f1 | tr -d '[:space:]')
           SHORT_SHA=$(echo "${GITHUB_SHA}" | cut -c1-7)
-          BUILD_DATE=$(date -u +"%Y-%m-%d %H:%M UTC")
+          BUILD_DATE=$(TZ="Europe/Warsaw" date +"%Y-%m-%d %H:%M %Z")
           echo "base_ver=${BASE_VER}" >> "$GITHUB_OUTPUT"
           echo "build_name=${BASE_VER}.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
           echo "build_number=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
