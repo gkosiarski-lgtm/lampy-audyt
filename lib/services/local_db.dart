@@ -24,7 +24,7 @@ class LocalDb {
     final path = join(dbPath, filePath);
     return await openDatabase(
       path,
-      version: 6,
+      version: 7,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
     );
@@ -50,6 +50,20 @@ class LocalDb {
     if (oldVersion < 6) {
       await _addColumnIfMissing(db, 'lamp_statuses', 'idl', 'TEXT');
       await _addColumnIfMissing(db, 'sync_queue', 'idl', 'TEXT');
+    }
+    if (oldVersion < 7) {
+      await _addColumnIfMissing(db, 'lamp_pins', 'idl', 'TEXT');
+      await db.execute('''
+        UPDATE lamp_pins
+        SET idl = COALESCE((
+          SELECT s.idl FROM lamp_statuses s
+          WHERE s.idl != ''
+            AND (lower(trim(s.base_id)) = lower(trim(lamp_pins.raw_id))
+              OR (lamp_pins.current_id != '' AND lower(trim(s.base_id)) = lower(trim(lamp_pins.current_id))))
+          LIMIT 1
+        ), idl)
+        WHERE idl = ''
+      ''');
     }
     if (oldVersion < 5) {
       await _addColumnIfMissing(db, 'lamp_pins', 'pin_uid', 'TEXT');
@@ -91,7 +105,9 @@ class LocalDb {
         page_width REAL NOT NULL,
         page_height REAL NOT NULL,
         is_manual_pin INTEGER NOT NULL DEFAULT 0
-      )
+      ,
+          idl TEXT NOT NULL DEFAULT ''
+        )
     ''');
 
     await db.execute('''
