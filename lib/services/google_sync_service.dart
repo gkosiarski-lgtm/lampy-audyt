@@ -1424,7 +1424,7 @@ class GoogleSyncService {
         pending.add(q);
         continue;
       }
-      final key = IdUtils.normalizeRaw(q.baseId);
+      final key = IdUtils.normalizeWithSuffix(q.baseId);
       if (latestByBase.containsKey(key)) {
         final prev = latestByBase[key]!;
         if (prev.id != null) {
