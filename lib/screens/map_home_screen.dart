@@ -1048,24 +1048,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     });
   }
 
-  bool _canClearManualCoords(LampPin hitPin, LampStatus? status) {
-    if (!hitPin.isManualPin) return false;
-    final normTarget = IdUtils.normalizeRaw(hitPin.rawId).toLowerCase();
-    final normCur = IdUtils.normalizeRaw(hitPin.currentId).toLowerCase();
-    final hasIndexedPin = _pagePins.any((p) {
-      if (p.isManualPin) return false;
-      if (hitPin.id != null && p.id == hitPin.id) return false;
-      final r = IdUtils.normalizeRaw(p.rawId).toLowerCase();
-      final c = IdUtils.normalizeRaw(p.currentId).toLowerCase();
-      return (normTarget.isNotEmpty && (r == normTarget || c == normTarget)) ||
-          (normCur.isNotEmpty && (r == normCur || c == normCur));
-    });
-    if (!hasIndexedPin) return false;
-
-    final rawCoords = status?.coordsRaw ?? '';
-    if (rawCoords.trim().isEmpty) return false;
-    return GoogleSyncService.parseAllPdfCoords(rawCoords).isNotEmpty;
-  }
 
   Future<void> _handleLongPressOnPage(Offset localPosition, Size overlaySize, PdfPage page) async {
     final scaleX = page.width / overlaySize.width;
@@ -1093,13 +1075,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
                 subtitle: Text('Oznacz ${hitPin.displayId} jako skreśloną na planie'),
                 onTap: () => Navigator.of(ctx).pop('strike'),
               ),
-              if (_canClearManualCoords(hitPin, _resolveStatusForPin(hitPin)))
-                ListTile(
-                  leading: const Icon(Icons.delete_outline, color: Colors.orange),
-                  title: const Text('Usuń ręczny znacznik i koordynaty'),
-                  subtitle: Text('Usuwa znacznik ${hitPin.displayId} z rysunku, czyści oczekujące koordynaty i kolejkuje __CLEAR_COORD__ dla arkusza'),
-                  onTap: () => Navigator.of(ctx).pop('delete_manual'),
-                ),
               ListTile(
                 leading: const Icon(Icons.delete_forever, color: Colors.red),
                 title: const Text('Usuń z mapy, bazy i wyczyść wiersz (z zachowaniem IDL)'),
