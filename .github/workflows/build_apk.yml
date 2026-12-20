@@ -183,13 +183,21 @@ jobs:
           echo "=== ODCISK ZBUDOWANEGO APK (ten SHA1 musi być w Google Cloud OAuth) ==="
           keytool -printcert -jarfile build/app/outputs/flutter-apk/app-arm64-v8a-release.apk | grep -i -E "Owner:|SHA1:|SHA256:" || true
 
+      - name: Package versioned APK filename
+        run: |
+          SRC="build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"
+          DST="build/app/outputs/flutter-apk/lampy-audyt-arm64-v${{ steps.ver.outputs.build_name }}-${{ steps.ver.outputs.short_sha }}.apk"
+          cp "$SRC" "$DST"
+          echo "VERSIONED_APK=$DST" >> "$GITHUB_ENV"
+          ls -lh "$DST"
+
       - name: Publish APK to Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.build_name }}
           name: "Lampy Audyt v${{ steps.ver.outputs.build_name }} (${{ steps.ver.outputs.short_sha }})"
           body: "Build #${{ steps.ver.outputs.build_number }} | SHA: ${{ steps.ver.outputs.short_sha }} | Data: ${{ steps.ver.outputs.build_date }}"
-          files: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          files: ${{ env.VERSIONED_APK }}
           make_latest: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
