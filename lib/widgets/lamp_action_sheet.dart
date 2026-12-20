@@ -1120,8 +1120,11 @@ class _LampActionSheetState extends State<LampActionSheet> {
         return;
       }
 
-      final coordsEntry = _coordsCtrl.text.trim().isNotEmpty
-          ? _coordsCtrl.text.trim()
+      final rawCoordsText = _coordsCtrl.text.trim();
+      final coordsEntry = rawCoordsText.isNotEmpty
+          ? (GoogleSyncService.parseAllPdfCoords(rawCoordsText).isNotEmpty
+              ? rawCoordsText
+              : GoogleSyncService.formatShortCoordEntry(widget.pin.pdfName, targetX, targetY))
           : GoogleSyncService.formatShortCoordEntry(widget.pin.pdfName, targetX, targetY);
 
       final bool addNewRow = _isOutOfBase;
@@ -1220,6 +1223,12 @@ class _LampActionSheetState extends State<LampActionSheet> {
         createdAt: now.toIso8601String(),
       );
 
+      if (_hasRelocatedCoords) {
+        await LocalDb.instance.cancelPendingCoordUpdatesForLamp(
+          baseId,
+          pdfName: widget.pin.pdfName,
+        );
+      }
       await LocalDb.instance.enqueueAction(queueItem);
 
       if (mounted) {
