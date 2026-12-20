@@ -84,6 +84,7 @@ class LampActionSheet extends StatefulWidget {
   final LampPin pin;
   final LampStatus? existingStatus;
   final String? prefilledScannedId;
+  final String? prefilledCoords;
   final String? initialComment;
   final List<LampPin> pagePins;
   final Map<String, LampStatus> allStatuses;
@@ -97,6 +98,7 @@ class LampActionSheet extends StatefulWidget {
     required this.pin,
     this.existingStatus,
     this.prefilledScannedId,
+    this.prefilledCoords,
     this.initialComment,
     this.pagePins = const [],
     this.allStatuses = const {},
@@ -399,14 +401,17 @@ class _LampActionSheetState extends State<LampActionSheet> {
           ? widget.initialComment!.trim()
           : (st?.comment ?? ''),
     );
+    final prefilledCoords = widget.prefilledCoords?.trim() ?? '';
     _coordsCtrl = TextEditingController(
-      text: (st?.coordsRaw.isNotEmpty == true)
-          ? st!.coordsRaw
-          : GoogleSyncService.formatShortCoordEntry(
-              widget.pin.pdfName,
-              widget.pin.centerX,
-              widget.pin.centerY,
-            ),
+      text: prefilledCoords.isNotEmpty
+          ? prefilledCoords
+          : ((st?.coordsRaw.isNotEmpty == true)
+              ? st!.coordsRaw
+              : GoogleSyncService.formatShortCoordEntry(
+                  widget.pin.pdfName,
+                  widget.pin.centerX,
+                  widget.pin.centerY,
+                )),
     );
 
     _hasBattery = st?.hasBattery ?? false;
@@ -425,10 +430,15 @@ class _LampActionSheetState extends State<LampActionSheet> {
     }
     _isDeleted = st?.isDeleted ?? false;
     _isOutOfBase = (st?.isOutOfBase ?? false) || widget.addNewExcelRowMode;
-    _hasRelocatedCoords = (st?.hasRelocatedCoords ?? false) || widget.forceSaveCoords || _isOutOfBase;
+    _hasRelocatedCoords = (st?.hasRelocatedCoords ?? false) ||
+        widget.forceSaveCoords ||
+        _isOutOfBase ||
+        prefilledCoords.isNotEmpty;
     _appendCoords = widget.appendCoordsMode;
 
-    if (scanned.isNotEmpty || (widget.initialComment?.trim().isNotEmpty == true)) {
+    if (scanned.isNotEmpty ||
+        prefilledCoords.isNotEmpty ||
+        (widget.initialComment?.trim().isNotEmpty == true)) {
       _hasDirtyEdits = true;
     }
 
