@@ -154,6 +154,7 @@ class _SheetColumns {
       'ix 26', 'x 26', 'xi 26', 'xii 26',
       'ix2026', 'x2026', 'xi2026', 'xii2026',
       'ix26', 'x26', 'xi26', 'xii26',
+      'xii 2026', 'xii26', 'xii_26', 'xii-26',
     ];
     for (int c = 0; c < headerRow.length; c++) {
       final norm = _normHeader(headerRow[c]);
@@ -366,9 +367,9 @@ class GoogleSyncService {
   }
 
 
-  static String formatIdl(int number) {
-    final clamped = number.clamp(1, 99999);
-    return clamped.toString().padLeft(5, '0');
+  static String formatIdl(int number, {int width = 5}) {
+    final safe = number < 0 ? 0 : number;
+    return safe.toString().padLeft(width, '0');
   }
 
   static String mergeCoordEntries(String existingRaw, String newEntry) {

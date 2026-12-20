@@ -174,6 +174,29 @@ class LocalDb {
     });
   }
 
+  String allocateTempIdl() {
+    return 'TMP-${DateTime.now().microsecondsSinceEpoch}';
+  }
+
+  Future<LampStatus?> getStatusByIdl(String idl) async {
+    final clean = idl.trim();
+    if (clean.isEmpty) return null;
+    final db = await database;
+    final rows = await db.query(
+      'lamp_statuses',
+      where: 'idl = ?',
+      whereArgs: [clean],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return LampStatus.fromMap(rows.first);
+  }
+
+  Future<int> insertNewManualPin(LampPin pin) async {
+    final db = await database;
+    return db.insert('lamp_pins', pin.copyWith(isManualPin: true).toMap());
+  }
+
   Future<void> insertOrUpdateManualPin(LampPin pin) async {
     final db = await database;
     final existing = await db.query(
