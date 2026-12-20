@@ -2543,13 +2543,12 @@ _formatConflictBannerLabel(_conflictPins, _conflictIndex, _conflictQueryId, _con
                         ];
                       },
                     ),
-                  ),,
+                  ),
                 ),
                 if (_peekAddDraft != null)
                   Align(
                     alignment: Alignment.topCenter,
-                    child: if (_peekAddDraft != null)
-                                Material(
+                    child: Material(
                                   color: Colors.indigo.shade900.withOpacity(0.78),
                                   elevation: 4,
                                   child: Padding(
