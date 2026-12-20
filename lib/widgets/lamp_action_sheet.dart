@@ -2127,26 +2127,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                       ),
                     ],
                   ),
-                  CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Dopisz do istniejących współrzędnych (;)'),
-                    value: _appendCoords,
-                    onChanged: (v) => _markDirty(() => _appendCoords = v ?? false),
-                  ),
-                  CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: _addAsNewRecord,
-                    onChanged: (v) => _markDirty(() => _addAsNewRecord = v ?? true),
-                    title: const Text('Dodaj jako nowy rekord w bazie'),
-                    subtitle: const Text(
-                      'Nowa lampa: osobny wiersz (nowe IDL). Odznaczone: nowy rzut lampy (ten sam IDL).',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    controlAffinity: ListTileControlAffinity.leading,
-                    dense: true,
-                  ),
-                ],
+                                                    ],
                 const SizedBox(height: 8),
                 TextField(
                   controller: _commentCtrl,
