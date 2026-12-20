@@ -184,16 +184,17 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     final Map<String, LampStatus> cache = {};
     if (pins.isEmpty || allStatuses.isEmpty) return cache;
 
-    final Map<String, List<LampStatus>> byNormId = {};
+    final Map<String, List<LampStatus>> byBaseId = {};
+    final Map<String, List<LampStatus>> byActualId = {};
     for (final st in allStatuses) {
       final b = IdUtils.normalizeRaw(st.baseId).toLowerCase();
       if (b.isNotEmpty) {
-        byNormId.putIfAbsent(b, () => []).add(st);
+        byBaseId.putIfAbsent(b, () => []).add(st);
       }
       if (st.actualId.trim().isNotEmpty && st.actualId.trim().toLowerCase() != 'brak') {
         final a = IdUtils.normalizeRaw(st.actualId).toLowerCase();
-        if (a.isNotEmpty && a != b) {
-          byNormId.putIfAbsent(a, () => []).add(st);
+        if (a.isNotEmpty) {
+          byActualId.putIfAbsent(a, () => []).add(st);
         }
       }
     }
@@ -202,10 +203,27 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       final normRaw = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
       final normCur = IdUtils.normalizeRaw(pin.currentId).toLowerCase();
 
-      final List<LampStatus> candidates = [
-        ...?byNormId[normRaw],
-        if (normCur.isNotEmpty && normCur != normRaw) ...?byNormId[normCur],
+      final List<LampStatus> baseMatches = [
+        ...?byBaseId[normRaw],
+        if (normCur.isNotEmpty && normCur != normRaw) ...?byBaseId[normCur],
       ];
+      List<LampStatus> candidates = baseMatches;
+      if (candidates.isEmpty) {
+        final actualMatches = [
+          ...?byActualId[normRaw],
+          if (normCur.isNotEmpty && normCur != normRaw) ...?byActualId[normCur],
+        ];
+        candidates = actualMatches.where((st) {
+          if (st.pdfName.isNotEmpty && st.pdfName.toLowerCase() != pin.pdfName.toLowerCase()) {
+            return false;
+          }
+          if (st.pinX != null && st.pinY != null) {
+            final d = sqrt(pow(st.pinX! - pin.centerX, 2) + pow(st.pinY! - pin.centerY, 2));
+            return d < 40.0;
+          }
+          return true;
+        }).toList();
+      }
       if (candidates.isEmpty) continue;
 
       if (candidates.length == 1) {
@@ -511,10 +529,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     await prefs.setStringList('loaded_pdfs', pdfs);
 
     final statusesMap = await LocalDb.instance.getAllStatusesMap();
-    final uniqueStatuses = <String, LampStatus>{};
-    for (final s in statusesMap.values) {
-      uniqueStatuses[s.baseId.toLowerCase()] = s;
-    }
+    final allStatusesList = statusesMap.values.toList();
     final pending = await LocalDb.instance.getPendingCount();
 
     final selectedPdfNext = pdfs.isEmpty
@@ -529,7 +544,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       resolvedPathNext = await _findExistingPdfFile(selectedPdfNext);
     }
 
-    final pinCacheNext = _buildPinStatusCache(pagePinsNext, uniqueStatuses.values.toList());
+    final pinCacheNext = _buildPinStatusCache(pagePinsNext, allStatusesList);
 
     if (!mounted) return;
     setState(() {
@@ -627,6 +642,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         ? normClean
         : formattedId;
 
+    allMatches = _dedupPinsForConflict(allMatches);
     if (!openSheetAfter && allMatches.length > 1) {
       final sheetCount = normClean.length >= 10
           ? await GoogleSyncService.getSheetRowCountForId(formattedId)
@@ -2090,101 +2106,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
               ),
             ),
 
-          if (_peekAddDraft != null)
-            Material(
-              color: Colors.indigo.shade900.withOpacity(0.78),
-              elevation: 4,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      children: [
-                        const Icon(Icons.add_location_alt, color: Colors.white, size: 18),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: TextField(
-                            controller: _quickAddIdCtrl,
-                            style: const TextStyle(color: Colors.white, fontSize: 13),
-                            decoration: InputDecoration(
-                              isDense: true,
-                              hintText: 'Wpisz numer z planu (mapa działa pod spodem)',
-                              hintStyle: const TextStyle(color: Colors.white70, fontSize: 12),
-                              filled: true,
-                              fillColor: Colors.black.withOpacity(0.28),
-                              contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(6),
-                                borderSide: BorderSide.none,
-                              ),
-                            ),
-                            onSubmitted: (_) => _submitQuickAddBar(),
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          tooltip: 'Skanuj',
-                          icon: const Icon(Icons.qr_code_scanner, color: Colors.white, size: 20),
-                          onPressed: _quickAddBusy ? null : _scanForQuickAddBar,
-                        ),
-                        FilledButton(
-                          style: FilledButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                          ),
-                          onPressed: _quickAddBusy ? null : _submitQuickAddBar,
-                          child: const Text('Dalej', style: TextStyle(fontSize: 12)),
-                        ),
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          icon: const Icon(Icons.close, color: Colors.white, size: 20),
-                          onPressed: () => setState(() => _peekAddDraft = null),
-                        ),
-                      ],
-                    ),
-                    Row(
-                      children: [
-                        SizedBox(
-                          height: 28,
-                          width: 28,
-                          child: Checkbox(
-                            value: _peekAddDraft!.asNew,
-                            side: const BorderSide(color: Colors.white70),
-                            activeColor: Colors.amber,
-                            checkColor: Colors.black,
-                            onChanged: (v) {
-                              final d = _peekAddDraft!;
-                              setState(() {
-                                _peekAddDraft = (
-                                  x: d.x,
-                                  y: d.y,
-                                  pageIndex: d.pageIndex,
-                                  pageW: d.pageW,
-                                  pageH: d.pageH,
-                                  id: _quickAddIdCtrl.text.trim(),
-                                  asNew: v ?? true,
-                                );
-                              });
-                            },
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        const Expanded(
-                          child: Text(
-                            'Nowa lampa (nowe IDL). Odznaczone: nowy rzut lampy (ten sam IDL).',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(color: Colors.white, fontSize: 11),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
 
           if (_conflictPins.isNotEmpty)
             Container(
@@ -2543,7 +2464,10 @@ _formatConflictBannerLabel(_conflictPins, _conflictIndex, _conflictQueryId, _con
             ),
 
           Expanded(
-            child: _pdfNames.isEmpty || _selectedPdfFilePath == null
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: _pdfNames.isEmpty || _selectedPdfFilePath == null
                 ? Center(
                     child: Padding(
                       padding: const EdgeInsets.all(24),
@@ -2619,8 +2543,109 @@ _formatConflictBannerLabel(_conflictPins, _conflictIndex, _conflictQueryId, _con
                         ];
                       },
                     ),
+                  ),,
+                ),
+                if (_peekAddDraft != null)
+                  Align(
+                    alignment: Alignment.topCenter,
+                    child: if (_peekAddDraft != null)
+                                Material(
+                                  color: Colors.indigo.shade900.withOpacity(0.78),
+                                  elevation: 4,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            const Icon(Icons.add_location_alt, color: Colors.white, size: 18),
+                                            const SizedBox(width: 6),
+                                            Expanded(
+                                              child: TextField(
+                                                controller: _quickAddIdCtrl,
+                                                style: const TextStyle(color: Colors.white, fontSize: 13),
+                                                decoration: InputDecoration(
+                                                  isDense: true,
+                                                  hintText: 'Wpisz numer z planu (mapa działa pod spodem)',
+                                                  hintStyle: const TextStyle(color: Colors.white70, fontSize: 12),
+                                                  filled: true,
+                                                  fillColor: Colors.black.withOpacity(0.28),
+                                                  contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                                  border: OutlineInputBorder(
+                                                    borderRadius: BorderRadius.circular(6),
+                                                    borderSide: BorderSide.none,
+                                                  ),
+                                                ),
+                                                onSubmitted: (_) => _submitQuickAddBar(),
+                                              ),
+                                            ),
+                                            const SizedBox(width: 4),
+                                            IconButton(
+                                              visualDensity: VisualDensity.compact,
+                                              tooltip: 'Skanuj',
+                                              icon: const Icon(Icons.qr_code_scanner, color: Colors.white, size: 20),
+                                              onPressed: _quickAddBusy ? null : _scanForQuickAddBar,
+                                            ),
+                                            FilledButton(
+                                              style: FilledButton.styleFrom(
+                                                visualDensity: VisualDensity.compact,
+                                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                              ),
+                                              onPressed: _quickAddBusy ? null : _submitQuickAddBar,
+                                              child: const Text('Dalej', style: TextStyle(fontSize: 12)),
+                                            ),
+                                            IconButton(
+                                              visualDensity: VisualDensity.compact,
+                                              icon: const Icon(Icons.close, color: Colors.white, size: 20),
+                                              onPressed: () => setState(() => _peekAddDraft = null),
+                                            ),
+                                          ],
+                                        ),
+                                        Row(
+                                          children: [
+                                            SizedBox(
+                                              height: 28,
+                                              width: 28,
+                                              child: Checkbox(
+                                                value: _peekAddDraft!.asNew,
+                                                side: const BorderSide(color: Colors.white70),
+                                                activeColor: Colors.amber,
+                                                checkColor: Colors.black,
+                                                onChanged: (v) {
+                                                  final d = _peekAddDraft!;
+                                                  setState(() {
+                                                    _peekAddDraft = (
+                                                      x: d.x,
+                                                      y: d.y,
+                                                      pageIndex: d.pageIndex,
+                                                      pageW: d.pageW,
+                                                      pageH: d.pageH,
+                                                      id: _quickAddIdCtrl.text.trim(),
+                                                      asNew: v ?? true,
+                                                    );
+                                                  });
+                                                },
+                                              ),
+                                            ),
+                                            const SizedBox(width: 4),
+                                            const Expanded(
+                                              child: Text(
+                                                'Nowa lampa (nowe IDL). Odznaczone: nowy rzut lampy (ten sam IDL).',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(color: Colors.white, fontSize: 11),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
                   ),
-          ),
+              ],
+            )),
         ],
       ),
     );
