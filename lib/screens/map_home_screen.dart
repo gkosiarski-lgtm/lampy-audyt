@@ -157,6 +157,12 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     super.dispose();
   }
 
+  double _manualPinHalfWidth(String idText, {double fallback = 10.0}) {
+    final len = idText.trim().length;
+    if (len <= 0) return fallback;
+    return (len * 2.2).clamp(fallback, 46.0);
+  }
+
   String _pinKey(LampPin pin) {
     return '${pin.id ?? -1}|${pin.rawId.toLowerCase()}|${pin.centerX.toStringAsFixed(1)}|${pin.centerY.toStringAsFixed(1)}';
   }
@@ -1300,9 +1306,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         pageIndex: _selectedPage,
         rawId: _dupOriginalBaseId ?? newId,
         currentId: newId,
-        x0: tapX - 10,
+        x0: tapX - _manualPinHalfWidth(newId),
         y0: tapY - 3.5,
-        x1: tapX + 10,
+        x1: tapX + _manualPinHalfWidth(newId),
         y1: tapY + 3.5,
         pageWidth: page.width,
         pageHeight: page.height,
@@ -1372,9 +1378,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         pageIndex: _selectedPage,
         rawId: newId,
         currentId: newId,
-        x0: tapX - halfW,
+        x0: tapX - _manualPinHalfWidth(newId, fallback: halfW),
         y0: tapY - halfH,
-        x1: tapX + halfW,
+        x1: tapX + _manualPinHalfWidth(newId, fallback: halfW),
         y1: tapY + halfH,
         pageWidth: page.width,
         pageHeight: page.height,
@@ -1482,9 +1488,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         pageIndex: _selectedPage,
         rawId: newId,
         currentId: targetId != newId ? targetId : '',
-        x0: tapX - 10,
+        x0: tapX - _manualPinHalfWidth(newId),
         y0: tapY - 3.5,
-        x1: tapX + 10,
+        x1: tapX + _manualPinHalfWidth(newId),
         y1: tapY + 3.5,
         pageWidth: page.width,
         pageHeight: page.height,
