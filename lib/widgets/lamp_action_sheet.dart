@@ -1176,6 +1176,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
           id: addNewRow ? null : widget.pin.id,
           pdfName: widget.pin.pdfName,
           pageIndex: widget.pin.pageIndex,
+          idl: (widget.existingStatus?.idl ?? '').trim(),
           rawId: baseId,
           currentId: actualId,
           x0: targetX - halfW,
