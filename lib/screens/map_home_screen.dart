@@ -54,6 +54,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
   String? _pendingRelocateBaseId;
   String? _pendingNewLampIdToPlace;
+  ({double x, double y, int pageIndex, double pageW, double pageH, String id, bool asNew})? _pendingAddSpot;
 
   List<LampPin> _dupQueue = [];
   int _dupIndex = 0;
@@ -1578,6 +1579,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     bool forceSaveCoords = false,
     bool appendCoordsMode = false,
     bool addNewExcelRowMode = false,
+    bool forceFreshStatus = false,
   }) async {
     LampPin activePin = pin;
     String? activeScannedId = prefilledScannedId;
@@ -1587,7 +1589,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     bool activeAddNewRow = addNewExcelRowMode;
 
     while (mounted) {
-      final existing = _resolveStatusForPin(activePin);
+      final existing = forceFreshStatus ? null : _resolveStatusForPin(activePin);
 
       final dupGroup = _conflictPins.any((p) => _isSamePin(p, activePin))
           ? _conflictPins
@@ -1764,14 +1766,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           children: [
             ListTile(
               leading: const Icon(Icons.add_location_alt, color: Colors.blue),
-              title: const Text('Dodaj nową lampę w tym miejscu'),
-              subtitle: Text('Rzuty/koordynaty: ${page.pageNumber} (${tapX.round()}, ${tapY.round()})'),
+              title: const Text('Dodaj nową lampę tutaj'),
+              subtitle: Text('${_selectedPdf} • str. ${page.pageNumber}'),
               onTap: () => Navigator.of(ctx).pop('manual'),
             ),
             ListTile(
               leading: const Icon(Icons.qr_code_scanner, color: Colors.teal),
-              title: const Text('Zeskanuj numer i dodaj w tym miejscu'),
-              subtitle: const Text('Otwórz skaner dla nowego znacznika na planie'),
+              title: const Text('Skanuj numer i dodaj tutaj'),
               onTap: () => Navigator.of(ctx).pop('scan'),
             ),
           ],
@@ -1795,7 +1796,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
-          title: const Text('Nowa lampa na planie'),
+          title: const Text('Nowa lampa'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -1807,24 +1808,19 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
                   hintText: 'np. 00-15-184C-60C6',
                 ),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
               CheckboxListTile(
                 contentPadding: EdgeInsets.zero,
                 value: addAsNewRecord,
                 onChanged: (v) => setLocal(() => addAsNewRecord = v ?? true),
                 title: const Text('Dodaj jako nowy rekord w bazie'),
-                subtitle: const Text(
-                  'Zaznaczone: osobny wiersz / duplikat. Odznaczone: tryb wspólnego IDL (drugi rzut).',
-                ),
                 controlAffinity: ListTileControlAffinity.leading,
+                dense: true,
               ),
             ],
           ),
           actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Anuluj'),
-            ),
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Anuluj')),
             FilledButton(
               onPressed: () => Navigator.of(ctx).pop((id: idCtrl.text.trim(), asNew: addAsNewRecord)),
               child: const Text('Dalej'),
@@ -1850,23 +1846,20 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       final mode = await showDialog<String>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('Wykryto duplikat numeru'),
-          content: Text(
-            'Numer $formattedId występuje już w bazie/na planie (${matches.length} dopas.). '
-            'Wybierz tryb zapisu albo obejrzyj bliźniaka na mapie.',
-          ),
+          title: const Text('Numer już istnieje'),
+          content: Text('Znaleziono ${matches.length} dopas. dla $formattedId.'),
           actions: [
             TextButton(
               onPressed: () => Navigator.of(ctx).pop('show_map'),
-              child: const Text('Pokaż bliźniaka na mapie'),
+              child: const Text('Pokaż na mapie'),
             ),
-            OutlinedButton(
+            TextButton(
               onPressed: () => Navigator.of(ctx).pop('same_idl'),
-              child: const Text('Nowy rzut (wspólny IDL)'),
+              child: const Text('Nowy rzut'),
             ),
             FilledButton(
               onPressed: () => Navigator.of(ctx).pop('new_row'),
-              child: const Text('Duplikat błędu (nowy wiersz)'),
+              child: const Text('Nowy wiersz'),
             ),
           ],
         ),
@@ -1874,6 +1867,15 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       if (mode == null || !mounted) return;
       if (mode == 'show_map') {
         setState(() {
+          _pendingAddSpot = (
+            x: tapX,
+            y: tapY,
+            pageIndex: page.pageNumber - 1,
+            pageW: page.width,
+            pageH: page.height,
+            id: formattedId,
+            asNew: entered.asNew,
+          );
           _conflictPins = matches;
           _conflictQueryId = formattedId;
           _conflictIndex = 0;
@@ -1891,17 +1893,39 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       }
     }
 
+    await _continuePendingAddSpot(
+      tapX: tapX,
+      tapY: tapY,
+      pageIndex: page.pageNumber - 1,
+      pageW: page.width,
+      pageH: page.height,
+      formattedId: formattedId,
+      forceNewRow: forceNewRow,
+      initialComment: initialComment,
+    );
+  }
+
+  Future<void> _continuePendingAddSpot({
+    required double tapX,
+    required double tapY,
+    required int pageIndex,
+    required double pageW,
+    required double pageH,
+    required String formattedId,
+    required bool forceNewRow,
+    String? initialComment,
+  }) async {
     final newPin = LampPin(
       pdfName: _selectedPdf,
-      pageIndex: page.pageNumber - 1,
+      pageIndex: pageIndex,
       rawId: formattedId,
       currentId: formattedId,
       x0: tapX - 18,
       y0: tapY - 10,
       x1: tapX + 18,
       y1: tapY + 10,
-      pageWidth: page.width,
-      pageHeight: page.height,
+      pageWidth: pageW,
+      pageHeight: pageH,
       isManualPin: true,
     );
 
@@ -1912,6 +1936,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       forceSaveCoords: true,
       appendCoordsMode: !forceNewRow,
       addNewExcelRowMode: forceNewRow,
+      forceFreshStatus: forceNewRow,
     );
   }
 
@@ -2102,6 +2127,31 @@ _formatConflictBannerLabel(_conflictPins, _conflictIndex, _conflictQueryId, _con
                         ? () => _openLampActionSheet(_conflictPins[_conflictIndex.clamp(0, _conflictPins.length - 1)])
                         : null,
                   ),
+                  if (_pendingAddSpot != null)
+                    TextButton(
+                      style: TextButton.styleFrom(foregroundColor: Colors.white, padding: EdgeInsets.zero),
+                      onPressed: () async {
+                        final pending = _pendingAddSpot!;
+                        setState(() {
+                          _pendingAddSpot = null;
+                          _conflictPins = const [];
+                          _conflictQueryId = null;
+                          _conflictIndex = 0;
+                          _conflictSheetCount = null;
+                        });
+                        await _continuePendingAddSpot(
+                          tapX: pending.x,
+                          tapY: pending.y,
+                          pageIndex: pending.pageIndex,
+                          pageW: pending.pageW,
+                          pageH: pending.pageH,
+                          formattedId: pending.id,
+                          forceNewRow: pending.asNew,
+                          initialComment: pending.asNew ? 'powtórzony numer na planie - duplikat' : null,
+                        );
+                      },
+                      child: const Text('Dodaj', style: TextStyle(fontWeight: FontWeight.bold)),
+                    ),
                   IconButton(
                     visualDensity: VisualDensity.compact,
                     icon: const Icon(Icons.close, color: Colors.white),
