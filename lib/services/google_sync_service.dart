@@ -1420,7 +1420,7 @@ class GoogleSyncService {
     final Map<String, List<int>> supersededIdsByBase = {};
     final List<SyncQueueItem> pending = [];
     for (final q in rawPending) {
-      final isSpecial = q.comment.trim().startsWith('__CLEAR_COORD__:') || q.addNewExcelRow;
+      final isSpecial = q.comment.trim().startsWith('__CLEAR_COORD__:') || q.comment.contains('__CLEAR_ROW_KEEP_IDL__') || q.addNewExcelRow;
       if (isSpecial || q.baseId.trim().isEmpty) {
         pending.add(q);
         continue;
@@ -1717,10 +1717,12 @@ class GoogleSyncService {
       }
 
       final String rawComment = item.comment.trim();
-      final bool clearBat = rawComment.contains('__CLEAR_BAT__');
-      final bool clearMod = rawComment.contains('__CLEAR_MOD__');
-      final bool clearDel = rawComment.contains('__CLEAR_DEL__');
+      final bool clearRowKeepIdl = rawComment.contains('__CLEAR_ROW_KEEP_IDL__');
+      final bool clearBat = clearRowKeepIdl || rawComment.contains('__CLEAR_BAT__');
+      final bool clearMod = clearRowKeepIdl || rawComment.contains('__CLEAR_MOD__');
+      final bool clearDel = clearRowKeepIdl || rawComment.contains('__CLEAR_DEL__');
       final String cleanComment = rawComment
+          .replaceAll('__CLEAR_ROW_KEEP_IDL__', '')
           .replaceAll('__CLEAR_BAT__', '')
           .replaceAll('__CLEAR_MOD__', '')
           .replaceAll('__CLEAR_DEL__', '')
@@ -1730,6 +1732,32 @@ class GoogleSyncService {
       final String removedCoordEntry = isClearCoordOnly
           ? cleanComment.substring('__CLEAR_COORD__:'.length).trim()
           : '';
+
+      if (clearRowKeepIdl) {
+        final clearCols = <int>[
+          cols.drawingName,
+          cols.oldNumber,
+          cols.actualNumber,
+          cols.lastModDate,
+          cols.modulePower,
+          cols.modulePhoto,
+          cols.ostWymBat,
+          cols.batCapacity,
+          cols.batTech,
+          ...cols.monthCols,
+          cols.notes,
+          cols.photoUrl,
+          cols.lampModel,
+          cols.deletedLamps,
+          cols.author,
+          cols.pdfCoords,
+        ];
+        for (final c in clearCols.toSet()) {
+          if (c != -1 && c != cols.idl) {
+            writeCell(c, targetRow, '');
+          }
+        }
+      }
 
       final notesText = cleanComment.isNotEmpty
           ? cleanComment
