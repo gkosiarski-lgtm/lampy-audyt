@@ -1128,11 +1128,13 @@ class _LampActionSheetState extends State<LampActionSheet> {
       }
 
       final rawCoordsText = _coordsCtrl.text.trim();
-      final coordsEntry = rawCoordsText.isNotEmpty
-          ? (GoogleSyncService.parseAllPdfCoords(rawCoordsText).isNotEmpty
-              ? rawCoordsText
-              : GoogleSyncService.formatShortCoordEntry(widget.pin.pdfName, targetX, targetY))
-          : GoogleSyncService.formatShortCoordEntry(widget.pin.pdfName, targetX, targetY);
+      final coordsEntry = _hasRelocatedCoords
+          ? GoogleSyncService.formatShortCoordEntry(widget.pin.pdfName, targetX, targetY)
+          : (rawCoordsText.isNotEmpty
+              ? (GoogleSyncService.parseAllPdfCoords(rawCoordsText).isNotEmpty
+                  ? rawCoordsText
+                  : GoogleSyncService.formatShortCoordEntry(widget.pin.pdfName, targetX, targetY))
+              : GoogleSyncService.formatShortCoordEntry(widget.pin.pdfName, targetX, targetY));
 
       final bool addNewRow = _isOutOfBase;
 
