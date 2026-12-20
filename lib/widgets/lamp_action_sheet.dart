@@ -1128,13 +1128,9 @@ class _LampActionSheetState extends State<LampActionSheet> {
       }
 
       final rawCoordsText = _coordsCtrl.text.trim();
-      final coordsEntry = _hasRelocatedCoords
-          ? GoogleSyncService.formatShortCoordEntry(widget.pin.pdfName, targetX, targetY)
-          : (rawCoordsText.isNotEmpty
-              ? (GoogleSyncService.parseAllPdfCoords(rawCoordsText).isNotEmpty
-                  ? rawCoordsText
-                  : GoogleSyncService.formatShortCoordEntry(widget.pin.pdfName, targetX, targetY))
-              : GoogleSyncService.formatShortCoordEntry(widget.pin.pdfName, targetX, targetY));
+      final coordsEntry = rawCoordsText.isNotEmpty && GoogleSyncService.parseAllPdfCoords(rawCoordsText).isNotEmpty
+          ? rawCoordsText
+          : GoogleSyncService.formatShortCoordEntry(widget.pin.pdfName, targetX, targetY);
 
       final bool addNewRow = _isOutOfBase;
 
@@ -2219,13 +2215,12 @@ class _LampActionSheetState extends State<LampActionSheet> {
                       Expanded(
                         child: TextField(
                           controller: _coordsCtrl,
-                          readOnly: true,
+                          readOnly: false,
                           enableInteractiveSelection: true,
-                          decoration: InputDecoration(
-                            labelText: 'Współrzędne PDF (podgląd)',
-                            filled: true,
-                            fillColor: Colors.black.withOpacity(0.04),
-                            border: const OutlineInputBorder(),
+                          onChanged: (_) => _markDirty(() {}),
+                          decoration: const InputDecoration(
+                            labelText: 'Współrzędne PDF (np. E01:1584,301)',
+                            border: OutlineInputBorder(),
                             isDense: true,
                           ),
                         ),
