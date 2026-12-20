@@ -147,6 +147,35 @@ class IdUtils {
     return res > 0 ? res - 1 : 0;
   }
 
+
+  /// Wyciąga opcjonalny sufiks duplikatu/instancji (np. _B, _D, _D1, _D2)
+  static String extractInstanceSuffix(String? input) {
+    if (input == null) return '';
+    final m = RegExp(r'[_-]([BD]\d*)$', caseSensitive: false).firstMatch(input.trim());
+    if (m == null) return '';
+    return '_${m.group(1)!.toUpperCase()}';
+  }
+
+  /// Normalizuje ID z zachowaniem opcjonalnego sufiksu instancji (_B, _D, _D1, ...)
+  static String normalizeWithSuffix(String? input) {
+    if (input == null) return '';
+    final suffix = extractInstanceSuffix(input);
+    final basePart = suffix.isEmpty
+        ? input
+        : input.trim().substring(0, input.trim().length - suffix.length);
+    return '${normalizeRaw(basePart)}$suffix';
+  }
+
+  /// Formatuje ID z maską/MAC oraz zachowuje sufiks instancji (_B, _D, _D1, ...)
+  static String formatWithSuffix(String rawInput, {String mask = defaultLampMask}) {
+    final suffix = extractInstanceSuffix(rawInput);
+    final basePart = suffix.isEmpty
+        ? rawInput
+        : rawInput.trim().substring(0, rawInput.trim().length - suffix.length);
+    final formatted = formatMacId(basePart, mask: mask);
+    return '$formatted$suffix';
+  }
+
   static String indexToColLetter(int idx) {
     int n = idx + 1;
     String col = '';
