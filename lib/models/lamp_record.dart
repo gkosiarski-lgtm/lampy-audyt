@@ -12,6 +12,7 @@ class LampPin {
   final double pageWidth;
   final double pageHeight;
   final bool isManualPin;
+  final String idl;
 
   LampPin({
     this.id,
@@ -27,6 +28,7 @@ class LampPin {
     required this.pageWidth,
     required this.pageHeight,
     this.isManualPin = false,
+    this.idl = '',
   });
 
   double get centerX => (x0 + x1) / 2.0;
@@ -56,6 +58,7 @@ class LampPin {
     double? pageWidth,
     double? pageHeight,
     bool? isManualPin,
+    String? idl,
   }) {
     return LampPin(
       id: id ?? this.id,
@@ -71,6 +74,7 @@ class LampPin {
       pageWidth: pageWidth ?? this.pageWidth,
       pageHeight: pageHeight ?? this.pageHeight,
       isManualPin: isManualPin ?? this.isManualPin,
+      idl: idl ?? this.idl,
     );
   }
 
@@ -88,6 +92,7 @@ class LampPin {
         'page_width': pageWidth,
         'page_height': pageHeight,
         'is_manual_pin': isManualPin ? 1 : 0,
+        'idl': idl,
       };
 
   factory LampPin.fromMap(Map<String, dynamic> m) => LampPin(
@@ -104,6 +109,7 @@ class LampPin {
         pageWidth: (m['page_width'] as num).toDouble(),
         pageHeight: (m['page_height'] as num).toDouble(),
         isManualPin: (m['is_manual_pin'] as int? ?? 0) == 1,
+        idl: (m['idl'] as String?) ?? '',
       );
 }
 
