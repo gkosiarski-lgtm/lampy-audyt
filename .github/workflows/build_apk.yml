@@ -162,8 +162,21 @@ jobs:
       - name: Analyze project
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
+      - name: Compute version metadata
+        id: ver
+        run: |
+          BASE_VER=$(grep '^version:' pubspec.yaml | sed 's/version:[[:space:]]*//' | cut -d'+' -f1 | tr -d '[:space:]')
+          SHORT_SHA=$(echo "${GITHUB_SHA}" | cut -c1-7)
+          BUILD_DATE=$(date -u +"%Y-%m-%d %H:%M UTC")
+          echo "base_ver=${BASE_VER}" >> "$GITHUB_OUTPUT"
+          echo "build_name=${BASE_VER}.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+
       - name: Build release APK (split per ABI)
-        run: flutter build apk --release --split-per-abi
+        run: |
+          flutter build apk --release --split-per-abi             --build-name="${{ steps.ver.outputs.build_name }}"             --build-number="${{ steps.ver.outputs.build_number }}"             --dart-define="APP_VERSION=${{ steps.ver.outputs.build_name }}+${{ steps.ver.outputs.build_number }}"             --dart-define="BUILD_SHA=${{ steps.ver.outputs.short_sha }}"             --dart-define="BUILD_DATE=${{ steps.ver.outputs.build_date }}" 
 
       - name: Verify APK signature SHA1
         run: |
@@ -173,8 +186,9 @@ jobs:
       - name: Publish APK to Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest-apk
-          name: Latest APK Build
+          tag_name: v${{ steps.ver.outputs.build_name }}
+          name: "Lampy Audyt v${{ steps.ver.outputs.build_name }} (${{ steps.ver.outputs.short_sha }})"
+          body: "Build #${{ steps.ver.outputs.build_number }} | SHA: ${{ steps.ver.outputs.short_sha }} | Data: ${{ steps.ver.outputs.build_date }}"
           files: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           make_latest: true
         env:
