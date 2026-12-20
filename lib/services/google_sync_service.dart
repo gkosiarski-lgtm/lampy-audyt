@@ -1464,7 +1464,7 @@ class GoogleSyncService {
           isOutOfBase: q.isOutOfBase,
           hasRelocatedCoords: q.hasRelocatedCoords || prev.hasRelocatedCoords,
           coordsEntry: q.coordsEntry.isNotEmpty ? q.coordsEntry : prev.coordsEntry,
-          appendCoords: q.appendCoords,
+          appendCoords: q.hasRelocatedCoords ? q.appendCoords : prev.appendCoords,
           addNewExcelRow: q.addNewExcelRow,
           pdfName: q.pdfName,
           pageIndex: q.pageIndex,
@@ -1512,7 +1512,6 @@ class GoogleSyncService {
     final List<int> processedQueueIds = [];
     final Map<int, String> processedBaseIdByQueueId = {};
     final List<sheets.ValueRange> batchUpdates = [];
-    final Set<int> clearedCoordRows = <int>{};
 
     List<String> ensureRowBuffer(int targetRow) {
       while (rows.length <= targetRow) {
@@ -1842,10 +1841,6 @@ class GoogleSyncService {
       }
 
       if (isClearCoordOnly && cols.pdfCoords != -1) {
-        await LocalDb.instance.cancelPendingCoordUpdatesForLamp(
-          baseId,
-          pdfName: item.pdfName,
-        );
         final existingCoords = _cellStr(rowBuf, cols.pdfCoords);
         final nextCoords = removeCoordEntry(
           existingCoords,
@@ -1855,17 +1850,18 @@ class GoogleSyncService {
           item.pinY ?? 0.0,
         );
         writeCell(cols.pdfCoords, targetRow, nextCoords);
-        clearedCoordRows.add(targetRow);
       } else {
-        final bool shouldSaveCoords = !clearedCoordRows.contains(targetRow) &&
-            (item.hasRelocatedCoords || item.isOutOfBase || item.addNewExcelRow);
+        final bool shouldSaveCoords = item.hasRelocatedCoords || item.isOutOfBase || item.addNewExcelRow;
         if (shouldSaveCoords && cols.pdfCoords != -1) {
           final double? cxVal = item.pinX;
           final double? cyVal = item.pinY;
-          if (cxVal != null && cyVal != null) {
-            final entry = item.coordsEntry.trim().isNotEmpty
-                ? item.coordsEntry.trim()
-                : formatShortCoordEntry(item.pdfName, cxVal, cyVal);
+          final String trimmedEntry = item.coordsEntry.trim();
+          final String? entry = trimmedEntry.isNotEmpty
+              ? trimmedEntry
+              : ((cxVal != null && cyVal != null)
+                  ? formatShortCoordEntry(item.pdfName, cxVal, cyVal)
+                  : null);
+          if (entry != null && entry.isNotEmpty) {
             final existingCoords = _cellStr(rowBuf, cols.pdfCoords);
             final finalCoords = item.appendCoords
                 ? mergeCoordEntries(existingCoords, entry)
