@@ -55,6 +55,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
   String? _pendingRelocateBaseId;
   String? _pendingNewLampIdToPlace;
   ({double x, double y, int pageIndex, double pageW, double pageH, String id, bool asNew})? _pendingAddSpot;
+  ({double x, double y, int pageIndex, double pageW, double pageH, String id, bool asNew})? _peekAddDraft;
 
   List<LampPin> _dupQueue = [];
   int _dupIndex = 0;
@@ -369,7 +370,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     final out = <LampPin>[];
     for (final pin in result) {
       final norm = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
-      if (norm.isEmpty) {
+      final isBrakNew = norm.startsWith('brak-nowa') || norm == 'brak';
+      if (norm.isEmpty || isBrakNew || pin.isManualPin) {
         out.add(pin);
         continue;
       }
@@ -377,12 +379,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       if (prev == null) {
         byId[norm] = pin;
         out.add(pin);
+      } else if (prev.isManualPin) {
+        // Ręcznie dodany/przeniesiony pin pozostaje niezależny od ramki z indeksowania.
+        out.add(pin);
       } else {
         final prevIdx = out.indexWhere((p) => identical(p, prev));
         if (prevIdx != -1) {
-          final keeper = (pin.isManualPin && !prev.isManualPin)
-              ? pin
-              : (_shouldKeepCandidatePin(pin, prev) ? pin : prev);
+          final keeper = _shouldKeepCandidatePin(pin, prev) ? pin : prev;
           byId[norm] = keeper;
           out[prevIdx] = keeper;
         }
@@ -1757,42 +1760,51 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     return out;
   }
 
-  Future<void> _showEmptySpotAddMenu(double tapX, double tapY, PdfPage page) async {
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.add_location_alt, color: Colors.blue),
-              title: const Text('Dodaj nową lampę tutaj'),
-              subtitle: Text('${_selectedPdf} • str. ${page.pageNumber}'),
-              onTap: () => Navigator.of(ctx).pop('manual'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.qr_code_scanner, color: Colors.teal),
-              title: const Text('Skanuj numer i dodaj tutaj'),
-              onTap: () => Navigator.of(ctx).pop('scan'),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (choice == null || !mounted) return;
+  Future<void> _showEmptySpotAddMenu(
+    double tapX,
+    double tapY,
+    PdfPage page, {
+    String? initialId,
+    bool initialAsNew = true,
+  }) async {
+    String? prefilledId = initialId;
+    bool addAsNewRecord = initialAsNew;
 
-    String? prefilledId;
-    if (choice == 'scan') {
-      final scanned = await Navigator.of(context).push<String>(
-        MaterialPageRoute(builder: (_) => const ScannerScreen()),
+    if (prefilledId == null) {
+      final choice = await showModalBottomSheet<String>(
+        context: context,
+        builder: (ctx) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.add_location_alt, color: Colors.blue),
+                title: const Text('Dodaj nową lampę tutaj'),
+                subtitle: Text('${_selectedPdf} • str. ${page.pageNumber}'),
+                onTap: () => Navigator.of(ctx).pop('manual'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.qr_code_scanner, color: Colors.teal),
+                title: const Text('Skanuj numer i dodaj tutaj'),
+                onTap: () => Navigator.of(ctx).pop('scan'),
+              ),
+            ],
+          ),
+        ),
       );
-      if (scanned == null || scanned.trim().isEmpty || !mounted) return;
-      prefilledId = IdUtils.formatMacId(scanned.trim(), mask: _lampMask);
+      if (choice == null || !mounted) return;
+
+      if (choice == 'scan') {
+        final scanned = await Navigator.of(context).push<String>(
+          MaterialPageRoute(builder: (_) => const ScannerScreen()),
+        );
+        if (scanned == null || scanned.trim().isEmpty || !mounted) return;
+        prefilledId = IdUtils.formatMacId(scanned.trim(), mask: _lampMask);
+      }
     }
 
     final idCtrl = TextEditingController(text: prefilledId ?? '');
-    bool addAsNewRecord = true;
-    final entered = await showDialog<({String id, bool asNew})>(
+    final entered = await showDialog<({String id, bool asNew, bool peekMap})>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
@@ -1821,15 +1833,41 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           ),
           actions: [
             TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Anuluj')),
+            TextButton.icon(
+              icon: const Icon(Icons.map_outlined, size: 18),
+              label: const Text('Podejrzyj plan'),
+              onPressed: () => Navigator.of(ctx).pop(
+                (id: idCtrl.text.trim(), asNew: addAsNewRecord, peekMap: true),
+              ),
+            ),
             FilledButton(
-              onPressed: () => Navigator.of(ctx).pop((id: idCtrl.text.trim(), asNew: addAsNewRecord)),
+              onPressed: () => Navigator.of(ctx).pop(
+                (id: idCtrl.text.trim(), asNew: addAsNewRecord, peekMap: false),
+              ),
               child: const Text('Dalej'),
             ),
           ],
         ),
       ),
     );
-    if (entered == null || entered.id.isEmpty || !mounted) return;
+    if (entered == null || !mounted) return;
+
+    if (entered.peekMap) {
+      setState(() {
+        _peekAddDraft = (
+          x: tapX,
+          y: tapY,
+          pageIndex: page.pageNumber - 1,
+          pageW: page.width,
+          pageH: page.height,
+          id: entered.id,
+          asNew: entered.asNew,
+        );
+      });
+      return;
+    }
+
+    if (entered.id.isEmpty) return;
 
     final formattedId = IdUtils.formatMacId(entered.id, mask: _lampMask);
     final allDbPins = await LocalDb.instance.getAllPins();
@@ -1915,10 +1953,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     required bool forceNewRow,
     String? initialComment,
   }) async {
+    final effectiveRawId = forceNewRow ? 'brak-nowa oprawa' : formattedId;
     final newPin = LampPin(
       pdfName: _selectedPdf,
       pageIndex: pageIndex,
-      rawId: formattedId,
+      rawId: effectiveRawId,
       currentId: formattedId,
       x0: tapX - 18,
       y0: tapY - 10,
@@ -2087,6 +2126,47 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
                     tooltip: 'Skanuj kod z oprawy',
                     onPressed: () => _startScanFlow(openSheetDirect: false),
                     icon: const Icon(Icons.qr_code_scanner),
+                  ),
+                ],
+              ),
+            ),
+
+          if (_peekAddDraft != null)
+            Container(
+              width: double.infinity,
+              color: Colors.indigo.shade800,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Row(
+                children: [
+                  const Icon(Icons.pan_tool_alt, color: Colors.white, size: 18),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Podgląd planu — przesuń/przybliż i wróć do wpisywania',
+                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                    ),
+                  ),
+                  TextButton(
+                    style: TextButton.styleFrom(foregroundColor: Colors.white),
+                    onPressed: () async {
+                      final draft = _peekAddDraft!;
+                      setState(() => _peekAddDraft = null);
+                      final page = _findControllerPage(draft.pageIndex);
+                      if (page == null || !mounted) return;
+                      await _showEmptySpotAddMenu(
+                        draft.x,
+                        draft.y,
+                        page,
+                        initialId: draft.id,
+                        initialAsNew: draft.asNew,
+                      );
+                    },
+                    child: const Text('Wróć', style: TextStyle(fontWeight: FontWeight.bold)),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.close, color: Colors.white),
+                    onPressed: () => setState(() => _peekAddDraft = null),
                   ),
                 ],
               ),
