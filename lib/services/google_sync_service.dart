@@ -1637,7 +1637,10 @@ class GoogleSyncService {
       int targetRow = -1;
       if (item.addNewExcelRow) {
         targetRow = _findNextInsertRow(rows, cols);
-        writeCell(cols.oldNumber, targetRow, baseId);
+        final safeOldLabel = (baseId.isEmpty || baseId.toLowerCase() == actualId.toLowerCase())
+            ? 'brak-nowa oprawa'
+            : baseId;
+        writeCell(cols.oldNumber, targetRow, safeOldLabel);
         if (actualId.isNotEmpty) {
           writeCell(cols.actualNumber, targetRow, actualId);
         }
@@ -1851,6 +1854,40 @@ class GoogleSyncService {
           item.pinY ?? 0.0,
         );
         writeCell(cols.pdfCoords, targetRow, nextCoords);
+        final existingLocal = await LocalDb.instance.getStatusByIdl(baseId);
+        if (existingLocal != null) {
+          final remainingPts = parseAllPdfCoords(nextCoords);
+          final firstPt = remainingPts.isNotEmpty ? remainingPts.first : null;
+          await LocalDb.instance.upsertStatus(
+            LampStatus(
+              idl: existingLocal.idl,
+              baseId: existingLocal.baseId,
+              actualId: existingLocal.actualId,
+              lampModel: existingLocal.lampModel,
+              hasBattery: existingLocal.hasBattery,
+              batteryCapacity: existingLocal.batteryCapacity,
+              batteryTech: existingLocal.batteryTech,
+              hasModule: existingLocal.hasModule,
+              moduleSpec: existingLocal.moduleSpec,
+              isDeleted: existingLocal.isDeleted,
+              deletedAt: existingLocal.deletedAt,
+              comment: existingLocal.comment,
+              author: existingLocal.author,
+              photoLocalPath: existingLocal.photoLocalPath,
+              photoDriveUrl: existingLocal.photoDriveUrl,
+              modulePhotoLocalPath: existingLocal.modulePhotoLocalPath,
+              modulePhotoDriveUrl: existingLocal.modulePhotoDriveUrl,
+              updatedAt: existingLocal.updatedAt,
+              isOutOfBase: existingLocal.isOutOfBase,
+              hasRelocatedCoords: remainingPts.isNotEmpty,
+              coordsRaw: nextCoords,
+              pdfName: firstPt != null ? item.pdfName : existingLocal.pdfName,
+              pageIndex: firstPt?.pageIndex ?? existingLocal.pageIndex,
+              pinX: firstPt?.x,
+              pinY: firstPt?.y,
+            ),
+          );
+        }
       } else {
         final bool shouldSaveCoords = item.hasRelocatedCoords || item.isOutOfBase || item.addNewExcelRow;
         if (shouldSaveCoords && cols.pdfCoords != -1) {
