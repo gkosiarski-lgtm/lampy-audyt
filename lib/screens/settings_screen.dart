@@ -1043,6 +1043,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
           ],
+            const Divider(),
+            const ListTile(
+              leading: Icon(Icons.info_outline),
+              title: Text('Wersja aplikacji'),
+              subtitle: Text(
+                '${String.fromEnvironment('APP_VERSION', defaultValue: '1.1.0+local')} '
+                '(${String.fromEnvironment('BUILD_SHA', defaultValue: 'dev')})'
+                '${String.fromEnvironment('BUILD_DATE', defaultValue: '') != '' ? ' • ${String.fromEnvironment('BUILD_DATE', defaultValue: '')}' : ''}',
+              ),
+            ),
         ],
       ),
     );
