@@ -1773,11 +1773,25 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
 
   List<LampPin> _dedupPinsForConflict(List<LampPin> pins) {
-    final seen = <String>{};
     final out = <LampPin>[];
-    for (final p in pins) {
-      final key = '${p.pdfName.toLowerCase()}|${p.pageIndex}|${p.rawId.toUpperCase()}|${(p.centerX / 12).round()}|${(p.centerY / 12).round()}';
-      if (seen.add(key)) out.add(p);
+    for (final pin in pins) {
+      final norm = IdUtils.normalizeRaw(pin.rawId).toUpperCase();
+      bool merged = false;
+      for (int i = 0; i < out.length; i++) {
+        final ex = out[i];
+        final exNorm = IdUtils.normalizeRaw(ex.rawId).toUpperCase();
+        final samePage = ex.pdfName.toLowerCase() == pin.pdfName.toLowerCase() &&
+            ex.pageIndex == pin.pageIndex;
+        final dist = sqrt(pow(ex.centerX - pin.centerX, 2) + pow(ex.centerY - pin.centerY, 2));
+        if (samePage && norm == exNorm && dist < 24.0) {
+          if (pin.isManualPin && !ex.isManualPin) {
+            out[i] = pin;
+          }
+          merged = true;
+          break;
+        }
+      }
+      if (!merged) out.add(pin);
     }
     return out;
   }
@@ -2758,8 +2772,10 @@ class _PinsOverlayPainter extends CustomPainter {
       final key =
           '${pin.id ?? -1}|${pin.rawId.toLowerCase()}|${pin.centerX.toStringAsFixed(1)}|${pin.centerY.toStringAsFixed(1)}';
       final st = pinStatusCache[key] ??
-          statuses[pin.rawId.toLowerCase()] ??
-          (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null);
+          (pin.isManualPin && pin.rawId.toLowerCase().startsWith('brak-nowa')
+              ? null
+              : (statuses[pin.rawId.toLowerCase()] ??
+                  (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null)));
 
       double left = (pin.x0 < pin.x1 ? pin.x0 : pin.x1) * scale;
       double right = (pin.x0 > pin.x1 ? pin.x0 : pin.x1) * scale;
