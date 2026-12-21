@@ -92,6 +92,7 @@ class LampActionSheet extends StatefulWidget {
   final bool forceSaveCoords;
   final bool appendCoordsMode;
   final bool addNewExcelRowMode;
+  final bool? initialAddAsNewRecord;
   final List<LampPin> duplicateGroupPins;
 
   const LampActionSheet({
@@ -107,6 +108,7 @@ class LampActionSheet extends StatefulWidget {
     this.forceSaveCoords = false,
     this.appendCoordsMode = false,
     this.addNewExcelRowMode = false,
+    this.initialAddAsNewRecord,
     this.duplicateGroupPins = const [],
   });
 
@@ -115,7 +117,7 @@ class LampActionSheet extends StatefulWidget {
 }
 
 class _LampActionSheetState extends State<LampActionSheet> {
-  bool _addAsNewRecord = true;
+  late bool _addAsNewRecord;
   final _picker = ImagePicker();
 
   static const String _kRecentBatCapKey = 'recent_battery_caps';
@@ -436,6 +438,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
       _hasDirtyEdits = true;
     }
     _isOutOfBase = (st?.isOutOfBase ?? false) || widget.addNewExcelRowMode;
+    _addAsNewRecord = widget.initialAddAsNewRecord ?? !widget.appendCoordsMode;
     _hasRelocatedCoords = (st?.hasRelocatedCoords ?? false) ||
         widget.forceSaveCoords ||
         _isOutOfBase ||
@@ -1201,8 +1204,24 @@ class _LampActionSheetState extends State<LampActionSheet> {
           pageHeight: widget.pin.pageHeight,
           isManualPin: true,
         );
-        if (addNewRow) {
-          await LocalDb.instance.insertNewManualPin(manualPin);
+        if (addNewRow || (widget.appendCoordsMode && !_addAsNewRecord)) {
+          await LocalDb.instance.insertNewManualPin(
+            LampPin(
+              id: null,
+              pdfName: manualPin.pdfName,
+              pageIndex: manualPin.pageIndex,
+              idl: manualPin.idl,
+              rawId: manualPin.rawId,
+              currentId: manualPin.currentId,
+              x0: manualPin.x0,
+              y0: manualPin.y0,
+              x1: manualPin.x1,
+              y1: manualPin.y1,
+              pageWidth: manualPin.pageWidth,
+              pageHeight: manualPin.pageHeight,
+              isManualPin: true,
+            ),
+          );
         } else if (widget.pin.id != null) {
           await LocalDb.instance.insertOrUpdateManualPin(manualPin);
         }
