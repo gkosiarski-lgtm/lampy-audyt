@@ -1753,11 +1753,14 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       bool merged = false;
       for (int i = 0; i < out.length; i++) {
         final ex = out[i];
+        if (ex.id != null && pin.id != null && ex.id != pin.id) {
+          continue;
+        }
         final exNorm = IdUtils.normalizeRaw(ex.rawId).toUpperCase();
         final samePage = ex.pdfName.toLowerCase() == pin.pdfName.toLowerCase() &&
             ex.pageIndex == pin.pageIndex;
         final dist = sqrt(pow(ex.centerX - pin.centerX, 2) + pow(ex.centerY - pin.centerY, 2));
-        if (samePage && norm == exNorm && dist < 24.0) {
+        if (samePage && norm == exNorm && dist < 6.0) {
           if (pin.isManualPin && !ex.isManualPin) {
             out[i] = pin;
           }
@@ -1842,7 +1845,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           context: context,
           builder: (ctx) => AlertDialog(
             title: const Text('Numer już istnieje'),
-            content: Text('Znaleziono ${matches.length} dopas. dla $formattedId.'),
+            content: Text(
+              'Znaleziono ${matches.length} dopas. na mapie dla $formattedId. '
+              'Możesz przejść do nich na mapie (nawigacja strzałkami jak w wyszukiwaniu), '
+              'dodać nowy rzut albo utworzyć nowy wiersz.',
+            ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.of(ctx).pop('show_map'),
@@ -1869,12 +1876,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
               pageW: draft.pageW,
               pageH: draft.pageH,
               id: formattedId,
-              asNew: draft.asNew,
+              asNew: true,
             );
             _peekAddDraft = null;
             _conflictPins = matches;
             _conflictQueryId = formattedId;
             _conflictIndex = 0;
+            _conflictSheetCount = null;
             _lastHighlightedPinId = matches.first.id;
             _lastHighlightedId = matches.first.rawId;
           });
