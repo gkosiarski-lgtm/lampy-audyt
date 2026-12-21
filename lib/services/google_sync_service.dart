@@ -1970,7 +1970,7 @@ class GoogleSyncService {
         if (ranges.isNotEmpty) {
           final readBack = await sheetsApi.spreadsheets.values.batchGet(
             spreadsheetId,
-            $ranges: ranges,
+            ranges: ranges,
           );
           final valueRanges = readBack.valueRanges ?? const [];
           for (final vr in valueRanges) {
