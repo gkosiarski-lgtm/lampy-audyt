@@ -1573,10 +1573,14 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           ? _conflictPins
           : const <LampPin>[];
 
-      final res = await showModalBottomSheet<LampActionSheetResult>(
+      LampActionSheetResult? res;
+      try {
+        res = await showModalBottomSheet<LampActionSheetResult>(
         context: context,
         isScrollControlled: true,
-        builder: (_) => LampActionSheet(
+        builder: (sheetCtx) => Material(
+          color: Theme.of(sheetCtx).colorScheme.surface,
+          child: LampActionSheet(
           pin: activePin,
           existingStatus: existing,
           prefilledScannedId: activeScannedId,
@@ -1591,7 +1595,17 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           initialAddAsNewRecord: activeAddAsNewRecord,
           duplicateGroupPins: dupGroup,
         ),
+        ),
       );
+      } catch (e, st) {
+        debugPrint('Error opening LampActionSheet: $e\n$st');
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Błąd otwierania szczegółów: $e')),
+          );
+        }
+        return;
+      }
 
       if (res?.requestRelocateOnMap == true) {
         final targetId = IdUtils.formatMacId(activePin.rawId, mask: _lampMask);
