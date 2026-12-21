@@ -1204,7 +1204,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
           pageHeight: widget.pin.pageHeight,
           isManualPin: true,
         );
-        if (addNewRow || (widget.appendCoordsMode && !_addAsNewRecord)) {
+        if (addNewRow) {
           await LocalDb.instance.insertNewManualPin(
             LampPin(
               id: null,
