@@ -971,102 +971,17 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
   }
 
   Future<void> _markPinDeletedWithTrace(LampPin pin) async {
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Skreślić lampę z planu?'),
-        content: Text(
-          'Oprawa ${pin.displayId} zostanie przekreślona na czerwono na planie, '
-          'a jej data usunięcia trafi do arkusza.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Anuluj')),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Skreśl oprawę'),
-          ),
-        ],
-      ),
-    );
-    if (confirm != true) return;
-
-    final prefs = await SharedPreferences.getInstance();
-    final author = prefs.getString('author_name') ?? '';
-    final now = DateTime.now();
-    final stamp = DateFormat('yyyy-MM-dd HH:mm').format(now);
-    final existing = _resolveStatusForPin(pin);
-    const bool isRelocated = true;
-    final entry = GoogleSyncService.formatShortCoordEntry(pin.pdfName, pin.centerX, pin.centerY);
-
-    final status = LampStatus(
-      baseId: IdUtils.formatMacId(pin.rawId, mask: _lampMask),
-      actualId: existing?.actualId ?? '',
-      hasBattery: existing?.hasBattery ?? false,
-      batteryCapacity: existing?.batteryCapacity ?? '',
-      batteryTech: existing?.batteryTech ?? '',
-      hasModule: existing?.hasModule ?? false,
-      moduleSpec: existing?.moduleSpec ?? '',
-      isDeleted: true,
-      deletedAt: stamp,
-      comment: existing?.comment ?? 'Usunięto z planu',
-      author: author,
-      photoLocalPath: existing?.photoLocalPath ?? '',
-      photoDriveUrl: existing?.photoDriveUrl ?? '',
-      isOutOfBase: pin.isManualPin || (existing?.isOutOfBase ?? false),
-      hasRelocatedCoords: isRelocated,
-      coordsRaw: GoogleSyncService.mergeCoordEntries(existing?.coordsRaw ?? '', entry),
-      pdfName: pin.pdfName,
-      pageIndex: pin.pageIndex,
-      pinX: pin.centerX,
-      pinY: pin.centerY,
-      updatedAt: stamp,
-    );
-
-    await LocalDb.instance.upsertStatus(status);
-    await LocalDb.instance.enqueueAction(
-      SyncQueueItem(
-        baseId: status.baseId,
-        actualId: status.actualId,
-        hasBattery: status.hasBattery,
-        batteryCapacity: status.batteryCapacity,
-        batteryTech: status.batteryTech,
-        hasModule: status.hasModule,
-        moduleSpec: status.moduleSpec,
-        isDeleted: true,
-        deletedAt: stamp,
-        comment: status.comment,
-        author: author,
-        photoLocalPath: '',
-        photoFileName: '',
-        photoTakenAt: stamp,
-        isOutOfBase: status.isOutOfBase,
-        hasRelocatedCoords: isRelocated,
-        coordsEntry: entry,
-        appendCoords: false,
-        addNewExcelRow: false,
-        pdfName: pin.pdfName,
-        pageIndex: pin.pageIndex,
-        pinX: pin.centerX,
-        pinY: pin.centerY,
-        createdAt: now.toIso8601String(),
-        synced: 0,
-      ),
-    );
-
+    if (!mounted) return;
     setState(() {
       _deleteMode = false;
       _lastHighlightedPinId = pin.id;
       _lastHighlightedId = pin.rawId;
     });
-    await _reloadAll();
-    GoogleSyncService.instance.flushOfflineQueue().then((_) {
-      if (mounted) _reloadAll();
-    }).catchError((e, st) {
-      GoogleSyncService.saveLastError('Background sync: $e\n$st');
-    });
+    await _openLampActionSheet(
+      pin,
+      initialDeleted: true,
+    );
   }
-
 
   Future<void> _handleLongPressOnPage(Offset localPosition, Size overlaySize, PdfPage page) async {
     final scaleX = page.width / overlaySize.width;
@@ -1632,6 +1547,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     String? prefilledScannedId,
     String? prefilledCoords,
     String? initialComment,
+    bool? initialDeleted,
     bool forceSaveCoords = false,
     bool appendCoordsMode = false,
     bool addNewExcelRowMode = false,
@@ -1641,6 +1557,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     String? activeScannedId = prefilledScannedId;
     String? activePrefilledCoords = prefilledCoords;
     String? activeComment = initialComment;
+    bool? activeInitialDeleted = initialDeleted;
     bool activeForceCoords = forceSaveCoords;
     bool activeAppendCoords = appendCoordsMode;
     bool activeAddNewRow = addNewExcelRowMode;
@@ -1661,6 +1578,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           prefilledScannedId: activeScannedId,
           prefilledCoords: activePrefilledCoords,
           initialComment: activeComment,
+          initialDeleted: activeInitialDeleted,
           pagePins: _pagePins,
           allStatuses: _statuses,
           forceSaveCoords: activeForceCoords,
@@ -1715,6 +1633,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         activeScannedId = null;
         activePrefilledCoords = null;
         activeComment = null;
+        activeInitialDeleted = null;
         activeForceCoords = false;
         activeAppendCoords = false;
         activeAddNewRow = false;

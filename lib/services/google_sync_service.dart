@@ -1947,25 +1947,64 @@ class GoogleSyncService {
       syncedCount++;
     }
 
+    final attemptTs = DateTime.now().toIso8601String();
+    bool batchOk = true;
+    String batchError = '';
+    int verifiedRanges = 0;
+
     if (batchUpdates.isNotEmpty) {
-      await sheetsApi.spreadsheets.values.batchUpdate(
-        sheets.BatchUpdateValuesRequest(
-          valueInputOption: 'USER_ENTERED',
-          data: batchUpdates,
-        ),
-        spreadsheetId,
+      try {
+        await sheetsApi.spreadsheets.values.batchUpdate(
+          sheets.BatchUpdateValuesRequest(
+            valueInputOption: 'USER_ENTERED',
+            data: batchUpdates,
+          ),
+          spreadsheetId,
+        );
+        final ranges = batchUpdates
+            .map((u) => u.range ?? '')
+            .where((r) => r.isNotEmpty)
+            .toSet()
+            .take(40)
+            .toList();
+        if (ranges.isNotEmpty) {
+          final readBack = await sheetsApi.spreadsheets.values.batchGet(
+            spreadsheetId,
+            $ranges: ranges,
+          );
+          final valueRanges = readBack.valueRanges ?? const [];
+          for (final vr in valueRanges) {
+            final vals = vr.values;
+            if (vals != null && vals.isNotEmpty) {
+              verifiedRanges++;
+            }
+          }
+        }
+      } catch (e) {
+        batchOk = false;
+        batchError = e.toString();
+      }
+    }
+
+    if (!batchOk) {
+      for (final qId in processedQueueIds) {
+        await LocalDb.instance.recordQueueAttemptError(qId, batchError, attemptTs);
+      }
+      final activeName = prefs.getString('base_excel_name') ?? 'Google Sheets';
+      throw Exception(
+        'Błąd zapisu/weryfikacji w arkuszu "$activeName" ($sheetTitle): $batchError',
       );
     }
 
     for (final qId in processedQueueIds) {
-      await LocalDb.instance.markQueueItemSynced(qId);
+      await LocalDb.instance.markQueueItemVerified(qId, attemptTs);
       final baseIdForQ = processedBaseIdByQueueId[qId];
       if (baseIdForQ != null && baseIdForQ.isNotEmpty) {
         final normKey = IdUtils.normalizeRaw(baseIdForQ);
         final oldIds = supersededIdsByBase[normKey];
         if (oldIds != null && oldIds.isNotEmpty) {
           for (final oldId in oldIds) {
-            await LocalDb.instance.markQueueItemSynced(oldId);
+            await LocalDb.instance.markQueueItemVerified(oldId, attemptTs);
           }
           oldIds.clear();
         }
@@ -1973,6 +2012,9 @@ class GoogleSyncService {
     }
 
     final activeName = prefs.getString('base_excel_name') ?? 'Google Sheets';
-    return 'Zsynchronizowano $syncedCount zmian bezpośrednio z arkuszem "$activeName" ($sheetTitle).';
+    final verifyNote = batchUpdates.isEmpty
+        ? ''
+        : ' (zweryfikowano odczytem $verifiedRanges/${batchUpdates.length} zakresów)';
+    return 'Zsynchronizowano $syncedCount zmian bezpośrednio z arkuszem "$activeName" ($sheetTitle)$verifyNote.';
   }
 }

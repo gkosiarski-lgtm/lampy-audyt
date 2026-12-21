@@ -86,6 +86,7 @@ class LampActionSheet extends StatefulWidget {
   final String? prefilledScannedId;
   final String? prefilledCoords;
   final String? initialComment;
+  final bool? initialDeleted;
   final List<LampPin> pagePins;
   final Map<String, LampStatus> allStatuses;
   final bool forceSaveCoords;
@@ -100,6 +101,7 @@ class LampActionSheet extends StatefulWidget {
     this.prefilledScannedId,
     this.prefilledCoords,
     this.initialComment,
+    this.initialDeleted,
     this.pagePins = const [],
     this.allStatuses = const {},
     this.forceSaveCoords = false,
@@ -428,7 +430,11 @@ class _LampActionSheetState extends State<LampActionSheet> {
         _modSpecCtrl.text = inferredMod;
       }
     }
-    _isDeleted = st?.isDeleted ?? false;
+    _isDeleted = widget.initialDeleted ?? (st?.isDeleted ?? false);
+    if (widget.initialDeleted == true) {
+      _clearDeletedCol = false;
+      _hasDirtyEdits = true;
+    }
     _isOutOfBase = (st?.isOutOfBase ?? false) || widget.addNewExcelRowMode;
     _hasRelocatedCoords = (st?.hasRelocatedCoords ?? false) ||
         widget.forceSaveCoords ||

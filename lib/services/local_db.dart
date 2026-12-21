@@ -24,7 +24,7 @@ class LocalDb {
     final path = join(dbPath, filePath);
     return await openDatabase(
       path,
-      version: 7,
+      version: 8,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
     );
@@ -64,6 +64,12 @@ class LocalDb {
         ), idl)
         WHERE idl = ''
       ''');
+    }
+    if (oldVersion < 8) {
+      await _addColumnIfMissing(db, 'sync_queue', 'attempts', 'INTEGER NOT NULL DEFAULT 0');
+      await _addColumnIfMissing(db, 'sync_queue', 'last_error', "TEXT NOT NULL DEFAULT ''");
+      await _addColumnIfMissing(db, 'sync_queue', 'last_attempt_at', "TEXT NOT NULL DEFAULT ''");
+      await _addColumnIfMissing(db, 'sync_queue', 'verified_at', "TEXT NOT NULL DEFAULT ''");
     }
     if (oldVersion < 5) {
       await _addColumnIfMissing(db, 'lamp_pins', 'pin_uid', 'TEXT');
@@ -673,6 +679,39 @@ class LocalDb {
   Future<void> markQueueItemSynced(int id) async {
     final db = await database;
     await db.update('sync_queue', {'synced': 1}, where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> markQueueItemVerified(int id, String verifiedAt) async {
+    final db = await database;
+    await db.update(
+      'sync_queue',
+      {'synced': 1, 'verified_at': verifiedAt, 'last_error': ''},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  Future<void> recordQueueAttemptError(int id, String error, String attemptAt) async {
+    final db = await database;
+    await db.rawUpdate(
+      '''
+      UPDATE sync_queue
+      SET attempts = COALESCE(attempts, 0) + 1,
+          last_error = ?,
+          last_attempt_at = ?
+      WHERE id = ?
+      ''',
+      [error.length > 500 ? error.substring(0, 500) : error, attemptAt, id],
+    );
+  }
+
+  Future<int> getFailedQueueCount() async {
+    final db = await database;
+    final res = await db.rawQuery(
+      "SELECT COUNT(*) AS cnt FROM sync_queue WHERE synced = 0 AND COALESCE(last_error, '') != ''",
+    );
+    if (res.isEmpty) return 0;
+    return (res.first['cnt'] as int?) ?? 0;
   }
 
   Future<void> markPinManualLock(int pinId, {int? movedAtMs, bool locked = true}) async {
