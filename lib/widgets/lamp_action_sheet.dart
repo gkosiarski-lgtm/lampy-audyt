@@ -117,6 +117,7 @@ class LampActionSheet extends StatefulWidget {
 }
 
 class _LampActionSheetState extends State<LampActionSheet> {
+  String? _savedIdl;
   late bool _addAsNewRecord;
   final _picker = ImagePicker();
 
@@ -1068,7 +1069,20 @@ class _LampActionSheetState extends State<LampActionSheet> {
 
       final bool addNewRow = _isOutOfBase;
 
+      final bool wantsNew = (addNewRow || widget.addNewExcelRowMode) && _addAsNewRecord;
+      final bool firstSave = _savedIdl == null;
+      var idl = _savedIdl ??
+          (wantsNew
+              ? (widget.pin.idl.startsWith('TMP-') ? widget.pin.idl : LocalDb.instance.allocateTempIdl())
+              : (widget.pin.idl.trim().isNotEmpty
+                  ? widget.pin.idl.trim()
+                  : (widget.existingStatus?.idl ?? '').trim()));
+      idl = LocalDb.idlAliases[idl] ?? idl;
+      _savedIdl = idl;
+      final bool separatePin = wantsNew && widget.pin.idl != idl;
+
       final status = LampStatus(
+        idl: idl,
         baseId: baseId,
         actualId: actualId,
         lampModel: lampModel,
@@ -1097,6 +1111,10 @@ class _LampActionSheetState extends State<LampActionSheet> {
 
       await LocalDb.instance.upsertStatus(status);
 
+      if (!separatePin && widget.pin.id != null && widget.pin.idl.isEmpty && idl.isNotEmpty) {
+        await LocalDb.instance.setPinIdl(widget.pin.id!, idl);
+      }
+
       if (!addNewRow && widget.pin.id != null && actualId.isNotEmpty) {
         await LocalDb.instance.updateSpecificPinCurrentId(widget.pin.id!, actualId);
       }
@@ -1105,10 +1123,10 @@ class _LampActionSheetState extends State<LampActionSheet> {
         final halfW = (widget.pin.x1 - widget.pin.x0).abs() / 2.0;
         final halfH = (widget.pin.y1 - widget.pin.y0).abs() / 2.0;
         final manualPin = LampPin(
-          id: addNewRow ? null : widget.pin.id,
+          id: separatePin ? null : widget.pin.id,
           pdfName: widget.pin.pdfName,
           pageIndex: widget.pin.pageIndex,
-          idl: (widget.existingStatus?.idl ?? '').trim(),
+          idl: idl,
           rawId: baseId,
           currentId: actualId,
           x0: targetX - halfW,
@@ -1119,27 +1137,10 @@ class _LampActionSheetState extends State<LampActionSheet> {
           pageHeight: widget.pin.pageHeight,
           isManualPin: true,
         );
-        if (addNewRow) {
-          await LocalDb.instance.insertNewManualPin(
-            LampPin(
-              id: null,
-              pdfName: manualPin.pdfName,
-              pageIndex: manualPin.pageIndex,
-              idl: manualPin.idl,
-              rawId: manualPin.rawId,
-              currentId: manualPin.currentId,
-              x0: manualPin.x0,
-              y0: manualPin.y0,
-              x1: manualPin.x1,
-              y1: manualPin.y1,
-              pageWidth: manualPin.pageWidth,
-              pageHeight: manualPin.pageHeight,
-              isManualPin: true,
-            ),
-          );
-        } else if (widget.pin.id != null) {
-          await LocalDb.instance.insertOrUpdateManualPin(manualPin);
+        if (!_appendCoords && !(separatePin && firstSave)) {
+          await LocalDb.instance.deleteManualPinsByIdl(idl);
         }
+        await LocalDb.instance.insertOrUpdateManualPin(manualPin);
       }
 
       final queueComment = [
@@ -1150,6 +1151,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
       ].where((e) => e.trim().isNotEmpty).join(' ');
 
       final queueItem = SyncQueueItem(
+        idl: idl,
         baseId: baseId,
         actualId: actualId,
         lampModel: lampModel,
@@ -1177,7 +1179,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
         isOutOfBase: _isOutOfBase,
         hasRelocatedCoords: _hasRelocatedCoords,
         coordsEntry: coordsEntry,
-        addNewExcelRow: (addNewRow || widget.addNewExcelRowMode) && _addAsNewRecord,
+        addNewExcelRow: wantsNew,
         appendCoords: _appendCoords,
         createdAt: now.toIso8601String(),
       );
@@ -1186,6 +1188,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
         await LocalDb.instance.cancelPendingCoordUpdatesForLamp(
           baseId,
           pdfName: widget.pin.pdfName,
+          idl: idl,
         );
       }
       await LocalDb.instance.enqueueAction(queueItem);
@@ -1510,7 +1513,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
       bgColor = const Color(0xFFE8F5E9);
       borderColor = const Color(0xFF2E7D32);
       textColor = const Color(0xFF1B5E20);
-      suffix = '';
+      suffix = '_U';
     } else {
       bgColor = const Color(0xFFE3F2FD);
       borderColor = const Color(0xFF1565C0);

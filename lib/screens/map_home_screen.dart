@@ -203,6 +203,17 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       final normRaw = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
       final normCur = IdUtils.normalizeRaw(pin.currentId).toLowerCase();
 
+      // Pinezka z IDL dostaje wyłącznie status tego IDL.
+      if (pin.idl.trim().isNotEmpty) {
+        for (final st in allStatuses) {
+          if (st.idl.trim() == pin.idl.trim()) {
+            cache[_pinKey(pin)] = st;
+            break;
+          }
+        }
+        continue;
+      }
+
       final List<LampStatus> baseMatches = [
         ...?byBaseId[normRaw],
         if (normCur.isNotEmpty && normCur != normRaw) ...?byBaseId[normCur],
@@ -267,6 +278,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
   LampStatus? _resolveStatusForPin(LampPin pin) {
     final cached = _pinStatusCache[_pinKey(pin)];
     if (cached != null) return cached;
+    if (pin.idl.trim().isNotEmpty) return _statuses['idl:${pin.idl.trim().toLowerCase()}'];
     if (pin.isManualPin && pin.rawId.toLowerCase().startsWith('brak-nowa')) {
       return null;
     }
@@ -395,6 +407,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
             pin.id != null &&
             existing.id != null &&
             pin.id != existing.id;
+        final bool otherIdl =
+            pin.idl.isNotEmpty && existing.idl.isNotEmpty && pin.idl != existing.idl;
+        if (otherIdl) continue;
         if (sameId && dist < 45.0 && !bothDistinctManual) {
           matchedIdx = i;
           break;
@@ -917,6 +932,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       final mergedCoords = GoogleSyncService.mergeCoordEntries(existing?.coordsRaw ?? '', entry);
 
       final st = LampStatus(
+        idl: existing?.idl ?? '',
         baseId: baseId,
         actualId: existing?.actualId ?? '',
         hasBattery: existing?.hasBattery ?? false,
@@ -943,6 +959,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
       await LocalDb.instance.enqueueAction(
         SyncQueueItem(
+          idl: st.idl,
           baseId: baseId,
           actualId: st.actualId,
           hasBattery: st.hasBattery,
@@ -1059,6 +1076,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           );
           await LocalDb.instance.upsertStatus(
             LampStatus(
+              idl: existingSt.idl,
               baseId: existingSt.baseId,
               actualId: existingSt.actualId,
               lampModel: existingSt.lampModel,
@@ -1090,6 +1108,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         final author = prefs.getString('author_name') ?? '';
         await LocalDb.instance.enqueueAction(
           SyncQueueItem(
+            idl: existingSt?.idl ?? '',
             baseId: baseIdClean,
             actualId: existingSt?.actualId ?? '',
             lampModel: existingSt?.lampModel ?? '',
@@ -1169,11 +1188,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           await LocalDb.instance.cancelPendingCoordUpdatesForLamp(
             baseIdClean,
             pdfName: hitPin.pdfName,
+            idl: existingSt?.idl ?? hitPin.idl,
           );
           await LocalDb.instance.deleteLampCompletely(
             baseId: baseIdClean,
             rawId: hitPin.rawId,
             pinId: hitPin.id,
+            idl: existingSt?.idl ?? hitPin.idl,
           );
           await LocalDb.instance.enqueueAction(
             SyncQueueItem(
@@ -1929,7 +1950,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
                 s.baseId.toLowerCase() == formattedId.toLowerCase() ||
                 s.actualId.toLowerCase() == formattedId.toLowerCase()).firstOrNull)
         : null;
-    final resolvedIdl = forceNewRow ? '' : (existingStatus?.idl ?? '');
+    final resolvedIdl =
+        forceNewRow ? LocalDb.instance.allocateTempIdl() : (existingStatus?.idl ?? '');
     final newPin = LampPin(
       pdfName: _selectedPdf,
       pageIndex: pageIndex,
@@ -2727,7 +2749,8 @@ class _PinsOverlayPainter extends CustomPainter {
       final key =
           '${pin.id ?? -1}|${pin.rawId.toLowerCase()}|${pin.centerX.toStringAsFixed(1)}|${pin.centerY.toStringAsFixed(1)}';
       final st = pinStatusCache[key] ??
-          (pin.isManualPin && pin.rawId.toLowerCase().startsWith('brak-nowa')
+          (pin.idl.trim().isNotEmpty ||
+                  (pin.isManualPin && pin.rawId.toLowerCase().startsWith('brak-nowa'))
               ? null
               : (statuses[pin.rawId.toLowerCase()] ??
                   (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null)));
@@ -2898,7 +2921,7 @@ class _PinsOverlayPainter extends CustomPainter {
         borderColor = isActiveDup
             ? const Color(0xFFFF6D00)
             : (isDupMember ? const Color(0xFFF9A825) : const Color(0xFF2E7D32));
-        suffix = '';
+        suffix = (st != null && _hasNonAuditComment(st.comment)) ? '_U' : '';
         textColor = Colors.black;
       }
 

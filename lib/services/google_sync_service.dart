@@ -1309,6 +1309,10 @@ class GoogleSyncService {
 
       await LocalDb.instance.upsertStatus(status);
 
+      if (!isDeleted && parsedCoordsList.isNotEmpty) {
+        await LocalDb.instance.deleteManualPinsByIdl(effectiveIdl);
+      }
+
       if (!isDeleted) for (final pt in parsedCoordsList) {
         final targetPdf = drawingName.isNotEmpty
             ? drawingName
@@ -1429,6 +1433,7 @@ class GoogleSyncService {
               baseId: p.rawId,
               rawId: p.rawId,
               pinId: p.id,
+              idl: p.idl,
             );
             removedByIdl++;
           }
@@ -1654,6 +1659,7 @@ class GoogleSyncService {
     final allPins = await LocalDb.instance.getAllPins();
 
     int syncedCount = 0;
+    final Map<String, String> tmpToReal = {};
     final List<int> processedQueueIds = [];
     final List<sheets.ValueRange> batchUpdates = [];
 
@@ -1788,8 +1794,10 @@ class GoogleSyncService {
           .where((pin) => IdUtils.normalizeRaw(pin.rawId) == normBase)
           .length;
 
+      // Tymczasowy IDL oznacza nową oprawę: zawsze osobny wiersz.
+      final bool isTmpIdl = cleanItemIdl.startsWith('tmp-');
       int targetRow = -1;
-      if (item.addNewExcelRow) {
+      if (item.addNewExcelRow || isTmpIdl) {
         targetRow = _findNextInsertRow(rows, cols);
         final lowerBase = baseId.trim().toLowerCase();
         final isNewLampMarker = baseId.isEmpty ||
@@ -1856,6 +1864,19 @@ class GoogleSyncService {
       }
 
       final rowBuf = ensureRowBuffer(targetRow);
+      if (isTmpIdl && cols.idl != -1) {
+        var realIdl = _cellStr(rowBuf, cols.idl).trim();
+        if (realIdl.isEmpty) {
+          var maxIdl = 0;
+          for (final r in rows.skip(1)) {
+            final n = int.tryParse(_cellStr(r, cols.idl).trim()) ?? 0;
+            if (n > maxIdl) maxIdl = n;
+          }
+          realIdl = '${maxIdl + 1}';
+          writeCell(cols.idl, targetRow, realIdl);
+        }
+        tmpToReal[item.idl.trim()] = realIdl;
+      }
       final existingOld = cols.oldNumber != -1 ? _cellStr(rowBuf, cols.oldNumber) : '';
       if (actualId.isNotEmpty && IdUtils.normalizeRaw(actualId) != IdUtils.normalizeRaw(existingOld)) {
         writeCell(cols.actualNumber, targetRow, actualId);
@@ -2040,7 +2061,7 @@ class GoogleSyncService {
           item.pinY ?? 0.0,
         );
         writeCell(cols.pdfCoords, targetRow, nextCoords);
-        final existingLocal = await LocalDb.instance.getStatusByIdl(baseId);
+        final existingLocal = await LocalDb.instance.getStatusByIdl(tmpToReal[item.idl.trim()] ?? item.idl);
         if (existingLocal != null) {
           final remainingPts = parseAllPdfCoords(nextCoords);
           final firstPt = remainingPts.isNotEmpty ? remainingPts.first : null;
@@ -2148,6 +2169,10 @@ class GoogleSyncService {
       throw Exception(
         'Błąd zapisu/weryfikacji w arkuszu "$activeName" ($sheetTitle): $batchError',
       );
+    }
+
+    for (final e in tmpToReal.entries) {
+      await LocalDb.instance.remapIdl(e.key, e.value);
     }
 
     for (final qId in processedQueueIds) {

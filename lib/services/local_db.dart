@@ -91,7 +91,64 @@ class LocalDb {
   Future<void> _onOpenDB(Database db) async {
     await _ensureSyncQueueDiagnosticsColumns(db);
     await _addColumnIfMissing(db, 'lamp_pins', 'idl', "TEXT NOT NULL DEFAULT ''");
+    await _ensureStatusKey(db);
     await _ensureIndexes(db);
+  }
+
+  /// Klucz statusu: IDL, a dla wpisów bez IDL numer bazowy.
+  static String statusKey(String idl, String baseId) => idl.trim().isNotEmpty
+      ? idl.trim().toLowerCase()
+      : 'id:${baseId.trim().toLowerCase()}';
+
+  /// Przebudowuje lamp_statuses: kluczem głównym staje się skey zamiast base_id.
+  Future<void> _ensureStatusKey(Database db) async {
+    final info = await db.rawQuery('PRAGMA table_info(lamp_statuses)');
+    if (info.any((r) => r['name'] == 'skey')) return;
+    final def = await db.rawQuery(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'lamp_statuses'");
+    final oldSql = def.first['sql'] as String;
+    final newSql = oldSql
+        .replaceFirst('lamp_statuses', 'lamp_statuses_new')
+        .replaceFirst(RegExp(r'base_id\s+TEXT\s+PRIMARY\s+KEY'),
+            'base_id TEXT, skey TEXT PRIMARY KEY');
+    if (!newSql.contains('skey')) throw StateError('Nieznany schemat lamp_statuses');
+    final cols = info.map((r) => r['name'] as String).join(', ');
+    await db.transaction((txn) async {
+      await txn.execute(newSql);
+      await txn.execute('''
+        INSERT OR REPLACE INTO lamp_statuses_new ($cols, skey)
+        SELECT $cols, CASE WHEN TRIM(COALESCE(idl, '')) != ''
+          THEN LOWER(TRIM(idl)) ELSE 'id:' || LOWER(TRIM(base_id)) END
+        FROM lamp_statuses
+      ''');
+      await txn.execute('DROP TABLE lamp_statuses');
+      await txn.execute('ALTER TABLE lamp_statuses_new RENAME TO lamp_statuses');
+    });
+  }
+
+  // Tymczasowe IDL zamienione na numery z arkusza (do restartu aplikacji).
+  static final Map<String, String> idlAliases = {};
+
+  Future<void> remapIdl(String tmp, String real) async {
+    final db = await database;
+    idlAliases[tmp] = real;
+    await db.transaction((txn) async {
+      await txn.update('lamp_statuses', {'idl': real, 'skey': statusKey(real, '')},
+          where: 'idl = ?', whereArgs: [tmp], conflictAlgorithm: ConflictAlgorithm.replace);
+      await txn.update('lamp_pins', {'idl': real}, where: 'idl = ?', whereArgs: [tmp]);
+      await txn.update('sync_queue', {'idl': real}, where: 'idl = ?', whereArgs: [tmp]);
+    });
+  }
+
+  Future<void> setPinIdl(int pinId, String idl) async {
+    final db = await database;
+    await db.update('lamp_pins', {'idl': idl}, where: 'id = ?', whereArgs: [pinId]);
+  }
+
+  Future<void> deleteManualPinsByIdl(String idl) async {
+    if (idl.trim().isEmpty) return;
+    final db = await database;
+    await db.delete('lamp_pins', where: 'idl = ? AND is_manual_pin = 1', whereArgs: [idl.trim()]);
   }
 
   Future<void> _ensureIndexes(Database db) async {
@@ -268,25 +325,38 @@ class LocalDb {
         return;
       }
     }
+    // Ręczna pinezka należy do jednego IDL. Nigdy nie przejmujemy pinezki innego IDL.
+    final idl = pin.idl.trim();
     final isNewPlaceholder = pin.rawId.trim().toLowerCase().startsWith('brak-nowa');
-    final existing = isNewPlaceholder
-        ? <Map<String, Object?>>[]
-        : await db.query(
-            'lamp_pins',
-            where: 'pdf_name = ? AND page_index = ? AND is_manual_pin = 1 AND (LOWER(raw_id) = ? OR LOWER(current_id) = ?)',
-            whereArgs: [pin.pdfName, pin.pageIndex, pin.rawId.toLowerCase(), pin.rawId.toLowerCase()],
-            orderBy: 'id ASC',
-            limit: 1,
-          );
-    if (existing.isEmpty) {
+    final rows = await db.query(
+      'lamp_pins',
+      where: 'pdf_name = ? AND page_index = ? AND is_manual_pin = 1',
+      whereArgs: [pin.pdfName, pin.pageIndex],
+      orderBy: 'id ASC',
+    );
+    int? matchId;
+    for (final r in rows) {
+      final old = LampPin.fromMap(r);
+      final sameNumber = !isNewPlaceholder &&
+          (old.rawId.toLowerCase() == pin.rawId.toLowerCase() ||
+              old.currentId.toLowerCase() == pin.rawId.toLowerCase());
+      final near = sqrt(pow(old.centerX - pin.centerX, 2) + pow(old.centerY - pin.centerY, 2)) < 10.0;
+      final match = idl.isEmpty
+          ? sameNumber && old.idl.trim().isEmpty
+          : near && (old.idl.trim() == idl || (old.idl.trim().isEmpty && sameNumber));
+      if (match) {
+        matchId = old.id;
+        break;
+      }
+    }
+    if (matchId == null) {
       await db.insert('lamp_pins', pin.toMap());
     } else {
-      final firstId = existing.first['id'] as int;
       await db.update(
         'lamp_pins',
-        pin.copyWith(id: firstId, isManualPin: true).toMap(),
+        pin.copyWith(id: matchId, isManualPin: true).toMap(),
         where: 'id = ?',
-        whereArgs: [firstId],
+        whereArgs: [matchId],
       );
     }
   }
@@ -295,8 +365,30 @@ class LocalDb {
     required String baseId,
     required String rawId,
     int? pinId,
+    String idl = '',
   }) async {
     final db = await database;
+    final cleanIdl = idl.trim();
+    if (cleanIdl.isNotEmpty) {
+      // Gdy ten sam numer ma też inny IDL, usuwamy wyłącznie wskazaną oprawę.
+      final target = IdUtils.normalizeRaw(baseId);
+      final others = await db.query('lamp_statuses', columns: ['idl', 'base_id', 'actual_id']);
+      final shared = others.any((r) =>
+          (r['idl']?.toString() ?? '').trim() != cleanIdl &&
+          (IdUtils.normalizeRaw(r['base_id']?.toString()) == target ||
+              IdUtils.normalizeRaw(r['actual_id']?.toString()) == target));
+      if (shared) {
+        await db.transaction((txn) async {
+          if (pinId != null) {
+            await txn.delete('lamp_pins', where: 'id = ?', whereArgs: [pinId]);
+          }
+          for (final t in ['lamp_pins', 'lamp_statuses', 'sync_queue']) {
+            await txn.delete(t, where: 'idl = ?', whereArgs: [cleanIdl]);
+          }
+        });
+        return;
+      }
+    }
     final cleanBase = baseId.trim().toLowerCase();
     final cleanRaw = rawId.trim().toLowerCase();
     await db.transaction((txn) async {
@@ -639,9 +731,14 @@ class LocalDb {
   // --- STATUSES ---
   Future<void> upsertStatus(LampStatus status) async {
     final db = await database;
+    // Wpis z IDL zastępuje dawny wpis tego numeru zapisany bez IDL.
+    if (status.idl.trim().isNotEmpty) {
+      await db.delete('lamp_statuses',
+          where: 'skey = ?', whereArgs: [statusKey('', status.baseId)]);
+    }
     await db.insert(
       'lamp_statuses',
-      status.toMap(),
+      {...status.toMap(), 'skey': statusKey(status.idl, status.baseId)},
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
   }
@@ -683,12 +780,14 @@ class LocalDb {
           : (cleanActual.isNotEmpty
               ? "synced = 0 AND (LOWER(TRIM(COALESCE(actual_id, ''))) = ? OR LOWER(TRIM(base_id)) = ?)"
               : "synced = 0 AND LOWER(TRIM(base_id)) = ?");
+      // Wpis bez IDL nie może dołączyć do wpisu konkretnej oprawy.
+      final guard = cleanIdl.isNotEmpty ? '' : " AND COALESCE(idl, '') = ''";
       final whereArgs = cleanIdl.isNotEmpty
           ? [cleanIdl]
           : (cleanActual.isNotEmpty ? [cleanActual, cleanBase] : [cleanBase]);
       final existing = await db.query(
         'sync_queue',
-        where: whereClause,
+        where: '($whereClause)$guard',
         whereArgs: whereArgs,
         orderBy: 'id DESC',
         limit: 1,
@@ -749,7 +848,7 @@ class LocalDb {
     return (res.first['cnt'] as int?) ?? 0;
   }
 
-  Future<void> cancelPendingCoordUpdatesForLamp(String baseId, {String? pdfName}) async {
+  Future<void> cancelPendingCoordUpdatesForLamp(String baseId, {String? pdfName, String idl = ''}) async {
     final db = await database;
     final normTarget = IdUtils.normalizeRaw(baseId).toLowerCase();
     if (normTarget.isEmpty) return;
@@ -759,6 +858,8 @@ class LocalDb {
       final id = r['id'] as int?;
       if (id == null) continue;
       final qBase = (r['base_id'] ?? '').toString();
+      final qIdl = (r['idl'] ?? '').toString().trim();
+      if (idl.isNotEmpty && qIdl.isNotEmpty && qIdl != idl) continue;
       if (IdUtils.normalizeRaw(qBase).toLowerCase() != normTarget) continue;
       final comment = (r['comment'] ?? '').toString();
       if (comment.trim().startsWith('__CLEAR_COORD__:')) continue;
