@@ -372,7 +372,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
     _batCapCtrl = TextEditingController(text: st?.batteryCapacity ?? '');
     _batTechCtrl = TextEditingController(text: st?.batteryTech ?? '');
     _modSpecCtrl = TextEditingController(text: st?.moduleSpec ?? '');
-    _commentCtrl = TextEditingController(text: widget.initialComment ?? (st?.notes ?? ''));
+    _commentCtrl = TextEditingController(text: widget.initialComment ?? (st?.comment ?? ''));
 
     final initialCoords = (widget.prefilledCoords ?? '').trim().isNotEmpty
         ? widget.prefilledCoords!.trim()
@@ -387,8 +387,8 @@ class _LampActionSheetState extends State<LampActionSheet> {
     _appendCoords = widget.appendCoordsMode;
     _isSavedInDb = st != null;
 
-    _existingPhotoUrl = st?.photoUrl;
-    _existingModulePhotoUrl = st?.modulePhotoUrl;
+    _existingPhotoUrl = st?.photoDriveUrl;
+    _existingModulePhotoUrl = st?.modulePhotoDriveUrl;
 
     _currentIdCtrl.addListener(_onTextChanged);
     _modelCtrl.addListener(_onTextChanged);
