@@ -1640,9 +1640,13 @@ class GoogleSyncService {
       int targetRow = -1;
       if (item.addNewExcelRow) {
         targetRow = _findNextInsertRow(rows, cols);
-        final safeOldLabel = (baseId.isEmpty || baseId.toLowerCase() == actualId.toLowerCase())
-            ? 'brak-nowa oprawa'
-            : baseId;
+        final lowerBase = baseId.trim().toLowerCase();
+        final isNewLampMarker = baseId.isEmpty ||
+            lowerBase == actualId.trim().toLowerCase() ||
+            lowerBase.startsWith('brak-nowa') ||
+            lowerBase.contains('br-ak-n0wa') ||
+            lowerBase.contains('nowa-opra');
+        final safeOldLabel = isNewLampMarker ? 'brak-nowa oprawa' : baseId;
         writeCell(cols.oldNumber, targetRow, safeOldLabel);
         if (actualId.isNotEmpty) {
           writeCell(cols.actualNumber, targetRow, actualId);
