@@ -234,10 +234,29 @@ class LocalDb {
 
   Future<void> insertOrUpdateManualPin(LampPin pin) async {
     final db = await database;
+    if (pin.id != null) {
+      final byId = await db.query(
+        'lamp_pins',
+        where: 'id = ? AND is_manual_pin = 1',
+        whereArgs: [pin.id],
+        limit: 1,
+      );
+      if (byId.isNotEmpty) {
+        await db.update(
+          'lamp_pins',
+          pin.copyWith(id: pin.id, isManualPin: true).toMap(),
+          where: 'id = ?',
+          whereArgs: [pin.id],
+        );
+        return;
+      }
+    }
     final existing = await db.query(
       'lamp_pins',
       where: 'pdf_name = ? AND page_index = ? AND is_manual_pin = 1 AND (LOWER(raw_id) = ? OR LOWER(current_id) = ?)',
       whereArgs: [pin.pdfName, pin.pageIndex, pin.rawId.toLowerCase(), pin.rawId.toLowerCase()],
+      orderBy: 'id ASC',
+      limit: 1,
     );
     if (existing.isEmpty) {
       await db.insert('lamp_pins', pin.toMap());
