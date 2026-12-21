@@ -27,6 +27,7 @@ class LocalDb {
       version: 8,
       onCreate: _createDB,
       onUpgrade: _upgradeDB,
+      onOpen: _onOpenDB,
     );
   }
 
@@ -85,6 +86,18 @@ class LocalDb {
       await _addColumnIfMissing(db, 'sync_queue', 'pin_uid', 'TEXT');
       await _addColumnIfMissing(db, 'sync_queue', 'op_type', 'TEXT');
     }
+  }
+
+  Future<void> _onOpenDB(Database db) async {
+    await _ensureSyncQueueDiagnosticsColumns(db);
+    await _addColumnIfMissing(db, 'lamp_pins', 'idl', "TEXT NOT NULL DEFAULT ''");
+  }
+
+  Future<void> _ensureSyncQueueDiagnosticsColumns(Database db) async {
+    await _addColumnIfMissing(db, 'sync_queue', 'attempts', 'INTEGER NOT NULL DEFAULT 0');
+    await _addColumnIfMissing(db, 'sync_queue', 'last_error', "TEXT NOT NULL DEFAULT ''");
+    await _addColumnIfMissing(db, 'sync_queue', 'last_attempt_at', "TEXT NOT NULL DEFAULT ''");
+    await _addColumnIfMissing(db, 'sync_queue', 'verified_at', "TEXT NOT NULL DEFAULT ''");
   }
 
   Future<void> _addColumnIfMissing(Database db, String table, String column, String type) async {
@@ -683,26 +696,64 @@ class LocalDb {
 
   Future<void> markQueueItemVerified(int id, String verifiedAt) async {
     final db = await database;
-    await db.update(
-      'sync_queue',
-      {'synced': 1, 'verified_at': verifiedAt, 'last_error': ''},
-      where: 'id = ?',
-      whereArgs: [id],
-    );
+    try {
+      await db.update(
+        'sync_queue',
+        {'synced': 1, 'verified_at': verifiedAt, 'last_error': ''},
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+    } catch (_) {
+      try {
+        await _ensureSyncQueueDiagnosticsColumns(db);
+        await db.update(
+          'sync_queue',
+          {'synced': 1, 'verified_at': verifiedAt, 'last_error': ''},
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+      } catch (_) {
+        await db.update(
+          'sync_queue',
+          {'synced': 1},
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+      }
+    }
   }
 
   Future<void> recordQueueAttemptError(int id, String error, String attemptAt) async {
     final db = await database;
-    await db.rawUpdate(
-      '''
-      UPDATE sync_queue
-      SET attempts = COALESCE(attempts, 0) + 1,
-          last_error = ?,
-          last_attempt_at = ?
-      WHERE id = ?
-      ''',
-      [error.length > 500 ? error.substring(0, 500) : error, attemptAt, id],
-    );
+    final trimmedErr = error.length > 500 ? error.substring(0, 500) : error;
+    try {
+      await db.rawUpdate(
+        '''
+        UPDATE sync_queue
+        SET attempts = COALESCE(attempts, 0) + 1,
+            last_error = ?,
+            last_attempt_at = ?
+        WHERE id = ?
+        ''',
+        [trimmedErr, attemptAt, id],
+      );
+    } catch (_) {
+      try {
+        await _ensureSyncQueueDiagnosticsColumns(db);
+        await db.rawUpdate(
+          '''
+          UPDATE sync_queue
+          SET attempts = COALESCE(attempts, 0) + 1,
+              last_error = ?,
+              last_attempt_at = ?
+          WHERE id = ?
+          ''',
+          [trimmedErr, attemptAt, id],
+        );
+      } catch (_) {
+        // Nie blokuj kolejki, jeśli schemat bazy na urządzeniu nie przyjmuje kolumn diagnostycznych.
+      }
+    }
   }
 
   Future<int> getFailedQueueCount() async {
