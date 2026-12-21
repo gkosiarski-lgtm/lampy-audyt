@@ -1336,27 +1336,105 @@ class GoogleSyncService {
 
     await saveSheetRowCounts(sheetRowCountsByNormId);
 
-    // Uzgodnienie z arkuszem (źródło prawdy): usuń osierocone pineski powiązane z IDL,
-    // których nie ma już w arkuszu (bezpiecznik: tylko gdy arkusz ma wiersze i zmapowane kolumny).
-    if (rows.length > 1 && cols.idl != -1 && importedCount > 0) {
+    // Uzgodnienie z arkuszem (źródło prawdy) — v74:
+    // 1. Pineski z IDL spoza arkusza -> kasuj.
+    // 2. Pineski bez IDL z indeksacji PDF (nie-ręczne), których numeru nie ma w arkuszu -> kasuj.
+    // 3. Pineski ręczne bez IDL, które nie mają oczekującego wpisu w sync_queue -> kasuj.
+    // 4. Zapisz podsumowanie do SharedPreferences ('last_conflict_diag').
+    if (rows.length > 1 && importedCount > 0) {
       final activeIdls = <String>{};
-      for (int r = 1; r < rows.length; r++) {
-        final idlVal = _cellStr(rows[r], cols.idl).trim().toLowerCase();
-        if (idlVal.isNotEmpty) activeIdls.add(idlVal);
+      final activeNormIds = <String>{};
+      if (cols.idl != -1) {
+        for (int r = 1; r < rows.length; r++) {
+          final idlVal = _cellStr(rows[r], cols.idl).trim().toLowerCase();
+          if (idlVal.isNotEmpty) activeIdls.add(idlVal);
+        }
       }
-      if (activeIdls.isNotEmpty) {
-        final pinsNow = await LocalDb.instance.getAllPins();
-        for (final p in pinsNow) {
-          final pIdl = p.idl.trim().toLowerCase();
-          if (p.id != null && pIdl.isNotEmpty && !activeIdls.contains(pIdl)) {
+      for (final k in sheetRowCountsByNormId.keys) {
+        if (k.isNotEmpty) activeNormIds.add(k.toLowerCase());
+      }
+
+      final db = await LocalDb.instance.database;
+      final pendingRows = await db.query(
+        'sync_queue',
+        columns: ['idl', 'base_id', 'actual_id'],
+        where: 'synced = 0',
+      );
+      final pendingIdls = <String>{};
+      final pendingNormIds = <String>{};
+      for (final pr in pendingRows) {
+        final pIdl = (pr['idl'] as String? ?? '').trim().toLowerCase();
+        if (pIdl.isNotEmpty) pendingIdls.add(pIdl);
+        for (final col in ['base_id', 'actual_id']) {
+          final v = (pr[col] as String? ?? '').trim();
+          if (v.isNotEmpty) {
+            pendingNormIds.add(IdUtils.normalizeRaw(v).toLowerCase());
+          }
+        }
+      }
+
+      final pinsNow = await LocalDb.instance.getAllPins();
+      int removedByIdl = 0;
+      int removedPdfNoIdl = 0;
+      int removedManualNoIdl = 0;
+      int skippedPending = 0;
+
+      for (final p in pinsNow) {
+        if (p.id == null) continue;
+        final pIdl = p.idl.trim().toLowerCase();
+        final rawNorm = IdUtils.normalizeRaw(p.rawId).toLowerCase();
+        final curNorm = IdUtils.normalizeRaw(p.currentId).toLowerCase();
+        final isPending = (pIdl.isNotEmpty && pendingIdls.contains(pIdl)) ||
+            (rawNorm.isNotEmpty && pendingNormIds.contains(rawNorm)) ||
+            (curNorm.isNotEmpty && pendingNormIds.contains(curNorm));
+        if (isPending) {
+          skippedPending++;
+          continue;
+        }
+
+        if (pIdl.isNotEmpty && cols.idl != -1 && activeIdls.isNotEmpty) {
+          if (!activeIdls.contains(pIdl)) {
             await LocalDb.instance.deleteLampCompletely(
               baseId: p.rawId,
               rawId: p.rawId,
               pinId: p.id,
             );
+            removedByIdl++;
+          }
+          continue;
+        }
+
+        // Brak IDL
+        final matchesSheet = (rawNorm.isNotEmpty && activeNormIds.contains(rawNorm)) ||
+            (curNorm.isNotEmpty && activeNormIds.contains(curNorm));
+        if (!p.isManualPin) {
+          if (!matchesSheet) {
+            await LocalDb.instance.deleteLampCompletely(
+              baseId: p.rawId,
+              rawId: p.rawId,
+              pinId: p.id,
+            );
+            removedPdfNoIdl++;
+          }
+        } else {
+          // Pineska ręczna bez IDL i bez wpisu w sync_queue
+          if (!matchesSheet) {
+            await LocalDb.instance.deleteLampCompletely(
+              baseId: p.rawId,
+              rawId: p.rawId,
+              pinId: p.id,
+            );
+            removedManualNoIdl++;
           }
         }
       }
+
+      final diagSummary = [
+        'reconcile v74 sheet="$sheetTitle" rows=${rows.length - 1} imported=$importedCount',
+        'activeIdls=${activeIdls.length} activeNormIds=${activeNormIds.length}',
+        'removedByIdl=$removedByIdl removedPdfNoIdl=$removedPdfNoIdl removedManualNoIdl=$removedManualNoIdl skippedPending=$skippedPending',
+      ].join('\n');
+      await prefs.setString('last_conflict_diag', diagSummary);
     }
 
     final activeName = prefs.getString('base_excel_name') ?? 'Google Sheets';
