@@ -682,6 +682,12 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       setState(() {
         _conflictPins = allMatches;
         _conflictQueryId = queryLabel;
+        unawaited(SharedPreferences.getInstance().then((prefs) {
+          final summary = allMatches
+              .map((p) => 'id=${p.id} pdf=${p.pdfName} p=${p.pageIndex} raw=${p.rawId} cur=${p.currentId} idl=${p.idl} (${p.centerX.toStringAsFixed(1)},${p.centerY.toStringAsFixed(1)})')
+              .join('\n');
+          prefs.setString('last_conflict_diag', 'query=$queryLabel sheetCount=$sheetCount\n$summary');
+        }));
         _conflictIndex = 0;
         _conflictSheetCount = sheetCount;
         _lastHighlightedPinId = first.id;

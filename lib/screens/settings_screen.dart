@@ -853,6 +853,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         value: _diagEnabled,
                         onChanged: _busy ? null : _toggleDiagMode,
                       ),
+                      const SizedBox(height: 6),
+                      OutlinedButton.icon(
+                        onPressed: _busy
+                            ? null
+                            : () async {
+                                final prefs = await SharedPreferences.getInstance();
+                                final diag = prefs.getString('last_conflict_diag')?.trim() ?? '';
+                                final text = diag.isNotEmpty
+                                    ? diag
+                                    : (_lastErrorLog.isNotEmpty ? _lastErrorLog : 'Brak zapisanego logu diagnostycznego.');
+                                await Clipboard.setData(ClipboardData(text: text));
+                                if (!mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('Skopiowano log diagnostyczny do schowka.')),
+                                );
+                              },
+                        icon: const Icon(Icons.copy_all_outlined, size: 18),
+                        label: const Text('Kopiuj log diagnostyczny'),
+                      ),
                       const Divider(height: 16),
                       const Align(
                         alignment: Alignment.centerLeft,
