@@ -1439,10 +1439,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         preferredPdf: _selectedPdf,
         preferredPage: _selectedPage,
       );
-      final now = DateTime.now();
-      final stamp = DateFormat('yyyy-MM-dd HH:mm').format(now);
-      final prefs = await SharedPreferences.getInstance();
-      final author = prefs.getString('author_name') ?? '';
+
 
       final existingOldSt = oldPin != null ? _resolveStatusForPin(oldPin) : null;
       final newId = oldPin != null ? IdUtils.formatMacId(oldPin.rawId, mask: _lampMask) : targetId;
@@ -1862,6 +1859,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         }
         if (mode == 'same_idl') {
           forceNewRow = false;
+          initialComment = initialComment ?? 'drugi rzut na planie';
         } else {
           forceNewRow = true;
           initialComment = 'powtórzony numer na planie - duplikat';
@@ -1896,11 +1894,19 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     String? initialComment,
   }) async {
     final effectiveRawId = forceNewRow ? 'brak-nowa oprawa' : formattedId;
+    final existingStatus = !forceNewRow
+        ? (_statuses[formattedId] ??
+            _statuses.values.where((s) =>
+                s.baseId.toLowerCase() == formattedId.toLowerCase() ||
+                s.actualId.toLowerCase() == formattedId.toLowerCase()).firstOrNull)
+        : null;
+    final resolvedIdl = forceNewRow ? '' : (existingStatus?.idl ?? '');
     final newPin = LampPin(
       pdfName: _selectedPdf,
       pageIndex: pageIndex,
       rawId: effectiveRawId,
       currentId: formattedId,
+      idl: resolvedIdl,
       x0: tapX - 18,
       y0: tapY - 10,
       x1: tapX + 18,
@@ -1910,9 +1916,27 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       isManualPin: true,
     );
 
+    if (!forceNewRow) {
+      await LocalDb.instance.insertNewManualPin(newPin);
+      final refreshedStatuses = await LocalDb.instance.getAllStatusesMap();
+      final updatedPins = _deduplicatePins(
+        await LocalDb.instance.getPinsForPage(_selectedPdf, pageIndex),
+        statuses: refreshedStatuses.values.toList(),
+      );
+      if (!mounted) return;
+      setState(() {
+        _statuses = refreshedStatuses;
+        _pagePins = updatedPins;
+        _pinStatusCache = _buildPinStatusCache(updatedPins, refreshedStatuses.values.toList());
+        _lastHighlightedId = formattedId;
+      });
+    }
+
+    final pickedCoords = GoogleSyncService.formatShortCoordEntry(_selectedPdf, tapX, tapY);
     await _openLampActionSheet(
       newPin,
       prefilledScannedId: formattedId,
+      prefilledCoords: pickedCoords,
       initialComment: initialComment,
       forceSaveCoords: true,
       appendCoordsMode: !forceNewRow,
