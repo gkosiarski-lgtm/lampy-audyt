@@ -205,6 +205,7 @@ class LampStatus {
       };
 
   factory LampStatus.fromMap(Map<String, dynamic> m) => LampStatus(
+        idl: (m['idl'] as String?) ?? '',
         baseId: m['base_id'] as String,
         actualId: (m['actual_id'] as String?) ?? '',
         lampModel: (m['lamp_model'] as String?) ?? '',
@@ -305,6 +306,7 @@ class SyncQueueItem {
 
   Map<String, dynamic> toMap() => {
         'id': id,
+        'idl': idl,
         'base_id': baseId,
         'actual_id': actualId,
         'lamp_model': lampModel,
@@ -340,6 +342,7 @@ class SyncQueueItem {
 
   factory SyncQueueItem.fromMap(Map<String, dynamic> m) => SyncQueueItem(
         id: m['id'] as int?,
+        idl: (m['idl'] as String?) ?? '',
         baseId: m['base_id'] as String,
         actualId: (m['actual_id'] as String?) ?? '',
         lampModel: (m['lamp_model'] as String?) ?? '',

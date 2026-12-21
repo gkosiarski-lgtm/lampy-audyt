@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:pdfrx/pdfrx.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../services/duplicates.dart';
 import '../models/lamp_record.dart';
 import '../services/google_sync_service.dart';
 import '../services/id_utils.dart';
@@ -360,15 +361,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     if (rawPins.isEmpty) return const [];
 
     final statusList = statuses ?? _statuses.values.toList();
-    final Set<String> relocatedNormIds = <String>{};
-    for (final st in statusList) {
-      if (!st.hasRelocatedCoords || st.coordsRaw.trim().isEmpty) continue;
-      final b = IdUtils.normalizeRaw(st.baseId).toLowerCase();
-      final a = IdUtils.normalizeRaw(st.actualId).toLowerCase();
-      if (b.isNotEmpty) relocatedNormIds.add(b);
-      if (a.isNotEmpty && a != 'brak') relocatedNormIds.add(a);
-    }
-
     final autoPins = rawPins.where((p) => !p.isManualPin).toList();
     final areas = autoPins.where((p) => _pinBoxArea(p) > 0).map(_pinBoxArea).toList()..sort();
     final heights = autoPins.where((p) => _pinBoxHeight(p) > 0).map(_pinBoxHeight).toList()..sort();
@@ -378,14 +370,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
     final filtered = rawPins.where((p) {
       if (_isClearlyOversizedNoisePin(p, medianArea, medianH)) return false;
-      if (!p.isManualPin && relocatedNormIds.isNotEmpty) {
-        final nr = IdUtils.normalizeRaw(p.rawId).toLowerCase();
-        final nc = IdUtils.normalizeRaw(p.currentId).toLowerCase();
-        if ((nr.isNotEmpty && relocatedNormIds.contains(nr)) ||
-            (nc.isNotEmpty && relocatedNormIds.contains(nc))) {
-          return false;
-        }
-      }
+      if (!p.isManualPin && isFieldReplaced(p, statusList)) return false;
       return true;
     }).toList();
 
@@ -1571,6 +1556,116 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     });
   }
 
+  Future<T?> _pick<T>(String title, String body, Map<String, T> options) {
+    return showDialog<T>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: Text(title),
+        children: [
+          if (body.isNotEmpty)
+            Padding(padding: const EdgeInsets.fromLTRB(24, 0, 24, 8), child: Text(body)),
+          for (final o in options.entries)
+            SimpleDialogOption(onPressed: () => Navigator.of(ctx).pop(o.value), child: Text(o.key)),
+        ],
+      ),
+    );
+  }
+
+  /// Powtórzony czerwony numer: operator decyduje, czy to dwa rzuty jednej
+  /// oprawy, czy osobne oprawy. Zwraca true, gdy formularz ma się nie otwierać.
+  Future<bool> _resolveDuplicate(LampPin tapped, {bool force = false}) async {
+    final number = IdUtils.normalizeRaw(tapped.rawId);
+    final fields = (await LocalDb.instance.getAllPins())
+        .where((p) => !p.isManualPin && IdUtils.normalizeRaw(p.rawId) == number)
+        .toList();
+    if (fields.length < 2 || !mounted) return false;
+    final rows = (await LocalDb.instance.getAllStatusesMap())
+        .values
+        .where((s) => !s.isOutOfBase && IdUtils.normalizeRaw(s.baseId) == number)
+        .toList();
+    if (!mounted) return true;
+    if (rows.isEmpty || rows.any((s) => s.idl.isEmpty || s.idl.startsWith('TMP-'))) {
+      await _pick('Najpierw zsynchronizuj', 'Potrzebne są numery IDL z arkusza.', {'OK': true});
+      return true;
+    }
+
+    String place(LampPin p) =>
+        '${p.pdfName}, str. ${p.pageIndex + 1} (${p.centerX.round()}, ${p.centerY.round()})';
+    String entry(LampPin p) =>
+        GoogleSyncService.formatShortCoordEntry(p.pdfName, p.centerX, p.centerY);
+    String info(LampStatus s) =>
+        'IDL ${s.idl}${s.hasBattery ? ', bateria' : ''}${s.hasModule ? ', moduł' : ''}'
+        '${s.actualId.isNotEmpty ? ', akt. ${s.actualId}' : ''}';
+
+    final choice = await _pick<String>(
+      'Duplikat numeru ${tapped.rawId}',
+      '${fields.map((p) => '• ${place(p)}').join('\n')}\n\nWiersze: ${rows.map(info).join('; ')}',
+      {
+        'Pokaż wszystkie na planie': 'show',
+        'Dwa rzuty jednej oprawy': 'views',
+        'Osobne oprawy (duplikat numeru)': 'lamps',
+        'Anuluj': 'cancel',
+      },
+    );
+    if (!mounted || choice == null || choice == 'cancel') return true;
+    if (choice == 'show') {
+      setState(() {
+        _conflictPins = fields;
+        _conflictQueryId = tapped.rawId;
+      });
+      _zoomToPins(fields);
+      return true;
+    }
+
+    if (choice == 'views') {
+      var keep = rows.first;
+      if (rows.length > 1) {
+        final picked = await _pick<LampStatus>(
+          'Który wiersz zostaje?',
+          'Pozostałe wiersze zostaną WYCZYSZCZONE (IDL zostaje). Tego nie da się cofnąć.',
+          {for (final s in rows) info(s): s},
+        );
+        if (picked == null) return true;
+        keep = picked;
+        for (final other in rows.where((s) => s.idl != keep.idl)) {
+          await LocalDb.instance.queueClearRow(other);
+        }
+      }
+      await LocalDb.instance.saveFieldDecision(
+          keep, fields, fields.map(entry).join(';'));
+    } else {
+      if (rows.length > fields.length) return true;
+      final free = [...fields];
+      final assigned = <LampStatus, LampPin>{};
+      for (final s in rows) {
+        final picked = await _pick<LampPin>(
+          'Gdzie są dane ${info(s)}?', '', {for (final p in free) place(p): p});
+        if (picked == null) return true;
+        assigned[s] = picked;
+        free.remove(picked);
+      }
+      for (final e in assigned.entries) {
+        await LocalDb.instance.saveFieldDecision(e.key, [e.value], entry(e.value));
+      }
+      for (var i = 0; i < free.length; i++) {
+        final blank = LampStatus(
+          idl: 'TMP-DUP-${DateTime.now().microsecondsSinceEpoch}-$i',
+          baseId: rows.first.baseId,
+        );
+        await LocalDb.instance.saveFieldDecision(blank, [free[i]], entry(free[i]));
+      }
+    }
+
+    if (mounted) setState(() => _conflictPins = const []);
+    await _reloadAll();
+    GoogleSyncService.instance.flushOfflineQueue().then((_) {
+      if (mounted) _reloadAll();
+    }).catchError((e, st) {
+      GoogleSyncService.saveLastError('Duplikaty: $e\n$st');
+    });
+    return true;
+  }
+
   Future<void> _openLampActionSheet(
     LampPin pin, {
     String? prefilledScannedId,
@@ -1593,12 +1688,21 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     bool activeAddNewRow = addNewExcelRowMode;
     bool? activeAddAsNewRecord = initialAddAsNewRecord;
 
+    if (!activePin.isManualPin && await _resolveDuplicate(activePin)) return;
+
     while (mounted) {
       final existing = forceFreshStatus ? null : _resolveStatusForPin(activePin);
 
       final dupGroup = _conflictPins.any((p) => _isSamePin(p, activePin))
           ? _conflictPins
           : const <LampPin>[];
+
+      final dupNumber = IdUtils.normalizeRaw(activePin.rawId);
+      final hasDupFields = (await LocalDb.instance.getAllPins())
+              .where((p) => !p.isManualPin && IdUtils.normalizeRaw(p.rawId) == dupNumber)
+              .length >
+          1;
+      if (!mounted) return;
 
       LampActionSheetResult? res;
       try {
@@ -1608,6 +1712,12 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         builder: (sheetCtx) => Material(
           color: Theme.of(sheetCtx).colorScheme.surface,
           child: LampActionSheet(
+            onDuplicateDecision: !hasDupFields
+                ? null
+                : () {
+                    Navigator.of(sheetCtx).pop();
+                    _resolveDuplicate(activePin, force: true);
+                  },
           pin: activePin,
           existingStatus: existing,
           prefilledScannedId: activeScannedId,

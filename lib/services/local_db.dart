@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math';
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
+import 'duplicates.dart';
 import '../models/lamp_record.dart';
 import 'id_utils.dart';
 
@@ -93,6 +94,7 @@ class LocalDb {
     await _addColumnIfMissing(db, 'lamp_pins', 'idl', "TEXT NOT NULL DEFAULT ''");
     await _ensureStatusKey(db);
     await _ensureIndexes(db);
+    await db.update('lamp_pins', {'idl': ''}, where: 'is_manual_pin = 0');
   }
 
   /// Klucz statusu: IDL, a dla wpisów bez IDL numer bazowy.
@@ -138,6 +140,58 @@ class LocalDb {
       await txn.update('lamp_pins', {'idl': real}, where: 'idl = ?', whereArgs: [tmp]);
       await txn.update('sync_queue', {'idl': real}, where: 'idl = ?', whereArgs: [tmp]);
     });
+  }
+
+  SyncQueueItem _rowItem(LampStatus s, String comment, String coords, String pdfName) => SyncQueueItem(
+        idl: s.idl,
+        baseId: s.baseId,
+        actualId: '',
+        hasBattery: false,
+        batteryCapacity: '',
+        hasModule: false,
+        comment: comment,
+        author: '',
+        photoLocalPath: '',
+        photoFileName: '',
+        isOutOfBase: false,
+        coordsEntry: coords,
+        pdfName: pdfName,
+        pageIndex: 0,
+        createdAt: DateTime.now().toIso8601String(),
+      );
+
+  Future<void> queueClearRow(LampStatus s) async {
+    final db = await database;
+    await db.delete('sync_queue', where: 'idl = ?', whereArgs: [s.idl]);
+    await db.insert('sync_queue', _rowItem(s, '__CLEAR_ROW_KEEP_IDL__', '', '').toMap());
+    await db.delete('lamp_statuses', where: 'idl = ?', whereArgs: [s.idl]);
+    await db.delete('lamp_pins', where: 'idl = ?', whereArgs: [s.idl]);
+  }
+
+  /// Zapisuje, które pola planu należą do wiersza (lokalnie i do kolejki).
+  Future<void> saveFieldDecision(LampStatus s, List<LampPin> fields, String coords) async {
+    final db = await database;
+    final first = fields.first;
+    await upsertStatus(LampStatus.fromMap({
+      ...s.toMap(),
+      'has_relocated_coords': 1,
+      'coords_raw': coords,
+      'pdf_name': first.pdfName,
+      'page_index': first.pageIndex,
+      'pin_x': first.centerX,
+      'pin_y': first.centerY,
+    }));
+    await deleteManualPinsByIdl(s.idl);
+    for (final f in fields) {
+      await db.insert('lamp_pins', {
+        ...f.toMap(),
+        'id': null,
+        'idl': s.idl,
+        'current_id': s.actualId,
+        'is_manual_pin': 1,
+      });
+    }
+    await db.insert('sync_queue', _rowItem(s, '__SET_COORDS__', coords, first.pdfName).toMap());
   }
 
   Future<void> setPinIdl(int pinId, String idl) async {
@@ -613,8 +667,14 @@ class LocalDb {
       final pin = LampPin.fromMap(r);
       final rawNorm = pin.rawId.toUpperCase().replaceAll(RegExp(r'[^0-9A-Z]'), '');
       final curNorm = pin.currentId.toUpperCase().replaceAll(RegExp(r'[^0-9A-Z]'), '');
-      final st = statuses[pin.rawId.toLowerCase()] ??
-          (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null);
+      final st = pin.idl.trim().isNotEmpty
+          ? statuses['idl:${pin.idl.trim().toLowerCase()}']
+          : statuses.values
+              .where((s) => IdUtils.normalizeRaw(s.baseId) == IdUtils.normalizeRaw(pin.rawId))
+              .fold<LampStatus?>(null, (first, s) => first ?? s);
+      if (!pin.isManualPin && isFieldReplaced(pin, statuses.values)) {
+        continue;
+      }
       final stActualNorm = (st?.actualId ?? '').toUpperCase().replaceAll(RegExp(r'[^0-9A-Z]'), '');
       final stBaseNorm = (st?.baseId ?? '').toUpperCase().replaceAll(RegExp(r'[^0-9A-Z]'), '');
 
@@ -787,7 +847,7 @@ class LocalDb {
           : (cleanActual.isNotEmpty ? [cleanActual, cleanBase] : [cleanBase]);
       final existing = await db.query(
         'sync_queue',
-        where: '($whereClause)$guard',
+        where: "($whereClause)$guard AND COALESCE(comment, '') NOT LIKE '%SET_COORDS%'",
         whereArgs: whereArgs,
         orderBy: 'id DESC',
         limit: 1,

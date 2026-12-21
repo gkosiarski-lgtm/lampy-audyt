@@ -1314,9 +1314,13 @@ class GoogleSyncService {
       }
 
       if (!isDeleted) for (final pt in parsedCoordsList) {
-        final targetPdf = drawingName.isNotEmpty
+        final samePlan = allPins
+            .where((p) => !p.isManualPin && IdUtils.extractPlanPrefix(p.pdfName) == pt.planPrefix)
+            .map((p) => p.pdfName);
+        final targetPdf = drawingName.isNotEmpty &&
+                (samePlan.isEmpty || IdUtils.extractPlanPrefix(drawingName) == pt.planPrefix)
             ? drawingName
-            : (pt.planPrefix.isNotEmpty ? pt.planPrefix : '');
+            : (samePlan.firstOrNull ?? pt.planPrefix);
         if (targetPdf.isEmpty) continue;
         final halfW = (pt.width > 0 ? pt.width : 20.0) / 2.0;
         final halfH = (pt.height > 0 ? pt.height : 7.0) / 2.0;
@@ -1561,7 +1565,7 @@ class GoogleSyncService {
     final Map<String, List<int>> supersededIdsByBase = {};
     final List<SyncQueueItem> pending = [];
     for (final q in rawPending) {
-      final isSpecial = q.comment.trim().startsWith('__CLEAR_COORD__:') || q.comment.contains('__CLEAR_ROW_KEEP_IDL__') || q.addNewExcelRow;
+      final isSpecial = q.comment.trim().startsWith('__CLEAR_COORD__:') || q.comment.contains('__CLEAR_ROW_KEEP_IDL__') || q.comment.contains('__SET_COORDS__') || q.addNewExcelRow;
       if (isSpecial || q.baseId.trim().isEmpty) {
         pending.add(q);
         continue;
@@ -1682,6 +1686,34 @@ class GoogleSyncService {
 
     for (final item in pending) {
       final int? qId = item.id;
+      if (item.comment == '__SET_COORDS__') {
+        final idl = item.idl.trim();
+        var row = -1;
+        for (var r = 1; r < rows.length; r++) {
+          if (_cellStr(rows[r], cols.idl).trim() == (tmpToReal[idl] ?? idl)) row = r;
+        }
+        if (row == -1 && idl.startsWith('TMP-')) {
+          row = _findNextInsertRow(rows, cols);
+          var real = _cellStr(ensureRowBuffer(row), cols.idl).trim();
+          if (real.isEmpty) {
+            var maxIdl = 0;
+            for (final r in rows.skip(1)) {
+              maxIdl = max(maxIdl, int.tryParse(_cellStr(r, cols.idl).trim()) ?? 0);
+            }
+            real = '${maxIdl + 1}';
+            writeCell(cols.idl, row, real);
+          }
+          tmpToReal[idl] = real;
+          writeCell(cols.oldNumber, row, item.baseId);
+        }
+        // Bez wiersza lub kolumny współrzędnych wpis zostaje w kolejce.
+        if (row == -1 || cols.pdfCoords == -1) continue;
+        writeCell(cols.drawingName, row, item.pdfName);
+        writeCell(cols.pdfCoords, row, item.coordsEntry);
+        if (qId != null) processedQueueIds.add(qId);
+        syncedCount++;
+        continue;
+      }
       final String baseId = _resolveLampToken(item.baseId, lampMask) ?? item.baseId.trim().toUpperCase();
       final String actualId = _isValidNewActualId(item.actualId)
           ? (_resolveLampToken(item.actualId, lampMask) ?? item.actualId.trim().toUpperCase())
@@ -1759,7 +1791,7 @@ class GoogleSyncService {
       final normActual = actualId.isNotEmpty ? IdUtils.normalizeRaw(actualId) : '';
 
       final List<int> matchingRows = [];
-      final cleanItemIdl = item.idl.trim().toLowerCase();
+      final cleanItemIdl = (tmpToReal[item.idl.trim()] ?? item.idl).trim().toLowerCase();
       if (cleanItemIdl.isNotEmpty && cols.idl != -1) {
         for (int r = 1; r < rows.length; r++) {
           final rowIdl = _cellStr(rows[r], cols.idl).trim().toLowerCase();
@@ -1799,16 +1831,10 @@ class GoogleSyncService {
       int targetRow = -1;
       if (item.addNewExcelRow || isTmpIdl) {
         targetRow = _findNextInsertRow(rows, cols);
-        final lowerBase = baseId.trim().toLowerCase();
-        final isNewLampMarker = baseId.isEmpty ||
-            lowerBase == actualId.trim().toLowerCase() ||
-            lowerBase.startsWith('brak-nowa') ||
-            lowerBase.contains('br-ak-n0wa') ||
-            lowerBase.contains('nowa-opra');
-        final safeOldLabel = isNewLampMarker ? 'brak-nowa oprawa' : baseId;
-        writeCell(cols.oldNumber, targetRow, safeOldLabel);
-        if (actualId.isNotEmpty) {
-          writeCell(cols.actualNumber, targetRow, actualId);
+        writeCell(cols.oldNumber, targetRow, 'brak-nowa oprawa');
+        final newNumber = actualId.isNotEmpty ? actualId : baseId;
+        if (_isValidNewActualId(newNumber)) {
+          writeCell(cols.actualNumber, targetRow, newNumber);
         }
       } else if (matchingRows.isEmpty) {
         targetRow = _findNextInsertRow(rows, cols);

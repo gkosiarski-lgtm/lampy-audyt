@@ -95,8 +95,11 @@ class LampActionSheet extends StatefulWidget {
   final bool? initialAddAsNewRecord;
   final List<LampPin> duplicateGroupPins;
 
+  final VoidCallback? onDuplicateDecision;
+
   const LampActionSheet({
     super.key,
+    this.onDuplicateDecision,
     required this.pin,
     this.existingStatus,
     this.prefilledScannedId,
@@ -1070,7 +1073,6 @@ class _LampActionSheetState extends State<LampActionSheet> {
       final bool addNewRow = _isOutOfBase;
 
       final bool wantsNew = (addNewRow || widget.addNewExcelRowMode) && _addAsNewRecord;
-      final bool firstSave = _savedIdl == null;
       var idl = _savedIdl ??
           (wantsNew
               ? (widget.pin.idl.startsWith('TMP-') ? widget.pin.idl : LocalDb.instance.allocateTempIdl())
@@ -1099,7 +1101,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
         photoDriveUrl: wasRotated ? '' : (_existingPhotoUrl ?? ''),
         modulePhotoLocalPath: finalModPhotoPath ?? '',
         modulePhotoDriveUrl: wasModRotated ? '' : (_existingModulePhotoUrl ?? ''),
-        isOutOfBase: _isOutOfBase,
+        isOutOfBase: _isOutOfBase || wantsNew,
         hasRelocatedCoords: _hasRelocatedCoords,
         coordsRaw: coordsEntry,
         pdfName: widget.pin.pdfName,
@@ -1123,7 +1125,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
         final halfW = (widget.pin.x1 - widget.pin.x0).abs() / 2.0;
         final halfH = (widget.pin.y1 - widget.pin.y0).abs() / 2.0;
         final manualPin = LampPin(
-          id: separatePin ? null : widget.pin.id,
+          id: separatePin || _appendCoords ? null : widget.pin.id,
           pdfName: widget.pin.pdfName,
           pageIndex: widget.pin.pageIndex,
           idl: idl,
@@ -1137,9 +1139,6 @@ class _LampActionSheetState extends State<LampActionSheet> {
           pageHeight: widget.pin.pageHeight,
           isManualPin: true,
         );
-        if (!_appendCoords && !(separatePin && firstSave)) {
-          await LocalDb.instance.deleteManualPinsByIdl(idl);
-        }
         await LocalDb.instance.insertOrUpdateManualPin(manualPin);
       }
 
@@ -1900,6 +1899,12 @@ class _LampActionSheetState extends State<LampActionSheet> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (widget.onDuplicateDecision != null)
+                  TextButton.icon(
+                    onPressed: widget.onDuplicateDecision,
+                    icon: const Icon(Icons.copy_all),
+                    label: const Text('Duplikat / dwa rzuty: pokaż i zmień'),
+                  ),
                 _buildPhotoPreviewCard(isModule: false),
                 const SizedBox(height: 10),
                 Row(
