@@ -1159,7 +1159,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
     return s;
   }
 
-  String _inferModulePowerFromModel(String rawModel, LampStatus? st) {
+  String _inferModulePowerFromModel(String rawModel, [LampStatus? st]) {
     final candidates = _extractModelModuleCandidates(rawModel, st);
     return candidates.isNotEmpty ? candidates.first : '';
   }
@@ -1206,9 +1206,10 @@ class _LampActionSheetState extends State<LampActionSheet> {
     return list;
   }
 
-  void _markDirty() {
+  void _markDirty([VoidCallback? action]) {
     if (!mounted) return;
     setState(() {
+      action?.call();
       _isSavedInDb = false;
     });
   }
