@@ -1677,10 +1677,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
 
       if (res != null && res.showConflictingPinsOnMap.isNotEmpty) {
-        final conflicts = List<LampPin>.from(res.showConflictingPinsOnMap);
+        final conflictResult = res;
+        final conflicts = List<LampPin>.from(conflictResult.showConflictingPinsOnMap);
         setState(() {
           _conflictPins = conflicts;
-          _conflictQueryId = res.conflictQueryId;
+          _conflictQueryId = conflictResult.conflictQueryId;
           _lastHighlightedPinId = conflicts.first.id;
           _lastHighlightedId = conflicts.first.rawId;
         });
