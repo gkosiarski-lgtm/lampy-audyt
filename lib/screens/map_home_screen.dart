@@ -2593,44 +2593,7 @@ _formatConflictBannerLabel(_conflictPins, _conflictIndex, _conflictQueryId, _con
                                             ),
                                           ],
                                         ),
-                                        Row(
-                                          children: [
-                                            SizedBox(
-                                              height: 28,
-                                              width: 28,
-                                              child: Checkbox(
-                                                value: _peekAddDraft!.asNew,
-                                                side: const BorderSide(color: Colors.white70),
-                                                activeColor: Colors.amber,
-                                                checkColor: Colors.black,
-                                                onChanged: (v) {
-                                                  final d = _peekAddDraft!;
-                                                  setState(() {
-                                                    _peekAddDraft = (
-                                                      x: d.x,
-                                                      y: d.y,
-                                                      pageIndex: d.pageIndex,
-                                                      pageW: d.pageW,
-                                                      pageH: d.pageH,
-                                                      id: _quickAddIdCtrl.text.trim(),
-                                                      asNew: v ?? true,
-                                                    );
-                                                  });
-                                                },
-                                              ),
-                                            ),
-                                            const SizedBox(width: 4),
-                                            const Expanded(
-                                              child: Text(
-                                                'Nowa lampa (nowe IDL). Odznaczone: nowy rzut lampy (ten sam IDL).',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(color: Colors.white, fontSize: 11),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ],
+                                                                              ],
                                     ),
                                   ),
                                 ),
