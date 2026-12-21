@@ -1945,8 +1945,18 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       isManualPin: true,
     );
 
-    // Nie wstawiamy pina do SQLite przed zapisem w LampActionSheet,
-    // aby anulowanie lub ponowna próba nie zostawiały osieroconych „bliźniaków” w bazie.
+    if (forceNewRow) {
+      await LocalDb.instance.insertOrUpdateManualPin(newPin);
+      if (mounted) {
+        final updatedPins = _deduplicatePins(
+          await LocalDb.instance.getPinsForPage(_selectedPdf, pageIndex),
+        );
+        setState(() {
+          _pagePins = updatedPins;
+          _lastHighlightedId = newPin.currentId;
+        });
+      }
+    }
 
     final pickedCoords = GoogleSyncService.formatShortCoordEntry(_selectedPdf, tapX, tapY);
     String resolvedCoords = pickedCoords;
@@ -2401,22 +2411,6 @@ _formatConflictBannerLabel(_conflictPins, _conflictIndex, _conflictQueryId, _con
                           final scanned = _pendingVerifyScannedId;
                           setState(() => _pendingVerifyPin = null);
                           await _openLampActionSheet(pin, prefilledScannedId: scanned);
-                        },
-                      ),
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.amberAccent,
-                          side: const BorderSide(color: Colors.amberAccent),
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        ),
-                        icon: const Icon(Icons.wrong_location, size: 16),
-                        label: const Text('Złe miejsce / skreśl stare', style: TextStyle(fontSize: 12)),
-                        onPressed: () {
-                          final pin = _pendingVerifyPin!;
-                          setState(() {
-                            _pendingRelocateBaseId = pin.rawId;
-                            _pendingVerifyPin = null;
-                          });
                         },
                       ),
                       TextButton(
