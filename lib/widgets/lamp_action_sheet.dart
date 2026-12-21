@@ -1208,10 +1208,16 @@ class _LampActionSheetState extends State<LampActionSheet> {
 
   void _markDirty([VoidCallback? action]) {
     if (!mounted) return;
-    setState(() {
-      action?.call();
-      _isSavedInDb = false;
-    });
+    if (action != null) {
+      setState(() {
+        action();
+        _isSavedInDb = false;
+      });
+    } else {
+      setState(() {
+        _isSavedInDb = false;
+      });
+    }
   }
 
   void _onTextChanged() {
@@ -1791,7 +1797,9 @@ class _LampActionSheetState extends State<LampActionSheet> {
     final bottomInset = mediaQuery.viewInsets.bottom;
     final knownIds = _allKnownIds;
 
-    return Column(
+    return Material(
+      color: Theme.of(context).colorScheme.surface,
+      child: Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -2231,6 +2239,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
           ),
         ),
       ],
+    ),
     );
   }
 }
