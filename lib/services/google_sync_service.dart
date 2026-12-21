@@ -1346,12 +1346,12 @@ class GoogleSyncService {
         for (int r = 1; r < rows.length; r++) {
           final idlVal = _cellStr(rows[r], cols.idl).trim().toLowerCase();
           if (idlVal.isEmpty) continue;
-          final hasId = (cols.id != -1 && _cellStr(rows[r], cols.id).trim().isNotEmpty);
-          final hasActual = (cols.actualId != -1 && _cellStr(rows[r], cols.actualId).trim().isNotEmpty);
-          final hasModel = (cols.model != -1 && _cellStr(rows[r], cols.model).trim().isNotEmpty);
-          final hasStatus = (cols.status != -1 && _cellStr(rows[r], cols.status).trim().isNotEmpty);
-          final hasCoords = (cols.coords != -1 && _cellStr(rows[r], cols.coords).trim().isNotEmpty);
-          if (hasId || hasActual || hasModel || hasStatus || hasCoords) {
+          final hasOld = (cols.oldNumber != -1 && _cellStr(rows[r], cols.oldNumber).trim().isNotEmpty);
+          final hasActual = (cols.actualNumber != -1 && _cellStr(rows[r], cols.actualNumber).trim().isNotEmpty);
+          final hasModel = (cols.lampModel != -1 && _cellStr(rows[r], cols.lampModel).trim().isNotEmpty);
+          final hasDrawing = (cols.drawingName != -1 && _cellStr(rows[r], cols.drawingName).trim().isNotEmpty);
+          final hasCoords = (cols.pdfCoords != -1 && _cellStr(rows[r], cols.pdfCoords).trim().isNotEmpty);
+          if (hasOld || hasActual || hasModel || hasDrawing || hasCoords) {
             activeIdls.add(idlVal);
           }
         }
