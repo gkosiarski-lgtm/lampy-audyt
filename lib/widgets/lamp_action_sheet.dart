@@ -176,7 +176,6 @@ class _LampActionSheetState extends State<LampActionSheet> {
     '1600mAh',
     '2500mAh',
     '3000mAh',
-    '4000mAh',
     '8000mAh',
   ];
 
@@ -219,7 +218,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
     final parenMatch = RegExp(r'\(([^)]+)\)').firstMatch(s);
     final candidate = parenMatch != null ? parenMatch.group(1)!.trim() : s;
 
-    // Obsługa formatów typu: 8000, 8000p, 8000P, 8000mAh, 8000 p mAh, 8Ah -> <liczba>[p]mAh
+    // Obsługa formatów typu: 8000, 8000p, 8000pmAh, 8000 p mAh, 8Ah -> <liczba>mAh lub <liczba>p mAh
     final numSuffixMatch = RegExp(
       r'^(\d{3,5})(?:\s*([pP]))?(?:\s*(?:m\s*ah|mah|ah))?$',
       caseSensitive: false,
@@ -229,7 +228,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
       final pPart = (numSuffixMatch.group(2) ?? '').toLowerCase();
       final val = int.tryParse(numPart);
       if (val != null && val >= 500 && val <= 20000) {
-        return '${val}${pPart}mAh';
+        return pPart == 'p' ? '${val}p mAh' : '${val}mAh';
       }
     }
 
@@ -324,6 +323,16 @@ class _LampActionSheetState extends State<LampActionSheet> {
 
     final lower = candidate.toLowerCase();
     if (lower == 'led') return 'LED';
+    // Odrzucanie dat (np. XII 2025, X 2026, iix 2025, 2025-12, 12/2025) z kafelków modułów
+    if (RegExp(r'^(?:[ivx]{1,4}|iix|iiix|viiii)\s*\d{4}$', caseSensitive: false).hasMatch(candidate)) {
+      return '';
+    }
+    if (RegExp(r'^\d{1,2}[./-]\d{4}$|^\d{4}[./-]\d{1,2}$').hasMatch(candidate)) {
+      return '';
+    }
+    if (!RegExp(r'(?:w|led)', caseSensitive: false).hasMatch(candidate)) {
+      return '';
+    }
     return candidate;
   }
 
@@ -497,7 +506,12 @@ class _LampActionSheetState extends State<LampActionSheet> {
         _savedAuthor = prefAuthor;
       }
       _mapSuggestedModel = resolvedSuggested;
-      _recentBatCaps = _mergeUniqueOptions(caps, statusCaps, _defaultBatCaps, _normalizeBatteryCapOption);
+      _recentBatCaps = _mergeUniqueOptions(
+        caps,
+        statusCaps,
+        statusCaps.isEmpty && caps.isEmpty ? _defaultBatCaps : const <String>[],
+        _normalizeBatteryCapOption,
+      );
       _recentBatTechs = _mergeUniqueOptions(techs, statusTechs, _defaultBatTechs, _normalizeBatteryTechOption);
       final modelModCandidates = _extractModelModuleCandidates(_modelCtrl.text, widget.existingStatus);
       _recentModSpecs = _mergeUniqueOptions(
