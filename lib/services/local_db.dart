@@ -635,13 +635,17 @@ class LocalDb {
     final LampStatusMap map = {};
     for (final r in rows) {
       final s = LampStatus.fromMap(r);
-      final baseKey = s.baseId.trim().toLowerCase();
-      if (baseKey.isNotEmpty) {
-        map[baseKey] = s;
-      }
       final idlKey = s.idl.trim().toLowerCase();
       if (idlKey.isNotEmpty) {
         map['idl:$idlKey'] = s;
+      }
+    }
+    for (final r in rows) {
+      final s = LampStatus.fromMap(r);
+      final idlKey = s.idl.trim().toLowerCase();
+      final baseKey = s.baseId.trim().toLowerCase();
+      if (baseKey.isNotEmpty && idlKey.isEmpty) {
+        map.putIfAbsent(baseKey, () => s);
       }
     }
     return map;
