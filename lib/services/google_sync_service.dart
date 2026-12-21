@@ -1336,6 +1336,29 @@ class GoogleSyncService {
 
     await saveSheetRowCounts(sheetRowCountsByNormId);
 
+    // Uzgodnienie z arkuszem (źródło prawdy): usuń osierocone pineski powiązane z IDL,
+    // których nie ma już w arkuszu (bezpiecznik: tylko gdy arkusz ma wiersze i zmapowane kolumny).
+    if (rows.length > 1 && cols.idl != -1 && importedCount > 0) {
+      final activeIdls = <String>{};
+      for (int r = 1; r < rows.length; r++) {
+        final idlVal = _cellStr(rows[r], cols.idl).trim().toLowerCase();
+        if (idlVal.isNotEmpty) activeIdls.add(idlVal);
+      }
+      if (activeIdls.isNotEmpty) {
+        final pinsNow = await LocalDb.instance.getAllPins();
+        for (final p in pinsNow) {
+          final pIdl = p.idl.trim().toLowerCase();
+          if (p.id != null && pIdl.isNotEmpty && !activeIdls.contains(pIdl)) {
+            await LocalDb.instance.deleteLampCompletely(
+              baseId: p.rawId,
+              rawId: p.rawId,
+              pinId: p.id,
+            );
+          }
+        }
+      }
+    }
+
     final activeName = prefs.getString('base_excel_name') ?? 'Google Sheets';
     return 'Zalogowano (${_googleSignIn.currentUser?.email}) i pobrano $importedCount opraw z arkusza "$activeName" ($sheetTitle).';
   }
