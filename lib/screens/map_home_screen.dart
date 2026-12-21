@@ -390,7 +390,12 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         );
 
         final bool sameId = normId.isNotEmpty && normId == existingNorm;
-        if (sameId && dist < 45.0) {
+        final bool bothDistinctManual = pin.isManualPin &&
+            existing.isManualPin &&
+            pin.id != null &&
+            existing.id != null &&
+            pin.id != existing.id;
+        if (sameId && dist < 45.0 && !bothDistinctManual) {
           matchedIdx = i;
           break;
         }
@@ -1924,10 +1929,56 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     // aby anulowanie lub ponowna próba nie zostawiały osieroconych „bliźniaków” w bazie.
 
     final pickedCoords = GoogleSyncService.formatShortCoordEntry(_selectedPdf, tapX, tapY);
+    String resolvedCoords = pickedCoords;
+    final List<int> tempTwinPinIds = [];
+    if (!forceNewRow) {
+      // Wstawiamy drugiego „bliźniaka” oddalonego o 50 pkt od pierwszego punktu,
+      // żeby oba piny nie sklejały się w _deduplicatePins (< 45 pkt) i były widoczne na rzucie.
+      final double twinX = (tapX + 50.0).clamp(10.0, (pageW - 10.0).clamp(10.0, double.infinity));
+      final double twinY = tapY;
+      final twinPin = LampPin(
+        pdfName: _selectedPdf,
+        pageIndex: pageIndex,
+        rawId: formattedId,
+        currentId: formattedId,
+        idl: resolvedIdl,
+        x0: twinX - 18,
+        y0: twinY - 10,
+        x1: twinX + 18,
+        y1: twinY + 10,
+        pageWidth: pageW,
+        pageHeight: pageH,
+        isManualPin: true,
+      );
+      final id1 = await LocalDb.instance.insertNewManualPin(newPin);
+      final id2 = await LocalDb.instance.insertNewManualPin(twinPin);
+      if (id1 > 0) tempTwinPinIds.add(id1);
+      if (id2 > 0) tempTwinPinIds.add(id2);
+
+      final twinCoords = GoogleSyncService.formatShortCoordEntry(_selectedPdf, twinX, twinY);
+      resolvedCoords = GoogleSyncService.mergeCoordEntries(
+        existingStatus?.coordsRaw ?? '',
+        pickedCoords,
+      );
+      resolvedCoords = GoogleSyncService.mergeCoordEntries(resolvedCoords, twinCoords);
+
+      final refreshedStatuses = await LocalDb.instance.getAllStatusesMap();
+      final updatedPins = _deduplicatePins(
+        await LocalDb.instance.getPinsForPage(_selectedPdf, pageIndex),
+        statuses: refreshedStatuses.values.toList(),
+      );
+      if (!mounted) return;
+      setState(() {
+        _statuses = refreshedStatuses;
+        _pagePins = updatedPins;
+        _pinStatusCache = _buildPinStatusCache(updatedPins, refreshedStatuses.values.toList());
+        _lastHighlightedId = formattedId;
+      });
+    }
     await _openLampActionSheet(
       newPin,
       prefilledScannedId: formattedId,
-      prefilledCoords: pickedCoords,
+      prefilledCoords: resolvedCoords,
       initialComment: initialComment,
       initialAddAsNewRecord: forceNewRow,
       forceSaveCoords: true,
@@ -1935,6 +1986,28 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       addNewExcelRowMode: false,
       forceFreshStatus: forceNewRow,
     );
+    if (!forceNewRow && tempTwinPinIds.isNotEmpty) {
+      final currentStatuses = await LocalDb.instance.getAllStatusesMap();
+      final hasSavedStatus = currentStatuses.containsKey(formattedId) ||
+          currentStatuses.values.any((s) =>
+              s.baseId.toLowerCase() == formattedId.toLowerCase() ||
+              s.actualId.toLowerCase() == formattedId.toLowerCase());
+      final pendingCount = await LocalDb.instance.getPendingQueueCount();
+      if (!hasSavedStatus && pendingCount == 0) {
+        for (final tempId in tempTwinPinIds) {
+          await LocalDb.instance.deleteManualPinById(tempId, formattedId, _selectedPdf, pageIndex);
+        }
+        final updatedPins = _deduplicatePins(
+          await LocalDb.instance.getPinsForPage(_selectedPdf, pageIndex),
+          statuses: currentStatuses.values.toList(),
+        );
+        if (!mounted) return;
+        setState(() {
+          _pagePins = updatedPins;
+          _pinStatusCache = _buildPinStatusCache(updatedPins, currentStatuses.values.toList());
+        });
+      }
+    }
   }
 
   String _formatConflictBannerLabel(List<LampPin> pins, int idx, String? queryId, int? sheetCount) {
