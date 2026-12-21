@@ -647,6 +647,25 @@ class LocalDb {
   // --- SYNC QUEUE ---
   Future<int> enqueueAction(SyncQueueItem item) async {
     final db = await database;
+    final cleanIdl = (item.idl ?? '').trim().toLowerCase();
+    final cleanBase = item.baseId.trim().toLowerCase();
+    if (cleanIdl.isNotEmpty || cleanBase.isNotEmpty) {
+      final existing = await db.query(
+        'sync_queue',
+        where: cleanIdl.isNotEmpty
+            ? 'synced = 0 AND LOWER(TRIM(COALESCE(idl, ''))) = ?'
+            : 'synced = 0 AND LOWER(TRIM(base_id)) = ?',
+        whereArgs: [cleanIdl.isNotEmpty ? cleanIdl : cleanBase],
+        orderBy: 'id DESC',
+        limit: 1,
+      );
+      if (existing.isNotEmpty) {
+        final existingId = existing.first['id'] as int;
+        final map = item.toMap()..remove('id');
+        await db.update('sync_queue', map, where: 'id = ?', whereArgs: [existingId]);
+        return existingId;
+      }
+    }
     return await db.insert('sync_queue', item.toMap());
   }
 
