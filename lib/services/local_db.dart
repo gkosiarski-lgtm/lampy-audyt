@@ -251,13 +251,16 @@ class LocalDb {
         return;
       }
     }
-    final existing = await db.query(
-      'lamp_pins',
-      where: 'pdf_name = ? AND page_index = ? AND is_manual_pin = 1 AND (LOWER(raw_id) = ? OR LOWER(current_id) = ?)',
-      whereArgs: [pin.pdfName, pin.pageIndex, pin.rawId.toLowerCase(), pin.rawId.toLowerCase()],
-      orderBy: 'id ASC',
-      limit: 1,
-    );
+    final isNewPlaceholder = pin.rawId.trim().toLowerCase().startsWith('brak-nowa');
+    final existing = isNewPlaceholder
+        ? <Map<String, Object?>>[]
+        : await db.query(
+            'lamp_pins',
+            where: 'pdf_name = ? AND page_index = ? AND is_manual_pin = 1 AND (LOWER(raw_id) = ? OR LOWER(current_id) = ?)',
+            whereArgs: [pin.pdfName, pin.pageIndex, pin.rawId.toLowerCase(), pin.rawId.toLowerCase()],
+            orderBy: 'id ASC',
+            limit: 1,
+          );
     if (existing.isEmpty) {
       await db.insert('lamp_pins', pin.toMap());
     } else {

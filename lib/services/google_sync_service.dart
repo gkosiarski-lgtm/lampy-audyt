@@ -1404,7 +1404,10 @@ class GoogleSyncService {
           continue;
         }
 
-        // Brak IDL
+        // Brak IDL — nie kasuj świeżych 'brak-nowa' pinesek na planie
+        if (p.rawId.trim().toLowerCase().startsWith('brak-nowa')) {
+          continue;
+        }
         final matchesSheet = (rawNorm.isNotEmpty && activeNormIds.contains(rawNorm)) ||
             (curNorm.isNotEmpty && activeNormIds.contains(curNorm));
         if (!p.isManualPin) {

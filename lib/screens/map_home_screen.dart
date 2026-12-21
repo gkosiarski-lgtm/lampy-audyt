@@ -1853,17 +1853,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
             title: const Text('Numer już istnieje'),
             content: Text(
               'Znaleziono ${matches.length} dopas. na mapie dla $formattedId. '
-              'Możesz przejść do nich na mapie (nawigacja strzałkami jak w wyszukiwaniu), '
-              'dodać nowy rzut albo utworzyć nowy wiersz.',
+              'Możesz przejść do nich na mapie (nawigacja strzałkami jak w wyszukiwaniu) '
+              'albo utworzyć nowy wiersz.',
             ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.of(ctx).pop('show_map'),
                 child: const Text('Pokaż na mapie'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.of(ctx).pop('same_idl'),
-                child: const Text('Nowy rzut'),
               ),
               FilledButton(
                 onPressed: () => Navigator.of(ctx).pop('new_row'),
@@ -1895,13 +1891,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           _zoomToPins(matches);
           return;
         }
-        if (mode == 'same_idl') {
-          forceNewRow = false;
-          initialComment = initialComment ?? 'drugi rzut na planie';
-        } else {
-          forceNewRow = true;
-          initialComment = 'powtórzony numer na planie - duplikat';
-        }
+        forceNewRow = true;
+        initialComment = 'powtórzony numer na planie - duplikat';
       }
 
       if (!mounted) return;
