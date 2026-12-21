@@ -1336,18 +1336,24 @@ class GoogleSyncService {
 
     await saveSheetRowCounts(sheetRowCountsByNormId);
 
-    // Uzgodnienie z arkuszem (źródło prawdy) — v74:
-    // 1. Pineski z IDL spoza arkusza -> kasuj.
-    // 2. Pineski bez IDL z indeksacji PDF (nie-ręczne), których numeru nie ma w arkuszu -> kasuj.
-    // 3. Pineski ręczne bez IDL, które nie mają oczekującego wpisu w sync_queue -> kasuj.
-    // 4. Zapisz podsumowanie do SharedPreferences ('last_conflict_diag').
-    if (rows.length > 1 && importedCount > 0) {
+    // Uzgodnienie z arkuszem (źródło prawdy) — v78:
+    // Liczymy activeIdls wyłącznie z wierszy, które mają faktyczny wpis oprawy
+    // (nie z samego „suchego” numeru IDL w wyczyszczonym/pustym wierszu).
+    if (rows.length > 1) {
       final activeIdls = <String>{};
       final activeNormIds = <String>{};
       if (cols.idl != -1) {
         for (int r = 1; r < rows.length; r++) {
           final idlVal = _cellStr(rows[r], cols.idl).trim().toLowerCase();
-          if (idlVal.isNotEmpty) activeIdls.add(idlVal);
+          if (idlVal.isEmpty) continue;
+          final hasId = (cols.id != -1 && _cellStr(rows[r], cols.id).trim().isNotEmpty);
+          final hasActual = (cols.actualId != -1 && _cellStr(rows[r], cols.actualId).trim().isNotEmpty);
+          final hasModel = (cols.model != -1 && _cellStr(rows[r], cols.model).trim().isNotEmpty);
+          final hasStatus = (cols.status != -1 && _cellStr(rows[r], cols.status).trim().isNotEmpty);
+          final hasCoords = (cols.coords != -1 && _cellStr(rows[r], cols.coords).trim().isNotEmpty);
+          if (hasId || hasActual || hasModel || hasStatus || hasCoords) {
+            activeIdls.add(idlVal);
+          }
         }
       }
       for (final k in sheetRowCountsByNormId.keys) {
@@ -1378,6 +1384,7 @@ class GoogleSyncService {
       int removedPdfNoIdl = 0;
       int removedManualNoIdl = 0;
       int skippedPending = 0;
+      final skippedDetails = <String>[];
 
       for (final p in pinsNow) {
         if (p.id == null) continue;
@@ -1389,10 +1396,13 @@ class GoogleSyncService {
             (curNorm.isNotEmpty && pendingNormIds.contains(curNorm));
         if (isPending) {
           skippedPending++;
+          if (skippedDetails.length < 20) {
+            skippedDetails.add('pin=${p.id} idl=$pIdl raw=${p.rawId} reason=pending');
+          }
           continue;
         }
 
-        if (pIdl.isNotEmpty && cols.idl != -1 && activeIdls.isNotEmpty) {
+        if (pIdl.isNotEmpty && cols.idl != -1) {
           if (!activeIdls.contains(pIdl)) {
             await LocalDb.instance.deleteLampCompletely(
               baseId: p.rawId,
@@ -1404,38 +1414,33 @@ class GoogleSyncService {
           continue;
         }
 
-        // Brak IDL — nie kasuj świeżych 'brak-nowa' pinesek na planie
         if (p.rawId.trim().toLowerCase().startsWith('brak-nowa')) {
+          if (skippedDetails.length < 20) {
+            skippedDetails.add('pin=${p.id} raw=${p.rawId} reason=brak-nowa');
+          }
           continue;
         }
         final matchesSheet = (rawNorm.isNotEmpty && activeNormIds.contains(rawNorm)) ||
             (curNorm.isNotEmpty && activeNormIds.contains(curNorm));
-        if (!p.isManualPin) {
-          if (!matchesSheet) {
-            await LocalDb.instance.deleteLampCompletely(
-              baseId: p.rawId,
-              rawId: p.rawId,
-              pinId: p.id,
-            );
+        if (!matchesSheet) {
+          await LocalDb.instance.deleteLampCompletely(
+            baseId: p.rawId,
+            rawId: p.rawId,
+            pinId: p.id,
+          );
+          if (!p.isManualPin) {
             removedPdfNoIdl++;
-          }
-        } else {
-          // Pineska ręczna bez IDL i bez wpisu w sync_queue
-          if (!matchesSheet) {
-            await LocalDb.instance.deleteLampCompletely(
-              baseId: p.rawId,
-              rawId: p.rawId,
-              pinId: p.id,
-            );
+          } else {
             removedManualNoIdl++;
           }
         }
       }
 
       final diagSummary = [
-        'reconcile v74 sheet="$sheetTitle" rows=${rows.length - 1} imported=$importedCount',
+        'reconcile v78 sheet="$sheetTitle" rows=${rows.length - 1} imported=$importedCount',
         'activeIdls=${activeIdls.length} activeNormIds=${activeNormIds.length}',
         'removedByIdl=$removedByIdl removedPdfNoIdl=$removedPdfNoIdl removedManualNoIdl=$removedManualNoIdl skippedPending=$skippedPending',
+        if (skippedDetails.isNotEmpty) 'skipped: ${skippedDetails.join(" | ")}',
       ].join('\n');
       await prefs.setString('last_conflict_diag', diagSummary);
     }
