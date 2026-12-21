@@ -1470,7 +1470,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
       return CustomPaint(
         foregroundPainter: _StrikeCrossPainter(color: const Color(0xFFD50000)),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
           decoration: BoxDecoration(
             color: Colors.white,
             borderRadius: BorderRadius.circular(8),
@@ -1519,7 +1519,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
     }
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
       decoration: BoxDecoration(
         color: bgColor,
         borderRadius: BorderRadius.circular(8),
@@ -1666,7 +1666,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                     right: 0,
                     bottom: 0,
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
                       color: Colors.black.withOpacity(0.78),
                       child: Row(
                         children: [
