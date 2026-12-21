@@ -91,6 +91,23 @@ class LocalDb {
   Future<void> _onOpenDB(Database db) async {
     await _ensureSyncQueueDiagnosticsColumns(db);
     await _addColumnIfMissing(db, 'lamp_pins', 'idl', "TEXT NOT NULL DEFAULT ''");
+    await _ensureIndexes(db);
+  }
+
+  Future<void> _ensureIndexes(Database db) async {
+    const indexes = {
+      'idx_pins_page': 'lamp_pins(pdf_name, page_index)',
+      'idx_pins_raw': 'lamp_pins(LOWER(raw_id))',
+      'idx_pins_current': 'lamp_pins(LOWER(current_id))',
+      'idx_statuses_idl': 'lamp_statuses(idl)',
+    };
+    for (final e in indexes.entries) {
+      try {
+        await db.execute('CREATE INDEX IF NOT EXISTS ${e.key} ON ${e.value}');
+      } catch (_) {
+        // Starszy SQLite może nie obsługiwać indeksów na wyrażeniach.
+      }
+    }
   }
 
   Future<void> _ensureSyncQueueDiagnosticsColumns(Database db) async {

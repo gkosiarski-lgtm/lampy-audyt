@@ -1126,7 +1126,20 @@ class GoogleSyncService {
         '• Uzupełniono pojemność z historii / datę ze zdjęcia dla $updatedDoneBatteriesCount zrobionych opraw.';
   }
 
-  Future<String> pullSheetStateToLocal() async {
+  // Odcisk ostatniego pełnego importu (tylko w pamięci, do restartu aplikacji).
+  static String? _lastImportFingerprint;
+  static DateTime? _lastImportAt;
+
+  Future<String> _importFingerprint(String source) async {
+    final db = await LocalDb.instance.database;
+    // total_changes() rośnie przy każdym zapisie w bazie na tym połączeniu.
+    final res = await db.rawQuery('SELECT total_changes() AS c');
+    return '${identityHashCode(db)}|${res.first['c']}|$source';
+  }
+
+  /// [onlyIfChanged]: pomiń import, gdy ani arkusz, ani lokalna baza się nie
+  /// zmieniły (najdłużej przez 15 minut). Zwraca wtedy pusty tekst.
+  Future<String> pullSheetStateToLocal({bool onlyIfChanged = false}) async {
     final prefs = await SharedPreferences.getInstance();
     final spreadsheetId = prefs.getString('base_excel_id')?.trim() ?? '';
     final lampMask = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
@@ -1139,6 +1152,14 @@ class GoogleSyncService {
     final rows = await _fetchSheetGrid(sheetsApi, spreadsheetId, sheetTitle, valueRenderOption: 'FORMULA');
     if (rows.isEmpty) {
       throw Exception('Wybrany arkusz Google Sheets nie zawiera danych.');
+    }
+
+    final source = '$spreadsheetId|$sheetTitle|$lampMask|${jsonEncode(rows)}';
+    if (onlyIfChanged &&
+        _lastImportAt != null &&
+        DateTime.now().difference(_lastImportAt!) < const Duration(minutes: 15) &&
+        _lastImportFingerprint == await _importFingerprint(source)) {
+      return '';
     }
 
     final cols = _SheetColumns.resolve(rows.first);
@@ -1445,6 +1466,9 @@ class GoogleSyncService {
       await prefs.setString('last_conflict_diag', diagSummary);
     }
 
+    _lastImportFingerprint = await _importFingerprint(source);
+    _lastImportAt = DateTime.now();
+
     final activeName = prefs.getString('base_excel_name') ?? 'Google Sheets';
     return 'Zalogowano (${_googleSignIn.currentUser?.email}) i pobrano $importedCount opraw z arkusza "$activeName" ($sheetTitle).';
   }
@@ -1537,7 +1561,8 @@ class GoogleSyncService {
         pending.add(q);
         continue;
       }
-      final key = IdUtils.normalizeWithSuffix(q.baseId);
+      // Klucz z IDL: różne oprawy o tym samym numerze nie mogą się zlać.
+      final key = '${q.idl.trim().toLowerCase()}|${IdUtils.normalizeWithSuffix(q.baseId)}';
       if (latestByBase.containsKey(key)) {
         final prev = latestByBase[key]!;
         if (prev.id != null) {
@@ -1554,6 +1579,7 @@ class GoogleSyncService {
         ].where((e) => e.isNotEmpty).join(' ');
         latestByBase[key] = SyncQueueItem(
           id: q.id,
+          idl: q.idl,
           baseId: q.baseId,
           actualId: q.actualId,
           lampModel: q.lampModel,
@@ -1591,6 +1617,12 @@ class GoogleSyncService {
       }
     }
     pending.addAll(latestByBase.values);
+    // Zastąpione wpisy wiążemy z id wpisu, który faktycznie zostanie wysłany.
+    final Map<int, List<int>> supersededByQueueId = {
+      for (final e in latestByBase.entries)
+        if (e.value.id != null && supersededIdsByBase[e.key] != null)
+          e.value.id!: supersededIdsByBase[e.key]!,
+    };
 
     final prefs = await SharedPreferences.getInstance();
     final folderId = prefs.getString('drive_folder_id') ?? '';
@@ -1623,7 +1655,6 @@ class GoogleSyncService {
 
     int syncedCount = 0;
     final List<int> processedQueueIds = [];
-    final Map<int, String> processedBaseIdByQueueId = {};
     final List<sheets.ValueRange> batchUpdates = [];
 
     List<String> ensureRowBuffer(int targetRow) {
@@ -2066,7 +2097,6 @@ class GoogleSyncService {
 
       if (qId != null) {
         processedQueueIds.add(qId);
-        processedBaseIdByQueueId[qId] = item.baseId;
       }
       syncedCount++;
     }
@@ -2122,16 +2152,8 @@ class GoogleSyncService {
 
     for (final qId in processedQueueIds) {
       await LocalDb.instance.markQueueItemVerified(qId, attemptTs);
-      final baseIdForQ = processedBaseIdByQueueId[qId];
-      if (baseIdForQ != null && baseIdForQ.isNotEmpty) {
-        final normKey = IdUtils.normalizeRaw(baseIdForQ);
-        final oldIds = supersededIdsByBase[normKey];
-        if (oldIds != null && oldIds.isNotEmpty) {
-          for (final oldId in oldIds) {
-            await LocalDb.instance.markQueueItemVerified(oldId, attemptTs);
-          }
-          oldIds.clear();
-        }
+      for (final oldId in supersededByQueueId[qId] ?? const <int>[]) {
+        await LocalDb.instance.markQueueItemVerified(oldId, attemptTs);
       }
     }
 

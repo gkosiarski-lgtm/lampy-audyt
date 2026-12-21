@@ -1500,7 +1500,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
       bgColor = const Color(0xFFF3E5F5);
       borderColor = const Color(0xFF7B1FA2);
       textColor = _hasModule ? const Color(0xFFD50000) : const Color(0xFF4A148C);
-      suffix = '_B';
+      suffix = _hasModule ? '_BM' : '_B';
     } else if (_hasModule) {
       bgColor = const Color(0xFFFFCDD2);
       borderColor = const Color(0xFFD32F2F);
@@ -1510,7 +1510,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
       bgColor = const Color(0xFFE8F5E9);
       borderColor = const Color(0xFF2E7D32);
       textColor = const Color(0xFF1B5E20);
-      suffix = '_U';
+      suffix = '';
     } else {
       bgColor = const Color(0xFFE3F2FD);
       borderColor = const Color(0xFF1565C0);
@@ -1526,7 +1526,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
         border: Border.all(color: borderColor, width: 1.8),
       ),
       child: Text(
-        '$displayBase$suffix',
+        '${displayBase.replaceFirst(RegExp(r'_(BM|B|M|U|D\d*)$', caseSensitive: false), '')}$suffix',
         style: TextStyle(
           fontSize: 16,
           fontWeight: FontWeight.bold,

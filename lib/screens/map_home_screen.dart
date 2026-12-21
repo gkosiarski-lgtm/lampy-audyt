@@ -131,8 +131,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       }
 
       if (mounted && await LocalDb.instance.getPendingCount() == 0) {
-        await GoogleSyncService.instance.pullSheetStateToLocal();
-        if (mounted) {
+        final pulled = await GoogleSyncService.instance.pullSheetStateToLocal(onlyIfChanged: true);
+        if (mounted && pulled.isNotEmpty) {
           await _reloadAll();
         }
       }
@@ -2898,7 +2898,7 @@ class _PinsOverlayPainter extends CustomPainter {
         borderColor = isActiveDup
             ? const Color(0xFFFF6D00)
             : (isDupMember ? const Color(0xFFF9A825) : const Color(0xFF2E7D32));
-        suffix = '_U';
+        suffix = '';
         textColor = Colors.black;
       }
 
@@ -2911,7 +2911,10 @@ class _PinsOverlayPainter extends CustomPainter {
       final double shortDim = isVerticalBox ? origW : origH;
       final double longDim = isVerticalBox ? origH : origW;
       final double fontSize = (shortDim * 0.65).clamp(6.5, 10.5);
-      final String fullLabel = '$displayNum$suffix';
+      // Stary sufiks zapisany w numerze nie może się dublować z nowym.
+      final String cleanNum =
+          displayNum.replaceFirst(RegExp(r'_(BM|B|M|U|D\d*)$', caseSensitive: false), '');
+      final String fullLabel = '$cleanNum$suffix';
 
       final textPainter = TextPainter(
         text: TextSpan(
