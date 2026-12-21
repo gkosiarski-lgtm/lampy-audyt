@@ -647,9 +647,9 @@ class LocalDb {
   // --- SYNC QUEUE ---
   Future<int> enqueueAction(SyncQueueItem item) async {
     final db = await database;
-    final cleanIdl = (item.idl ?? '').trim().toLowerCase();
+    final cleanIdl = item.idl.trim().toLowerCase();
     final cleanBase = item.baseId.trim().toLowerCase();
-    final cleanActual = (item.actualId ?? '').trim().toLowerCase();
+    final cleanActual = item.actualId.trim().toLowerCase();
     final lookupKey = cleanIdl.isNotEmpty
         ? cleanIdl
         : (cleanActual.isNotEmpty ? cleanActual : cleanBase);
