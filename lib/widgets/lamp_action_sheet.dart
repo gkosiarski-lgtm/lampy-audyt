@@ -188,11 +188,11 @@ class _LampActionSheetState extends State<LampActionSheet> {
   ];
 
   static const List<String> _defaultModSpecs = [
-    '1W',
-    '2W',
+    '1,2W',
     '3W',
-    '5W',
-    'LED',
+    '3,2W',
+    '3x1W',
+    '6W',
   ];
 
   List<String> get _allKnownIds {
@@ -219,6 +219,20 @@ class _LampActionSheetState extends State<LampActionSheet> {
     final parenMatch = RegExp(r'\(([^)]+)\)').firstMatch(s);
     final candidate = parenMatch != null ? parenMatch.group(1)!.trim() : s;
 
+    // Obsługa formatów typu: 8000, 8000p, 8000P, 8000mAh, 8000 p mAh, 8Ah -> <liczba>[p]mAh
+    final numSuffixMatch = RegExp(
+      r'^(\d{3,5})(?:\s*([pP]))?(?:\s*(?:m\s*ah|mah|ah))?$',
+      caseSensitive: false,
+    ).firstMatch(candidate);
+    if (numSuffixMatch != null) {
+      final numPart = numSuffixMatch.group(1)!;
+      final pPart = (numSuffixMatch.group(2) ?? '').toLowerCase();
+      final val = int.tryParse(numPart);
+      if (val != null && val >= 500 && val <= 20000) {
+        return '${val}${pPart}mAh';
+      }
+    }
+
     final parsedNum = double.tryParse(candidate.replaceAll(',', '.'));
     if (parsedNum != null && (parsedNum > 20000 || parsedNum < 500 || (candidate.contains('.') && parsedNum > 1000))) {
       return '';
@@ -234,45 +248,16 @@ class _LampActionSheetState extends State<LampActionSheet> {
       return '';
     }
 
-    final numMatch = RegExp(r'^(\d{3,5})\s*(?:mah|p)?$', caseSensitive: false).firstMatch(candidate);
-    if (numMatch != null) {
-      final val = int.tryParse(numMatch.group(1)!) ?? 0;
-      if (val < 500 || val > 20000) return '';
-      return '${numMatch.group(1)}mAh';
-    }
-    return '';
-  }
-
-  String _normalizeBatteryTechOption(String? raw) {
-    final s = (raw ?? '').trim();
-    if (s.isEmpty) return '';
-    if (RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(s)) return '';
-    if (RegExp(r'^[0-9A-Fa-f]{2}-[0-9A-Fa-f]{2}-').hasMatch(s)) return '';
-    if (s.length > 16) return '';
-    final clean = s.replaceAll(RegExp(r'[^A-Za-z0-9\-]'), '');
-    if (clean.length < 2) return '';
-    return clean;
-  }
-
-  String _inferModulePowerFromModel(String rawModel) {
-    final s = rawModel.trim();
-    if (s.isEmpty) return '';
-    final parsed = AwexModelCatalog.parseModelEntry(s);
-    final candidateText = parsed.fullName.isNotEmpty ? parsed.fullName : s;
-
-    final matches = RegExp(r'(\d+(?:[.,]\d+)?)\s*W\b', caseSensitive: false).allMatches(candidateText);
-    for (final m in matches) {
-      final rawNum = m.group(1)!.trim();
-      final endIdx = m.end;
-      final after = endIdx < candidateText.length ? candidateText[endIdx] : '';
-      if (after.toLowerCase() != 'x') {
-        return '${rawNum}W';
+    final mahMatch = RegExp(r'(\d{3,5})\s*([pP])?\s*m\s*ah', caseSensitive: false).firstMatch(candidate);
+    if (mahMatch != null) {
+      final val = int.tryParse(mahMatch.group(1)!);
+      final pPart = (mahMatch.group(2) ?? '').toLowerCase();
+      if (val != null && val >= 500 && val <= 20000) {
+        return '${val}${pPart}mAh';
       }
     }
-    if (matches.isNotEmpty) {
-      return '${matches.first.group(1)!.trim()}W';
-    }
-    return '';
+
+    return candidate;
   }
 
   String _inferBatteryCapacityFromModelOrHistory(String rawModel, LampStatus? st) {
@@ -320,212 +305,50 @@ class _LampActionSheetState extends State<LampActionSheet> {
     final s = (raw ?? '').trim();
     if (s.isEmpty) return '';
     final parenMatch = RegExp(r'\(([^)]+)\)').firstMatch(s);
-    final candidate = parenMatch != null ? parenMatch.group(1)!.trim() : s;
+    final candidate = (parenMatch != null ? parenMatch.group(1)! : s).trim();
 
-    if (RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(candidate)) return '';
-    if (RegExp(r'^[0-9A-Fa-f]{2}-[0-9A-Fa-f]{2}-').hasMatch(candidate)) return '';
+    // Format wielooprawowy np. 3x1W / 3 x 1w -> 3x1W
+    final multiMatch = RegExp(r'^(\d+)\s*[xX*]\s*(\d+(?:[.,]\d+)?)\s*[wW]$').firstMatch(candidate);
+    if (multiMatch != null) {
+      final count = multiMatch.group(1)!;
+      final unitPower = multiMatch.group(2)!.replaceAll('.', ',');
+      return '${count}x${unitPower}W';
+    }
 
-    final wattMatch = RegExp(r'^(\d+(?:[.,]\d+)?)\s*w$', caseSensitive: false).firstMatch(candidate);
+    // Pojedyncza moc w W (np. 6W, 3.2W, 3,2w, 1.2W) -> ujednolicenie do przecinka i wielkiego W
+    final wattMatch = RegExp(r'^(\d+(?:[.,]\d+)?)\s*[wW]$').firstMatch(candidate);
     if (wattMatch != null) {
-      return '${wattMatch.group(1)!.replaceAll(',', '.')}W';
+      final numPart = wattMatch.group(1)!.replaceAll('.', ',');
+      return '${numPart}W';
     }
-    if (RegExp(r'^[A-Za-z0-9\-]{2,10}$').hasMatch(candidate) &&
-        !RegExp(r'^(XII|XI|IX|VIII|VII|VI|IV|III|II|I|V|X)$', caseSensitive: false).hasMatch(candidate)) {
-      return candidate.toUpperCase();
-    }
-    return '';
+
+    final lower = candidate.toLowerCase();
+    if (lower == 'led') return 'LED';
+    return candidate;
   }
 
-  List<String> _mergeUniqueOptions(
-    List<String> recent,
-    List<String> fromStatuses,
-    List<String> defaults,
-    String Function(String?) normalizer,
-  ) {
-    final result = <String>[];
-    final seen = <String>{};
-    for (final list in [recent, fromStatuses, defaults]) {
-      for (final raw in list) {
-        final v = normalizer(raw);
-        if (v.isEmpty) continue;
-        final key = v.toLowerCase();
-        if (!seen.contains(key)) {
-          seen.add(key);
-          result.add(v);
-        }
+  List<String> _extractModelModuleCandidates(String rawModel, LampStatus? st) {
+    final out = <String>[];
+    final sources = <String>[
+      rawModel,
+      st?.lampModel ?? '',
+      if (rawModel.trim().isNotEmpty) AwexModelCatalog.codeToFullName[rawModel.trim().toUpperCase()] ?? '',
+      if ((st?.baseId ?? '').trim().isNotEmpty) AwexModelCatalog.codeToFullName[st!.baseId.trim().toUpperCase()] ?? '',
+    ];
+    final multiRe = RegExp(r'\b(\d+\s*[xX*]\s*\d+(?:[.,]\d+)?\s*W)\b');
+    final singleRe = RegExp(r'\b(\d+(?:[.,]\d+)?\s*W)\b');
+    for (final src in sources) {
+      if (src.trim().isEmpty) continue;
+      for (final m in multiRe.allMatches(src)) {
+        final norm = _normalizeModuleSpecOption(m.group(1));
+        if (norm.isNotEmpty && !out.contains(norm)) out.add(norm);
+      }
+      for (final m in singleRe.allMatches(src)) {
+        final norm = _normalizeModuleSpecOption(m.group(1));
+        if (norm.isNotEmpty && !out.contains(norm)) out.add(norm);
       }
     }
-    return result.take(6).toList();
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    final st = widget.existingStatus;
-    _isSavedInDb = st != null;
-
-    final scanned = widget.prefilledScannedId?.trim() ?? '';
-    final initialCurrent = scanned.isNotEmpty
-        ? scanned
-        : ((st?.actualId.isNotEmpty == true)
-            ? st!.actualId
-            : (widget.pin.currentId.isNotEmpty ? widget.pin.currentId : ''));
-
-    final initialBatCap = _normalizeBatteryCapOption(st?.batteryCapacity);
-    _currentIdCtrl = TextEditingController(text: initialCurrent);
-    final pinCode = widget.pin.detectedModel.trim();
-    final pinPrefixedModel = pinCode.isNotEmpty
-        ? AwexModelCatalog.toPrefixedDisplay(pinCode)
-        : '';
-
-    final rawSavedModel = st?.lampModel.trim() ?? '';
-    final parsedSaved = AwexModelCatalog.parseModelEntry(rawSavedModel);
-    final String initialModel;
-    if (rawSavedModel.isNotEmpty) {
-      initialModel = AwexModelCatalog.toPrefixedDisplay(rawSavedModel);
-      _isModelUnverified = parsedSaved.isUnverified;
-      _estimatedModelBattery = parsedSaved.batteryCapacity;
-    } else {
-      initialModel = pinPrefixedModel;
-      _isModelUnverified = pinPrefixedModel.isNotEmpty;
-      _estimatedModelBattery = pinCode.isNotEmpty
-          ? AwexModelCatalog.defaultBatteryForCode(pinCode)
-          : '';
-    }
-    _modelCtrl = TextEditingController(text: initialModel);
-    _mapSuggestedModel = initialModel.isNotEmpty ? initialModel : pinPrefixedModel;
-    final safeRawBat = _normalizeBatteryCapOption(st?.batteryCapacity);
-    _batCapCtrl = TextEditingController(
-      text: initialBatCap.isNotEmpty ? initialBatCap : safeRawBat,
-    );
-    _batTechCtrl = TextEditingController(text: st?.batteryTech ?? '');
-    _modSpecCtrl = TextEditingController(text: st?.moduleSpec ?? '');
-    _commentCtrl = TextEditingController(
-      text: (widget.initialComment?.trim().isNotEmpty == true)
-          ? widget.initialComment!.trim()
-          : (st?.comment ?? ''),
-    );
-    final prefilledCoords = widget.prefilledCoords?.trim() ?? '';
-    _coordsCtrl = TextEditingController(
-      text: prefilledCoords.isNotEmpty
-          ? prefilledCoords
-          : ((st?.coordsRaw.isNotEmpty == true)
-              ? st!.coordsRaw
-              : GoogleSyncService.formatShortCoordEntry(
-                  widget.pin.pdfName,
-                  widget.pin.centerX,
-                  widget.pin.centerY,
-                )),
-    );
-
-    _hasBattery = st?.hasBattery ?? false;
-    _hasModule = st?.hasModule ?? false;
-    if (_batCapCtrl.text.trim().isEmpty) {
-      final inferredBat = _inferBatteryCapacityFromModelOrHistory(_modelCtrl.text, st);
-      if (inferredBat.isNotEmpty) {
-        _batCapCtrl.text = inferredBat;
-      }
-    }
-    if (_modSpecCtrl.text.trim().isEmpty) {
-      final inferredMod = _inferModulePowerFromModel(_modelCtrl.text);
-      if (inferredMod.isNotEmpty) {
-        _modSpecCtrl.text = inferredMod;
-      }
-    }
-    _isDeleted = widget.initialDeleted ?? (st?.isDeleted ?? false);
-    if (widget.initialDeleted == true) {
-      _clearDeletedCol = false;
-      _hasDirtyEdits = true;
-    }
-    _isOutOfBase = (st?.isOutOfBase ?? false) || widget.addNewExcelRowMode;
-    _addAsNewRecord = widget.initialAddAsNewRecord ?? !widget.appendCoordsMode;
-    _hasRelocatedCoords = (st?.hasRelocatedCoords ?? false) ||
-        widget.forceSaveCoords ||
-        _isOutOfBase ||
-        prefilledCoords.isNotEmpty;
-    _appendCoords = widget.appendCoordsMode;
-
-    if (scanned.isNotEmpty ||
-        prefilledCoords.isNotEmpty ||
-        (widget.initialComment?.trim().isNotEmpty == true)) {
-      _hasDirtyEdits = true;
-    }
-
-    _existingPhotoUrl = (st?.photoDriveUrl.isNotEmpty == true) ? st!.photoDriveUrl : null;
-    if (st?.photoLocalPath.isNotEmpty == true && File(st!.photoLocalPath).existsSync()) {
-      _photoPath = st.photoLocalPath;
-    }
-    _savedAuthor = st?.author ?? '';
-    _savedUpdatedAt = st?.updatedAt ?? '';
-    _photoTimestamp = GoogleSyncService.extractHumanDateTimeFromText(st?.updatedAt);
-
-    _existingModulePhotoUrl =
-        (st?.modulePhotoDriveUrl.isNotEmpty == true) ? st!.modulePhotoDriveUrl : null;
-    if (st?.modulePhotoLocalPath.isNotEmpty == true && File(st!.modulePhotoLocalPath).existsSync()) {
-      _modulePhotoPath = st.modulePhotoLocalPath;
-    }
-    _modulePhotoTimestamp = GoogleSyncService.extractHumanDateTimeFromText(st?.modulePhotoDriveUrl);
-
-    final statusCaps = <String>[];
-    final statusTechs = <String>[];
-    final statusMods = <String>[];
-    for (final item in widget.allStatuses.values) {
-      if (item.batteryCapacity.trim().isNotEmpty) statusCaps.add(item.batteryCapacity.trim());
-      if (item.batteryTech.trim().isNotEmpty) statusTechs.add(item.batteryTech.trim());
-      if (item.moduleSpec.trim().isNotEmpty) statusMods.add(item.moduleSpec.trim());
-    }
-    final currentInferredBat = _inferBatteryCapacityFromModelOrHistory(
-      initialModel.isNotEmpty ? initialModel : pinPrefixedModel,
-      st,
-    );
-    final capSeedOptions = currentInferredBat.isNotEmpty
-        ? [currentInferredBat, '8000mAh', ..._defaultBatCaps]
-        : ['8000mAh', ..._defaultBatCaps];
-    _recentBatCaps = _mergeUniqueOptions(const [], statusCaps, capSeedOptions, _normalizeBatteryCapOption);
-    _recentBatTechs = _mergeUniqueOptions(const [], statusTechs, _defaultBatTechs, _normalizeBatteryTechOption);
-    final activeModelText = initialModel.isNotEmpty ? initialModel : pinPrefixedModel;
-    final currentInferredMod = _inferModulePowerFromModel(activeModelText);
-    final modSeedOptions = currentInferredMod.isNotEmpty
-        ? [currentInferredMod, ..._defaultModSpecs]
-        : _defaultModSpecs;
-    _recentModSpecs = _mergeUniqueOptions(const [], statusMods, modSeedOptions, _normalizeModuleSpecOption);
-
-    _batCapCtrl.addListener(_onTextChanged);
-    _batTechCtrl.addListener(_onTextChanged);
-    _modSpecCtrl.addListener(_onTextChanged);
-    _currentIdCtrl.addListener(_onTextChanged);
-    _modelCtrl.addListener(_onTextChanged);
-    _commentCtrl.addListener(_onTextChanged);
-    _coordsCtrl.addListener(_onTextChanged);
-
-    _loadPrefsAndHistory(statusCaps, statusTechs, statusMods);
-
-    if (_photoPath == null && _existingPhotoUrl != null) {
-      _tryLoadRemotePhoto(_existingPhotoUrl!, isModule: false);
-    }
-    if (_modulePhotoPath == null && _existingModulePhotoUrl != null) {
-      _tryLoadRemotePhoto(_existingModulePhotoUrl!, isModule: true);
-    }
-  }
-
-  void _onTextChanged() {
-    if (mounted) {
-      setState(() => _hasDirtyEdits = true);
-    }
-  }
-
-  void _markDirty([VoidCallback? fn]) {
-    if (!mounted) return;
-    setState(() {
-      if (fn != null) fn();
-      _hasDirtyEdits = true;
-    });
-  }
-
-  String _normalizeLampModelOption(String? raw) {
-    final clean = (raw ?? '').trim();
-    if (clean.isEmpty) return '';
-    return AwexModelCatalog.toPrefixedDisplay(clean);
+    return out;
   }
 
   Future<void> _loadPrefsAndHistory(
@@ -604,7 +427,13 @@ class _LampActionSheetState extends State<LampActionSheet> {
       _mapSuggestedModel = resolvedSuggested;
       _recentBatCaps = _mergeUniqueOptions(caps, statusCaps, _defaultBatCaps, _normalizeBatteryCapOption);
       _recentBatTechs = _mergeUniqueOptions(techs, statusTechs, _defaultBatTechs, _normalizeBatteryTechOption);
-      _recentModSpecs = _mergeUniqueOptions(mods, statusMods, _defaultModSpecs, _normalizeModuleSpecOption);
+      final modelModCandidates = _extractModelModuleCandidates(_modelCtrl.text, widget.existingStatus);
+      _recentModSpecs = _mergeUniqueOptions(
+        [...modelModCandidates, ...mods],
+        statusMods,
+        _defaultModSpecs,
+        _normalizeModuleSpecOption,
+      );
       _recentModels = uniqueModels;
     });
   }
