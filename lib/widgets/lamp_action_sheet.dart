@@ -1141,6 +1141,82 @@ class _LampActionSheetState extends State<LampActionSheet> {
     }
   }
 
+  String _normalizeLampModelOption(String? raw) {
+    final s = (raw ?? '').trim();
+    if (s.isEmpty) return '';
+    final extracted = AwexModelCatalog.extractPlanModelCode(s);
+    return (extracted ?? s).trim();
+  }
+
+  String _normalizeBatteryTechOption(String? raw) {
+    final s = (raw ?? '').trim();
+    if (s.isEmpty) return '';
+    final lower = s.toLowerCase().replaceAll(RegExp(r'\s+'), '');
+    if (lower.contains('lifepo') || lower == 'lfp') return 'LiFePO4';
+    if (lower.contains('nimh') || lower == 'ni-mh') return 'NiMH';
+    if (lower.contains('li-ion') || lower == 'liion') return 'Li-Ion';
+    if (lower == 'pb' || lower.contains('ołowi') || lower.contains('lead')) return 'Pb';
+    return s;
+  }
+
+  String _inferModulePowerFromModel(String rawModel, LampStatus? st) {
+    final candidates = _extractModelModuleCandidates(rawModel, st);
+    return candidates.isNotEmpty ? candidates.first : '';
+  }
+
+  List<String> _mergeUniqueOptions(
+    Iterable<String> primary,
+    Iterable<String> secondary,
+    Iterable<String> fallback,
+    String Function(String?) normalizer,
+  ) {
+    final counts = <String, int>{};
+    final order = <String>[];
+    void addAll(Iterable<String> items, int weight) {
+      for (final raw in items) {
+        final norm = normalizer(raw).trim();
+        if (norm.isEmpty) continue;
+        final key = norm.toLowerCase();
+        if (!counts.containsKey(key)) {
+          counts[key] = 0;
+          order.add(norm);
+        }
+        counts[key] = counts[key]! + weight;
+      }
+    }
+    addAll(primary, 10);
+    addAll(secondary, 3);
+    addAll(fallback, 1);
+
+    final byNorm = <String, String>{};
+    for (final item in order) {
+      final key = item.toLowerCase();
+      final prev = byNorm[key];
+      if (prev == null || (counts[key] ?? 0) > 1) {
+        byNorm[key] = item;
+      }
+    }
+    final list = byNorm.values.toList();
+    list.sort((a, b) {
+      final ca = counts[a.toLowerCase()] ?? 0;
+      final cb = counts[b.toLowerCase()] ?? 0;
+      if (cb != ca) return cb.compareTo(ca);
+      return a.compareTo(b);
+    });
+    return list;
+  }
+
+  void _markDirty() {
+    if (!mounted) return;
+    setState(() {
+      _isSavedInDb = false;
+    });
+  }
+
+  void _onTextChanged() {
+    _markDirty();
+  }
+
   @override
   void dispose() {
     _batCapCtrl.removeListener(_onTextChanged);
