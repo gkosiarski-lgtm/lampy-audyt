@@ -649,26 +649,57 @@ class LocalDb {
     final db = await database;
     final cleanIdl = (item.idl ?? '').trim().toLowerCase();
     final cleanBase = item.baseId.trim().toLowerCase();
-    if (cleanIdl.isNotEmpty || cleanBase.isNotEmpty) {
+    final cleanActual = (item.actualId ?? '').trim().toLowerCase();
+    final lookupKey = cleanIdl.isNotEmpty
+        ? cleanIdl
+        : (cleanActual.isNotEmpty ? cleanActual : cleanBase);
+    if (lookupKey.isNotEmpty) {
+      final whereClause = cleanIdl.isNotEmpty
+          ? "synced = 0 AND LOWER(TRIM(COALESCE(idl, ''))) = ?"
+          : (cleanActual.isNotEmpty
+              ? "synced = 0 AND (LOWER(TRIM(COALESCE(actual_id, ''))) = ? OR LOWER(TRIM(base_id)) = ?)"
+              : "synced = 0 AND LOWER(TRIM(base_id)) = ?");
+      final whereArgs = cleanIdl.isNotEmpty
+          ? [cleanIdl]
+          : (cleanActual.isNotEmpty ? [cleanActual, cleanBase] : [cleanBase]);
       final existing = await db.query(
         'sync_queue',
-        where: cleanIdl.isNotEmpty
-            ? 'synced = 0 AND LOWER(TRIM(COALESCE(idl, ''))) = ?'
-            : 'synced = 0 AND LOWER(TRIM(base_id)) = ?',
-        whereArgs: [cleanIdl.isNotEmpty ? cleanIdl : cleanBase],
+        where: whereClause,
+        whereArgs: whereArgs,
         orderBy: 'id DESC',
         limit: 1,
       );
       if (existing.isNotEmpty) {
         final existingId = existing.first['id'] as int;
+        final prevRow = existing.first;
         final map = item.toMap()..remove('id');
+        // Zachowaj najpełniejsze dane z poprzedniego niezsynchronizowanego wpisu dla tego samego IDL
+        final prevModel = (prevRow['lamp_model'] as String? ?? '').trim();
+        final nextModel = (map['lamp_model'] as String? ?? '').trim();
+        if (nextModel.isEmpty && prevModel.isNotEmpty) map['lamp_model'] = prevModel;
+        final prevBat = (prevRow['has_battery'] as int? ?? 0) == 1;
+        if ((map['has_battery'] as int? ?? 0) == 0 && prevBat) {
+          map['has_battery'] = 1;
+          if ((map['battery_capacity'] as String? ?? '').trim().isEmpty) {
+            map['battery_capacity'] = prevRow['battery_capacity'];
+          }
+          if ((map['battery_tech'] as String? ?? '').trim().isEmpty) {
+            map['battery_tech'] = prevRow['battery_tech'];
+          }
+        }
+        final prevMod = (prevRow['has_module'] as int? ?? 0) == 1;
+        if ((map['has_module'] as int? ?? 0) == 0 && prevMod) {
+          map['has_module'] = 1;
+          if ((map['module_spec'] as String? ?? '').trim().isEmpty) {
+            map['module_spec'] = prevRow['module_spec'];
+          }
+        }
         await db.update('sync_queue', map, where: 'id = ?', whereArgs: [existingId]);
         return existingId;
       }
     }
     return await db.insert('sync_queue', item.toMap());
   }
-
 
   Future<int> getPendingQueueCount() async {
     final db = await database;
