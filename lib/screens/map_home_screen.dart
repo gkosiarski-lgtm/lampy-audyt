@@ -1545,6 +1545,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     String? prefilledCoords,
     String? initialComment,
     bool? initialDeleted,
+    bool? initialAddAsNewRecord,
     bool forceSaveCoords = false,
     bool appendCoordsMode = false,
     bool addNewExcelRowMode = false,
@@ -1558,6 +1559,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     bool activeForceCoords = forceSaveCoords;
     bool activeAppendCoords = appendCoordsMode;
     bool activeAddNewRow = addNewExcelRowMode;
+    bool? activeAddAsNewRecord = initialAddAsNewRecord;
 
     while (mounted) {
       final existing = forceFreshStatus ? null : _resolveStatusForPin(activePin);
@@ -1581,6 +1583,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           forceSaveCoords: activeForceCoords,
           appendCoordsMode: activeAppendCoords,
           addNewExcelRowMode: activeAddNewRow,
+          initialAddAsNewRecord: activeAddAsNewRecord,
           duplicateGroupPins: dupGroup,
         ),
       );
@@ -1634,6 +1637,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         activeForceCoords = false;
         activeAppendCoords = false;
         activeAddNewRow = false;
+        activeAddAsNewRecord = null;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _zoomToPin(nextPin);
         });
@@ -1916,21 +1920,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       isManualPin: true,
     );
 
-    if (!forceNewRow) {
-      await LocalDb.instance.insertNewManualPin(newPin);
-      final refreshedStatuses = await LocalDb.instance.getAllStatusesMap();
-      final updatedPins = _deduplicatePins(
-        await LocalDb.instance.getPinsForPage(_selectedPdf, pageIndex),
-        statuses: refreshedStatuses.values.toList(),
-      );
-      if (!mounted) return;
-      setState(() {
-        _statuses = refreshedStatuses;
-        _pagePins = updatedPins;
-        _pinStatusCache = _buildPinStatusCache(updatedPins, refreshedStatuses.values.toList());
-        _lastHighlightedId = formattedId;
-      });
-    }
+    // Nie wstawiamy pina do SQLite przed zapisem w LampActionSheet,
+    // aby anulowanie lub ponowna próba nie zostawiały osieroconych „bliźniaków” w bazie.
 
     final pickedCoords = GoogleSyncService.formatShortCoordEntry(_selectedPdf, tapX, tapY);
     await _openLampActionSheet(
@@ -1938,9 +1929,10 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       prefilledScannedId: formattedId,
       prefilledCoords: pickedCoords,
       initialComment: initialComment,
+      initialAddAsNewRecord: forceNewRow,
       forceSaveCoords: true,
       appendCoordsMode: !forceNewRow,
-      addNewExcelRowMode: forceNewRow,
+      addNewExcelRowMode: false,
       forceFreshStatus: forceNewRow,
     );
   }
