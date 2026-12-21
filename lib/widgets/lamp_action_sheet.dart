@@ -351,6 +351,78 @@ class _LampActionSheetState extends State<LampActionSheet> {
     return out;
   }
 
+  @override
+  void initState() {
+    super.initState();
+    final st = widget.existingStatus;
+    _addAsNewRecord = widget.initialAddAsNewRecord ?? false;
+
+    final initialId = (widget.prefilledScannedId ?? '').trim().isNotEmpty
+        ? widget.prefilledScannedId!.trim()
+        : ((st?.actualId.trim().isNotEmpty == true && st!.actualId.trim().toLowerCase() != 'brak')
+            ? st.actualId.trim()
+            : widget.pin.rawId.trim());
+    _currentIdCtrl = TextEditingController(text: initialId);
+
+    final initialModel = (st?.lampModel.trim().isNotEmpty == true)
+        ? st!.lampModel.trim()
+        : widget.pin.detectedModel.trim();
+    _modelCtrl = TextEditingController(text: initialModel);
+
+    _batCapCtrl = TextEditingController(text: st?.batteryCapacity ?? '');
+    _batTechCtrl = TextEditingController(text: st?.batteryTech ?? '');
+    _modSpecCtrl = TextEditingController(text: st?.moduleSpec ?? '');
+    _commentCtrl = TextEditingController(text: widget.initialComment ?? (st?.notes ?? ''));
+
+    final initialCoords = (widget.prefilledCoords ?? '').trim().isNotEmpty
+        ? widget.prefilledCoords!.trim()
+        : (st?.coordsRaw ?? '');
+    _coordsCtrl = TextEditingController(text: initialCoords);
+
+    _hasBattery = st?.hasBattery ?? false;
+    _hasModule = st?.hasModule ?? false;
+    _isDeleted = widget.initialDeleted ?? (st?.isDeleted ?? false);
+    _isOutOfBase = st?.isOutOfBase ?? false;
+    _hasRelocatedCoords = false;
+    _appendCoords = widget.appendCoordsMode;
+    _isSavedInDb = st != null;
+
+    _existingPhotoUrl = st?.photoUrl;
+    _existingModulePhotoUrl = st?.modulePhotoUrl;
+
+    _currentIdCtrl.addListener(_onTextChanged);
+    _modelCtrl.addListener(_onTextChanged);
+    _batCapCtrl.addListener(_onTextChanged);
+    _batTechCtrl.addListener(_onTextChanged);
+    _modSpecCtrl.addListener(_onTextChanged);
+    _commentCtrl.addListener(_onTextChanged);
+    _coordsCtrl.addListener(_onTextChanged);
+
+    final statusCaps = <String>[
+      for (final item in widget.allStatuses.values)
+        if (item.batteryCapacity.trim().isNotEmpty) item.batteryCapacity.trim(),
+    ];
+    final statusTechs = <String>[
+      for (final item in widget.allStatuses.values)
+        if (item.batteryTech.trim().isNotEmpty) item.batteryTech.trim(),
+    ];
+    final statusMods = <String>[
+      for (final item in widget.allStatuses.values)
+        if (item.moduleSpec.trim().isNotEmpty) item.moduleSpec.trim(),
+    ];
+
+    _recentBatCaps = _mergeUniqueOptions(const [], statusCaps, _defaultBatCaps, _normalizeBatteryCapOption);
+    _recentBatTechs = _mergeUniqueOptions(const [], statusTechs, _defaultBatTechs, _normalizeBatteryTechOption);
+    final modelModCandidates = _extractModelModuleCandidates(_modelCtrl.text, st);
+    _recentModSpecs = _mergeUniqueOptions(modelModCandidates, statusMods, _defaultModSpecs, _normalizeModuleSpecOption);
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _loadPrefsAndHistory(statusCaps, statusTechs, statusMods);
+      }
+    });
+  }
+
   Future<void> _loadPrefsAndHistory(
     List<String> statusCaps,
     List<String> statusTechs,
