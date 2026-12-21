@@ -1722,24 +1722,35 @@ class GoogleSyncService {
       final normActual = actualId.isNotEmpty ? IdUtils.normalizeRaw(actualId) : '';
 
       final List<int> matchingRows = [];
-      for (int r = 1; r < rows.length; r++) {
-        final row = rows[r];
-        final oldVal = cols.oldNumber != -1 ? _cellStr(row, cols.oldNumber) : '';
-        final actVal = cols.actualNumber != -1 ? _cellStr(row, cols.actualNumber) : '';
-
-        bool matches = false;
-        if (oldVal.isNotEmpty &&
-            !oldVal.toLowerCase().contains('brak-nowa') &&
-            IdUtils.normalizeRaw(oldVal) == normBase) {
-          matches = true;
-        }
-        if (!matches && actVal.isNotEmpty && actVal.toLowerCase() != 'brak') {
-          final normRowAct = IdUtils.normalizeRaw(actVal);
-          if (normRowAct == normBase || (normActual.isNotEmpty && normRowAct == normActual)) {
-            matches = true;
+      final cleanItemIdl = item.idl.trim().toLowerCase();
+      if (cleanItemIdl.isNotEmpty && cols.idl != -1) {
+        for (int r = 1; r < rows.length; r++) {
+          final rowIdl = _cellStr(rows[r], cols.idl).trim().toLowerCase();
+          if (rowIdl == cleanItemIdl) {
+            matchingRows.add(r);
           }
         }
-        if (matches) matchingRows.add(r);
+      }
+      if (matchingRows.isEmpty) {
+        for (int r = 1; r < rows.length; r++) {
+          final row = rows[r];
+          final oldVal = cols.oldNumber != -1 ? _cellStr(row, cols.oldNumber) : '';
+          final actVal = cols.actualNumber != -1 ? _cellStr(row, cols.actualNumber) : '';
+
+          bool matches = false;
+          if (oldVal.isNotEmpty &&
+              !oldVal.toLowerCase().contains('brak-nowa') &&
+              IdUtils.normalizeRaw(oldVal) == normBase) {
+            matches = true;
+          }
+          if (!matches && actVal.isNotEmpty && actVal.toLowerCase() != 'brak') {
+            final normRowAct = IdUtils.normalizeRaw(actVal);
+            if (normRowAct == normBase || (normActual.isNotEmpty && normRowAct == normActual)) {
+              matches = true;
+            }
+          }
+          if (matches) matchingRows.add(r);
+        }
       }
 
       final int pdfOccurrenceCount = allPins
