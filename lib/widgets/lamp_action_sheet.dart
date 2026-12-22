@@ -399,6 +399,11 @@ class _LampActionSheetState extends State<LampActionSheet> {
     _hasRelocatedCoords = false;
     _appendCoords = widget.appendCoordsMode;
     _isSavedInDb = st != null;
+    if (widget.pin.idl.startsWith('TMP-')) {
+      _addAsNewRecord = true;
+      _isOutOfBase = true;
+      _hasRelocatedCoords = true;
+    }
 
     _existingPhotoUrl = st?.photoDriveUrl;
     _existingModulePhotoUrl = st?.modulePhotoDriveUrl;

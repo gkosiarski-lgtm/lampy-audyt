@@ -1411,6 +1411,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         pageIndex: _selectedPage,
         rawId: newId,
         currentId: newId,
+        idl: LocalDb.instance.allocateTempIdl(),
         x0: tapX - _manualPinHalfWidth(newId, fallback: halfW),
         y0: tapY - halfH,
         x1: tapX + _manualPinHalfWidth(newId, fallback: halfW),
