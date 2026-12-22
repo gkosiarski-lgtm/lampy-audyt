@@ -2,7 +2,13 @@ class IdUtils {
   static const String defaultLampMask = 'xx-xx-xxxx-xxxx';
 
   /// Czyści i normalizuje numer do postaci wielkich liter bez zbędnych znaków
+  static final Map<String, String> _normCache = {};
   static String normalizeRaw(String? input) {
+    if (_normCache.length > 20000) _normCache.clear();
+    return _normCache.putIfAbsent(input ?? '', () => _normalizeRawUncached(input ?? ''));
+  }
+
+  static String _normalizeRawUncached(String? input) {
     if (input == null) return '';
     return input.toUpperCase().replaceAll('O', '0').replaceAll(RegExp(r'[^0-9A-Z]'), '');
   }

@@ -6,12 +6,19 @@ import 'id_utils.dart';
 /// Czy pole z PDF jest już zastąpione pinezką z arkusza: jakiś wiersz ma
 /// współrzędne w tym miejscu albo wszystkie wiersze tego numeru mają
 /// współrzędne (oprawy przeniesione lub rozstrzygnięte).
+Iterable<LampStatus>? _indexedFor;
+Map<String, List<LampStatus>> _byNumber = {};
+
 bool isFieldReplaced(LampPin pin, Iterable<LampStatus> statuses) {
-  final number = IdUtils.normalizeRaw(pin.rawId);
-  final rows = statuses
-      .where((s) => !s.isOutOfBase && IdUtils.normalizeRaw(s.baseId) == number)
-      .toList();
-  if (rows.isEmpty) return false;
+  if (!identical(statuses, _indexedFor)) {
+    _indexedFor = statuses;
+    _byNumber = {};
+    for (final s in statuses) {
+      if (!s.isOutOfBase) _byNumber.putIfAbsent(IdUtils.normalizeRaw(s.baseId), () => []).add(s);
+    }
+  }
+  final rows = _byNumber[IdUtils.normalizeRaw(pin.rawId)];
+  if (rows == null) return false;
   if (rows.every((s) => s.coordsRaw.trim().isNotEmpty)) return true;
   final prefix = IdUtils.extractPlanPrefix(pin.pdfName);
   return rows.any((s) => GoogleSyncService.parseAllPdfCoords(s.coordsRaw).any((pt) =>

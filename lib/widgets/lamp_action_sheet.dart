@@ -403,6 +403,11 @@ class _LampActionSheetState extends State<LampActionSheet> {
     _hasRelocatedCoords = false;
     _appendCoords = widget.appendCoordsMode;
     _isSavedInDb = st != null;
+    // Wskazane na planie miejsce ma trafić do bazy przy zapisie.
+    if ((widget.prefilledCoords ?? '').trim().isNotEmpty ||
+        (widget.forceSaveCoords && widget.pin.isManualPin && st == null)) {
+      _hasRelocatedCoords = true;
+    }
     if (widget.pin.idl.startsWith('TMP-')) {
       _addAsNewRecord = true;
       _isOutOfBase = true;
@@ -581,7 +586,12 @@ class _LampActionSheetState extends State<LampActionSheet> {
       final local = (isModule ? st.modulePhotoLocalPath : st.photoLocalPath).trim();
       final url = (isModule ? st.modulePhotoDriveUrl : st.photoDriveUrl).trim();
       try {
-        if (local.isNotEmpty && File(local).existsSync()) {
+        if (url.isNotEmpty) {
+          await _tryLoadRemotePhoto(url, isModule: isModule);
+          if (!mounted) return;
+        }
+        final missing = (isModule ? _remoteModulePhotoBytes : _remotePhotoBytes) == null;
+        if (missing && local.isNotEmpty && File(local).existsSync()) {
           // Tylko podgląd: nie ustawiamy ścieżki, żeby nie wysyłać zdjęcia ponownie.
           final bytes = await File(local).readAsBytes();
           if (!mounted) return;
@@ -592,9 +602,6 @@ class _LampActionSheetState extends State<LampActionSheet> {
               _remotePhotoBytes = bytes;
             }
           });
-        } else if (url.isNotEmpty) {
-          await _tryLoadRemotePhoto(url, isModule: isModule);
-          if (!mounted) return;
         }
       } catch (e) {
         debugPrint('Nie udało się wczytać zdjęcia: $e');

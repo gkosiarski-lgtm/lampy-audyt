@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -1479,13 +1480,30 @@ class GoogleSyncService {
     await prefs.setString('row_signatures', jsonEncode(sig));
   }
 
+  /// Co właśnie robi synchronizacja (pusty tekst = nic).
+  static final ValueNotifier<String> activity = ValueNotifier<String>('');
+  bool _photosDeferred = false;
+
   Future<String> flushOfflineQueue() {
-    final run = _flushChain.then((_) => _flushOfflineQueueInternal());
+    final run = _flushChain.then((_) async {
+      try {
+        activity.value = 'Wysyłanie danych…';
+        _photosDeferred = false;
+        final msg = await _flushOfflineQueueInternal(withPhotos: false);
+        if (_photosDeferred) {
+          activity.value = 'Dane wysłane. Wysyłanie zdjęć…';
+          await _flushOfflineQueueInternal(withPhotos: true);
+        }
+        return msg;
+      } finally {
+        activity.value = '';
+      }
+    });
     _flushChain = run.then<void>((_) {}, onError: (_) {});
     return run;
   }
 
-  Future<String> _flushOfflineQueueInternal() async {
+  Future<String> _flushOfflineQueueInternal({required bool withPhotos}) async {
     final rawPending = await LocalDb.instance.getPendingQueue();
     if (rawPending.isEmpty) {
       return 'Wszystkie dane są już zsynchronizowane.';
@@ -1601,7 +1619,6 @@ class GoogleSyncService {
           _cellStr(r, cols.idl).trim().toLowerCase(): _rowSignature(r),
     };
     final conflicts = <String>{};
-    final writtenIdls = <String>{};
     final List<int> processedQueueIds = [];
     final List<sheets.ValueRange> batchUpdates = [];
 
@@ -1612,8 +1629,53 @@ class GoogleSyncService {
       return rows[targetRow];
     }
 
+    // Stan wiersza z ostatniego pobrania i z arkusza przed tą wysyłką.
+    List<String> baseRow = const [];
+    List<String> remoteRow = const [];
+    var mineBat = '';
+    var mineMod = '';
+    var mineDel = '';
+    var itemConflict = false;
+    final keptRemote = <String>{};
+    String cellOf(List<String> r, int c) => c >= 0 && c < r.length ? r[c].trim() : '';
+
     void writeCell(int colIdx, int targetRow, String value) {
       if (colIdx < 0) return;
+      if (baseRow.isNotEmpty) {
+        final base = cellOf(baseRow, colIdx);
+        final remote = cellOf(remoteRow, colIdx);
+        final mine = value.trim();
+        if (remote != base && remote != mine) {
+          if (mine == base) return; // tego nie zmieniałem: zostaje z arkusza
+          var dateCol = -1;
+          var myDate = '';
+          if ([cols.ostWymBat, cols.batCapacity, cols.batTech, cols.photoUrl].contains(colIdx)) {
+            dateCol = cols.ostWymBat;
+            myDate = mineBat;
+          } else if ([cols.lastModDate, cols.modulePower, cols.modulePhoto].contains(colIdx)) {
+            dateCol = cols.lastModDate;
+            myDate = mineMod;
+          } else if (colIdx == cols.deletedLamps) {
+            dateCol = colIdx;
+            myDate = mineDel;
+          }
+          final theirDate = extractHumanDateTimeFromText(cellOf(remoteRow, dateCol));
+          if (myDate.isEmpty || theirDate.isEmpty) {
+            if (colIdx != cols.author) {
+              itemConflict = true; // brak daty do porównania: pytamy operatora
+              return;
+            }
+          } else if (myDate.compareTo(theirDate) < 0) {
+            keptRemote.add(cellOf(remoteRow, cols.idl));
+            return; // w arkuszu jest nowsza zmiana
+          }
+        }
+        // Zapisana komórka staje się nowym punktem odniesienia.
+        while (baseRow.length <= colIdx) {
+          baseRow.add('');
+        }
+        baseRow[colIdx] = mine;
+      }
       final rowBuf = ensureRowBuffer(targetRow);
       while (rowBuf.length <= colIdx) {
         rowBuf.add('');
@@ -1625,11 +1687,18 @@ class GoogleSyncService {
     for (final item in pending) {
       final int? qId = item.id;
       final checkIdl = item.idl.trim().toLowerCase();
-      if (signatures.containsKey(checkIdl) && current[checkIdl] != signatures[checkIdl]) {
-        conflicts.add(checkIdl); // ktoś zmienił wiersz: czekamy na decyzję
-        continue;
-      }
-      if (checkIdl.isNotEmpty) writtenIdls.add(checkIdl);
+      final known = signatures[checkIdl];
+      baseRow = known == null ? <String>[] : known.split('\u0001');
+      remoteRow = (current[checkIdl] ?? '').split('\u0001');
+      itemConflict = false;
+      String dateOf(String v) => extractHumanDateTimeFromText(v);
+      mineBat = item.hasBattery
+          ? dateOf(item.photoTakenAt.isNotEmpty ? item.photoTakenAt : item.createdAt)
+          : '';
+      mineMod = item.hasModule
+          ? dateOf(item.modulePhotoTakenAt.isNotEmpty ? item.modulePhotoTakenAt : item.createdAt)
+          : '';
+      mineDel = item.isDeleted ? dateOf(item.deletedAt) : '';
       if (item.comment == '__SET_COORDS__') {
         final idl = item.idl.trim();
         var row = -1;
@@ -1703,9 +1772,15 @@ class GoogleSyncService {
         isModule: false,
       );
 
+      // Bez IDL nie odkładamy zdjęć, bo druga wysyłka nie znalazłaby wiersza.
+      final bool defer = !withPhotos &&
+          item.idl.trim().isNotEmpty &&
+          (localPhotoPath.isNotEmpty || localModulePhotoPath.isNotEmpty);
+      if (defer) _photosDeferred = true;
+
       final uploadedPhotoUrl = await _uploadSinglePhotoToDrive(
         driveApi,
-        localPhotoPath,
+        defer ? '' : localPhotoPath,
         item.photoFileName,
         idForPhoto,
         photosFolderId,
@@ -1723,7 +1798,7 @@ class GoogleSyncService {
 
       final uploadedModulePhotoUrl = await _uploadSinglePhotoToDrive(
         driveApi,
-        localModulePhotoPath,
+        defer ? '' : localModulePhotoPath,
         item.modulePhotoFileName,
         '${idForPhoto}_MOD',
         photosFolderId,
@@ -2086,7 +2161,9 @@ class GoogleSyncService {
         }
       }
 
-      if (qId != null) {
+      if (itemConflict) conflicts.add(checkIdl);
+      if (known != null) signatures[checkIdl] = baseRow.join('\u0001');
+      if (qId != null && !defer && !itemConflict) {
         processedQueueIds.add(qId);
       }
       syncedCount++;
@@ -2141,7 +2218,9 @@ class GoogleSyncService {
       );
     }
 
-    signatures.removeWhere((k, _) => writtenIdls.contains(k));
+    if (keptRemote.isNotEmpty) {
+      await prefs.setStringList('merge_info', keptRemote.toList());
+    }
     await prefs.setString('row_signatures', jsonEncode(signatures));
     await prefs.setStringList('row_conflicts', conflicts.toList());
 
