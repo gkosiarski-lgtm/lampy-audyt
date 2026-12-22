@@ -165,7 +165,7 @@ class LocalDb {
     await db.delete('sync_queue', where: 'idl = ?', whereArgs: [s.idl]);
     await db.insert('sync_queue', _rowItem(s, '__CLEAR_ROW_KEEP_IDL__', '', '').toMap());
     await db.delete('lamp_statuses', where: 'idl = ?', whereArgs: [s.idl]);
-    await db.delete('lamp_pins', where: 'idl = ?', whereArgs: [s.idl]);
+    await db.delete('lamp_pins', where: 'idl = ? AND is_manual_pin = 1', whereArgs: [s.idl]);
   }
 
   /// Zapisuje, które pola planu należą do wiersza (lokalnie i do kolejki).
@@ -192,6 +192,61 @@ class LocalDb {
       });
     }
     await db.insert('sync_queue', _rowItem(s, '__SET_COORDS__', coords, first.pdfName).toMap());
+  }
+
+  /// Po imporcie telefon ma dokładnie to, co arkusz (poza wpisami czekającymi na wysłanie).
+  Future<void> dropNotInSheet({
+    required Set<String> statusKeys,
+    required Set<String> idlsWithPins,
+    required Set<String> pendingIdls,
+    required Set<String> pendingNumbers,
+  }) async {
+    final db = await database;
+    bool pending(Object? idl, List<Object?> numbers) =>
+        pendingIdls.contains((idl?.toString() ?? '').trim().toLowerCase()) ||
+        numbers.any((n) => pendingNumbers.contains(IdUtils.normalizeRaw(n?.toString())));
+    await db.transaction((txn) async {
+      for (final r in await txn.query('lamp_statuses', columns: ['skey', 'idl', 'base_id', 'actual_id'])) {
+        if (statusKeys.contains(r['skey']) || pending(r['idl'], [r['base_id'], r['actual_id']])) continue;
+        await txn.delete('lamp_statuses', where: 'skey = ?', whereArgs: [r['skey']]);
+      }
+      for (final r in await txn.query('lamp_pins', where: 'is_manual_pin = 1')) {
+        final idl = (r['idl']?.toString() ?? '').trim();
+        if (idlsWithPins.contains(idl) || pending(idl, [r['raw_id'], r['current_id']])) continue;
+        await txn.delete('lamp_pins', where: 'id = ?', whereArgs: [r['id']]);
+      }
+    });
+  }
+
+  Future<void> discardQueueForIdl(String idl) async {
+    final db = await database;
+    await db.delete('sync_queue', where: 'LOWER(TRIM(idl)) = ? AND synced = 0', whereArgs: [idl]);
+  }
+
+  /// Skreślenie (demontaż): zapis lokalny i data w kolumnie „lampy usunięte”.
+  Future<void> strikeLamp(LampStatus s, String pdfName, String stamp) async {
+    await upsertStatus(LampStatus.fromMap({...s.toMap(), 'is_deleted': 1, 'deleted_at': stamp}));
+    await enqueueAction(SyncQueueItem(
+      idl: s.idl,
+      baseId: s.baseId,
+      actualId: s.actualId,
+      hasBattery: s.hasBattery,
+      batteryCapacity: s.batteryCapacity,
+      batteryTech: s.batteryTech,
+      hasModule: s.hasModule,
+      moduleSpec: s.moduleSpec,
+      isDeleted: true,
+      deletedAt: stamp,
+      comment: '',
+      author: '',
+      photoLocalPath: '',
+      photoFileName: '',
+      isOutOfBase: s.isOutOfBase,
+      coordsEntry: '',
+      pdfName: pdfName,
+      pageIndex: s.pageIndex,
+      createdAt: DateTime.now().toIso8601String(),
+    ));
   }
 
   Future<void> setPinIdl(int pinId, String idl) async {
@@ -434,10 +489,12 @@ class LocalDb {
       if (shared) {
         await db.transaction((txn) async {
           if (pinId != null) {
-            await txn.delete('lamp_pins', where: 'id = ?', whereArgs: [pinId]);
+            await txn.delete('lamp_pins', where: 'id = ? AND is_manual_pin = 1', whereArgs: [pinId]);
           }
           for (final t in ['lamp_pins', 'lamp_statuses', 'sync_queue']) {
-            await txn.delete(t, where: 'idl = ?', whereArgs: [cleanIdl]);
+            await txn.delete(t,
+                where: t == 'lamp_pins' ? 'idl = ? AND is_manual_pin = 1' : 'idl = ?',
+                whereArgs: [cleanIdl]);
           }
         });
         return;
@@ -447,7 +504,7 @@ class LocalDb {
     final cleanRaw = rawId.trim().toLowerCase();
     await db.transaction((txn) async {
       if (pinId != null) {
-        await txn.delete('lamp_pins', where: 'id = ?', whereArgs: [pinId]);
+        await txn.delete('lamp_pins', where: 'id = ? AND is_manual_pin = 1', whereArgs: [pinId]);
       }
       final normRaw = IdUtils.normalizeRaw(rawId).toLowerCase();
       final normBase = IdUtils.normalizeRaw(baseId).toLowerCase();
@@ -458,7 +515,8 @@ class LocalDb {
         if (normBase.isNotEmpty) normBase,
       };
       if (keys.isNotEmpty) {
-        final allPins = await txn.query('lamp_pins', columns: ['id', 'raw_id', 'current_id']);
+        final allPins = await txn.query('lamp_pins',
+            columns: ['id', 'raw_id', 'current_id'], where: 'is_manual_pin = 1');
         final idsToDelete = <int>[];
         for (final row in allPins) {
           final rNorm = IdUtils.normalizeRaw(row['raw_id']?.toString()).toLowerCase();

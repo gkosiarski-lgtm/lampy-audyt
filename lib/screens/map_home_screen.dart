@@ -131,11 +131,18 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         }
       }
 
-      if (mounted && await LocalDb.instance.getPendingCount() == 0) {
+      if (mounted) {
         final pulled = await GoogleSyncService.instance.pullSheetStateToLocal(onlyIfChanged: true);
         if (mounted && pulled.isNotEmpty) {
           await _reloadAll();
         }
+      }
+      await _askConflicts();
+      final waiting = await LocalDb.instance.getPendingCount();
+      if (waiting > 0 && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Uwaga: $waiting zmian czeka na wysłanie do arkusza.')),
+        );
       }
     } catch (_) {
       // Cichy fallback w tle — nie przerywamy pracy w terenie
@@ -985,15 +992,22 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
   Future<void> _markPinDeletedWithTrace(LampPin pin) async {
     if (!mounted) return;
-    setState(() {
-      _deleteMode = false;
-      _lastHighlightedPinId = pin.id;
-      _lastHighlightedId = pin.rawId;
-    });
-    await _openLampActionSheet(
-      pin,
-      initialDeleted: true,
+    setState(() => _deleteMode = false);
+    if (!pin.isManualPin && await _resolveDuplicate(pin)) return;
+    final st = _resolveStatusForPin(pin) ??
+        LampStatus(idl: pin.idl, baseId: IdUtils.formatMacId(pin.rawId, mask: _lampMask));
+    final stamp = DateFormat('yyyy-MM-dd HH:mm').format(DateTime.now());
+    await LocalDb.instance.strikeLamp(st, pin.pdfName, stamp);
+    await _reloadAll();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Skreślono ${pin.displayId} (cofniesz w szczegółach oprawy).')),
     );
+    GoogleSyncService.instance.flushOfflineQueue().then((_) {
+      if (mounted) _reloadAll();
+    }).catchError((e, st) {
+      GoogleSyncService.saveLastError('Skreślenie: $e\n$st');
+    });
   }
 
   Future<void> _handleLongPressOnPage(Offset localPosition, Size overlaySize, PdfPage page) async {
@@ -1555,6 +1569,29 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _zoomToPin(target);
     });
+  }
+
+  Future<void> _askConflicts() async {
+    final prefs = await SharedPreferences.getInstance();
+    final conflicts = prefs.getStringList('row_conflicts') ?? const [];
+    for (final idl in conflicts) {
+      if (!mounted) return;
+      final choice = await _pick<String>(
+        'Konflikt: IDL $idl',
+        'Ktoś zmienił ten wiersz w arkuszu po Twoim ostatnim pobraniu. Twoja zmiana nie została wysłana.',
+        {'Wyślij moją (nadpisze)': 'mine', 'Zostaw z arkusza (odrzuć moją)': 'sheet', 'Później': 'later'},
+      );
+      if (choice == 'mine') {
+        await GoogleSyncService.instance.acceptOverwrite(idl);
+        await GoogleSyncService.instance.flushOfflineQueue();
+      } else if (choice == 'sheet') {
+        await LocalDb.instance.discardQueueForIdl(idl);
+        await GoogleSyncService.instance.pullSheetStateToLocal();
+        await prefs.setStringList(
+            'row_conflicts', (prefs.getStringList('row_conflicts') ?? []).where((c) => c != idl).toList());
+      }
+      if (mounted) await _reloadAll();
+    }
   }
 
   Future<T?> _pick<T>(String title, String body, Map<String, T> options) {

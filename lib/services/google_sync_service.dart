@@ -1181,6 +1181,20 @@ class GoogleSyncService {
     int importedCount = 0;
     final Map<String, int> sheetRowCountsByNormId = {};
 
+    // Oprawy z niewysłanymi zmianami zostają bez zmian; reszta przychodzi z arkusza.
+    final pendingIdls = <String>{};
+    final pendingNumbers = <String>{};
+    for (final q in await LocalDb.instance.getPendingQueue()) {
+      if (q.idl.trim().isNotEmpty) {
+        pendingIdls.add(q.idl.trim().toLowerCase());
+      } else {
+        pendingNumbers.add(IdUtils.normalizeRaw(q.baseId));
+      }
+    }
+    final importedKeys = <String>{};
+    final idlsWithPins = <String>{};
+    final signatures = _readSignatures(prefs);
+
     void bumpSheetCount(String rawVal) {
       final t = rawVal.trim();
       if (t.isEmpty || t.toLowerCase() == 'brak' || t.toLowerCase().startsWith('brak-nowa')) {
@@ -1213,6 +1227,12 @@ class GoogleSyncService {
       final extractedActual = _isValidNewActualId(actRaw)
           ? (_resolveLampToken(actRaw, lampMask) ?? '')
           : '';
+
+      final sheetIdl = cols.idl != -1 ? _cellStr(row, cols.idl).trim().toLowerCase() : '';
+      if (pendingIdls.contains(sheetIdl) || pendingNumbers.contains(IdUtils.normalizeRaw(extractedBase))) {
+        continue;
+      }
+      if (sheetIdl.isNotEmpty) signatures[sheetIdl] = _rowSignature(row);
 
       final sheetModel = cols.lampModel != -1 ? _cellStr(row, cols.lampModel) : '';
       final fallbackDetectedModel = detectedModelByNormId[IdUtils.normalizeRaw(extractedBase)] ??
@@ -1308,12 +1328,14 @@ class GoogleSyncService {
       );
 
       await LocalDb.instance.upsertStatus(status);
+      importedKeys.add(LocalDb.statusKey(status.idl, status.baseId));
+      if (parsedCoordsList.isNotEmpty) idlsWithPins.add(status.idl.trim());
 
-      if (!isDeleted && parsedCoordsList.isNotEmpty) {
+      if (parsedCoordsList.isNotEmpty) {
         await LocalDb.instance.deleteManualPinsByIdl(effectiveIdl);
       }
 
-      if (!isDeleted) for (final pt in parsedCoordsList) {
+      for (final pt in parsedCoordsList) {
         final samePlan = allPins
             .where((p) => !p.isManualPin && IdUtils.extractPlanPrefix(p.pdfName) == pt.planPrefix)
             .map((p) => p.pdfName);
@@ -1365,115 +1387,16 @@ class GoogleSyncService {
 
     await saveSheetRowCounts(sheetRowCountsByNormId);
 
-    // Uzgodnienie z arkuszem (źródło prawdy) — v78:
-    // Liczymy activeIdls wyłącznie z wierszy, które mają faktyczny wpis oprawy
-    // (nie z samego „suchego” numeru IDL w wyczyszczonym/pustym wierszu).
-    if (rows.length > 1) {
-      final activeIdls = <String>{};
-      final activeNormIds = <String>{};
-      if (cols.idl != -1) {
-        for (int r = 1; r < rows.length; r++) {
-          final idlVal = _cellStr(rows[r], cols.idl).trim().toLowerCase();
-          if (idlVal.isEmpty) continue;
-          final hasOld = (cols.oldNumber != -1 && _cellStr(rows[r], cols.oldNumber).trim().isNotEmpty);
-          final hasActual = (cols.actualNumber != -1 && _cellStr(rows[r], cols.actualNumber).trim().isNotEmpty);
-          final hasModel = (cols.lampModel != -1 && _cellStr(rows[r], cols.lampModel).trim().isNotEmpty);
-          final hasDrawing = (cols.drawingName != -1 && _cellStr(rows[r], cols.drawingName).trim().isNotEmpty);
-          final hasCoords = (cols.pdfCoords != -1 && _cellStr(rows[r], cols.pdfCoords).trim().isNotEmpty);
-          if (hasOld || hasActual || hasModel || hasDrawing || hasCoords) {
-            activeIdls.add(idlVal);
-          }
-        }
-      }
-      for (final k in sheetRowCountsByNormId.keys) {
-        if (k.isNotEmpty) activeNormIds.add(k.toLowerCase());
-      }
-
-      final db = await LocalDb.instance.database;
-      final pendingRows = await db.query(
-        'sync_queue',
-        columns: ['idl', 'base_id', 'actual_id'],
-        where: 'synced = 0',
+    // Zabezpieczenie: arkusz bez kolumny IDL lub bez danych niczego nie kasuje.
+    if (cols.idl != -1 && importedKeys.isNotEmpty) {
+      await LocalDb.instance.dropNotInSheet(
+        statusKeys: importedKeys,
+        idlsWithPins: idlsWithPins,
+        pendingIdls: pendingIdls,
+        pendingNumbers: pendingNumbers,
       );
-      final pendingIdls = <String>{};
-      final pendingNormIds = <String>{};
-      for (final pr in pendingRows) {
-        final pIdl = (pr['idl'] as String? ?? '').trim().toLowerCase();
-        if (pIdl.isNotEmpty) pendingIdls.add(pIdl);
-        for (final col in ['base_id', 'actual_id']) {
-          final v = (pr[col] as String? ?? '').trim();
-          if (v.isNotEmpty) {
-            pendingNormIds.add(IdUtils.normalizeRaw(v).toLowerCase());
-          }
-        }
-      }
-
-      final pinsNow = await LocalDb.instance.getAllPins();
-      int removedByIdl = 0;
-      int removedPdfNoIdl = 0;
-      int removedManualNoIdl = 0;
-      int skippedPending = 0;
-      final skippedDetails = <String>[];
-
-      for (final p in pinsNow) {
-        if (p.id == null) continue;
-        final pIdl = p.idl.trim().toLowerCase();
-        final rawNorm = IdUtils.normalizeRaw(p.rawId).toLowerCase();
-        final curNorm = IdUtils.normalizeRaw(p.currentId).toLowerCase();
-        final isPending = (pIdl.isNotEmpty && pendingIdls.contains(pIdl)) ||
-            (rawNorm.isNotEmpty && pendingNormIds.contains(rawNorm)) ||
-            (curNorm.isNotEmpty && pendingNormIds.contains(curNorm));
-        if (isPending) {
-          skippedPending++;
-          if (skippedDetails.length < 20) {
-            skippedDetails.add('pin=${p.id} idl=$pIdl raw=${p.rawId} reason=pending');
-          }
-          continue;
-        }
-
-        if (pIdl.isNotEmpty && cols.idl != -1) {
-          if (!activeIdls.contains(pIdl)) {
-            await LocalDb.instance.deleteLampCompletely(
-              baseId: p.rawId,
-              rawId: p.rawId,
-              pinId: p.id,
-              idl: p.idl,
-            );
-            removedByIdl++;
-          }
-          continue;
-        }
-
-        if (p.rawId.trim().toLowerCase().startsWith('brak-nowa')) {
-          if (skippedDetails.length < 20) {
-            skippedDetails.add('pin=${p.id} raw=${p.rawId} reason=brak-nowa');
-          }
-          continue;
-        }
-        final matchesSheet = (rawNorm.isNotEmpty && activeNormIds.contains(rawNorm)) ||
-            (curNorm.isNotEmpty && activeNormIds.contains(curNorm));
-        if (!matchesSheet) {
-          await LocalDb.instance.deleteLampCompletely(
-            baseId: p.rawId,
-            rawId: p.rawId,
-            pinId: p.id,
-          );
-          if (!p.isManualPin) {
-            removedPdfNoIdl++;
-          } else {
-            removedManualNoIdl++;
-          }
-        }
-      }
-
-      final diagSummary = [
-        'reconcile v78 sheet="$sheetTitle" rows=${rows.length - 1} imported=$importedCount',
-        'activeIdls=${activeIdls.length} activeNormIds=${activeNormIds.length}',
-        'removedByIdl=$removedByIdl removedPdfNoIdl=$removedPdfNoIdl removedManualNoIdl=$removedManualNoIdl skippedPending=$skippedPending',
-        if (skippedDetails.isNotEmpty) 'skipped: ${skippedDetails.join(" | ")}',
-      ].join('\n');
-      await prefs.setString('last_conflict_diag', diagSummary);
     }
+    await prefs.setString('row_signatures', jsonEncode(signatures));
 
     _lastImportFingerprint = await _importFingerprint(source);
     _lastImportAt = DateTime.now();
@@ -1542,6 +1465,19 @@ class GoogleSyncService {
   }
 
   static Future<void> _flushChain = Future<void>.value();
+
+  static Map<String, String> _readSignatures(SharedPreferences prefs) =>
+      Map<String, String>.from(jsonDecode(prefs.getString('row_signatures') ?? '{}') as Map);
+
+  static String _rowSignature(List<String> row) =>
+      row.map((c) => c.trim()).join('\u0001').replaceAll(RegExp('\u0001+\$'), '');
+
+  /// Decyzja operatora „wyślij moje”: pomija kontrolę dla tego wiersza.
+  Future<void> acceptOverwrite(String idl) async {
+    final prefs = await SharedPreferences.getInstance();
+    final sig = _readSignatures(prefs)..remove(idl);
+    await prefs.setString('row_signatures', jsonEncode(sig));
+  }
 
   Future<String> flushOfflineQueue() {
     final run = _flushChain.then((_) => _flushOfflineQueueInternal());
@@ -1658,6 +1594,14 @@ class GoogleSyncService {
 
     int syncedCount = 0;
     final Map<String, String> tmpToReal = {};
+    final signatures = _readSignatures(prefs);
+    final current = <String, String>{
+      if (cols.idl != -1)
+        for (final r in rows.skip(1))
+          _cellStr(r, cols.idl).trim().toLowerCase(): _rowSignature(r),
+    };
+    final conflicts = <String>{};
+    final writtenIdls = <String>{};
     final List<int> processedQueueIds = [];
     final List<sheets.ValueRange> batchUpdates = [];
 
@@ -1680,6 +1624,12 @@ class GoogleSyncService {
 
     for (final item in pending) {
       final int? qId = item.id;
+      final checkIdl = item.idl.trim().toLowerCase();
+      if (signatures.containsKey(checkIdl) && current[checkIdl] != signatures[checkIdl]) {
+        conflicts.add(checkIdl); // ktoś zmienił wiersz: czekamy na decyzję
+        continue;
+      }
+      if (checkIdl.isNotEmpty) writtenIdls.add(checkIdl);
       if (item.comment == '__SET_COORDS__') {
         final idl = item.idl.trim();
         var row = -1;
@@ -2190,6 +2140,10 @@ class GoogleSyncService {
         'Błąd zapisu/weryfikacji w arkuszu "$activeName" ($sheetTitle): $batchError',
       );
     }
+
+    signatures.removeWhere((k, _) => writtenIdls.contains(k));
+    await prefs.setString('row_signatures', jsonEncode(signatures));
+    await prefs.setStringList('row_conflicts', conflicts.toList());
 
     for (final e in tmpToReal.entries) {
       await LocalDb.instance.remapIdl(e.key, e.value);
