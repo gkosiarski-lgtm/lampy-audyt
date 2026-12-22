@@ -1710,9 +1710,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         res = await showModalBottomSheet<LampActionSheetResult>(
         context: context,
         isScrollControlled: true,
+        isDismissible: false,
+        enableDrag: false,
         builder: (sheetCtx) => Material(
           color: Theme.of(sheetCtx).colorScheme.surface,
-          child: LampActionSheet(
+          child: Stack(children: [LampActionSheet(
             onDuplicateDecision: !hasDupFields
                 ? null
                 : () {
@@ -1733,6 +1735,16 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           initialAddAsNewRecord: activeAddAsNewRecord,
           duplicateGroupPins: dupGroup,
         ),
+          Positioned(
+            top: 4,
+            right: 4,
+            child: IconButton(
+              tooltip: 'Zamknij',
+              icon: const Icon(Icons.close),
+              onPressed: () => Navigator.of(sheetCtx).pop(),
+            ),
+          ),
+        ]),
         ),
       );
       } catch (e, st) {
@@ -1978,7 +1990,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       bool forceNewRow = draft.asNew;
       String? initialComment;
 
-      if (matches.isNotEmpty && mounted) {
+      final number = IdUtils.normalizeRaw(formattedId);
+      final inDb = (await LocalDb.instance.getAllStatusesMap()).values.any((s) =>
+          IdUtils.normalizeRaw(s.actualId.isNotEmpty ? s.actualId : s.baseId) == number);
+      if (inDb) {
+        forceNewRow = true;
+        initialComment = 'powtórzony numer na planie - duplikat';
+      } else if (matches.isNotEmpty && mounted) {
         final mode = await showDialog<String>(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -2075,11 +2093,26 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           'Czy to drugi rzut tej samej oprawy, czy osobna oprawa?',
           {
             'Drugi rzut istniejącej oprawy': 'view',
+            'Pokaż na mapie': 'map',
             'Osobna oprawa (nowy wiersz)': 'new',
             'Anuluj': 'cancel',
           },
         );
         if (!mounted || choice == null || choice == 'cancel') return;
+        if (choice == 'map') {
+          final found = (await LocalDb.instance.getAllPins())
+              .where((p) =>
+                  IdUtils.normalizeRaw(p.rawId) == number || IdUtils.normalizeRaw(p.currentId) == number)
+              .toList();
+          if (!mounted || found.isEmpty) return;
+          setState(() {
+            _conflictPins = found;
+            _conflictQueryId = formattedId;
+            _conflictIndex = 0;
+          });
+          _zoomToPins(found);
+          return;
+        }
         if (choice == 'view') {
           final synced = same.where((s) => s.idl.isNotEmpty && !s.idl.startsWith('TMP-')).toList();
           if (synced.isEmpty) {
@@ -2121,6 +2154,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           }
           await LocalDb.instance.saveFieldDecision(target, [...fields, added], coords);
           await _reloadAll();
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('Dopisano drugi rzut do IDL ${target.idl}.')),
+            );
+          }
           GoogleSyncService.instance.flushOfflineQueue().then((_) {
             if (mounted) _reloadAll();
           }).catchError((e, st) {

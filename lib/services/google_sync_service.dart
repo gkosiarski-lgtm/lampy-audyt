@@ -1541,18 +1541,12 @@ class GoogleSyncService {
     return createdPhoto.webViewLink ?? '';
   }
 
-  static bool _flushInProgress = false;
+  static Future<void> _flushChain = Future<void>.value();
 
-  Future<String> flushOfflineQueue() async {
-    if (_flushInProgress) {
-      return 'Synchronizacja jest już w toku...';
-    }
-    _flushInProgress = true;
-    try {
-      return await _flushOfflineQueueInternal();
-    } finally {
-      _flushInProgress = false;
-    }
+  Future<String> flushOfflineQueue() {
+    final run = _flushChain.then((_) => _flushOfflineQueueInternal());
+    _flushChain = run.then<void>((_) {}, onError: (_) {});
+    return run;
   }
 
   Future<String> _flushOfflineQueueInternal() async {

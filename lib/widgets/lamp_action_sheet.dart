@@ -381,6 +381,10 @@ class _LampActionSheetState extends State<LampActionSheet> {
         ? st!.lampModel.trim()
         : widget.pin.detectedModel.trim();
     _modelCtrl = TextEditingController(text: initialModel);
+    // Model wymaga potwierdzenia, dopóki w bazie ma '?' albo nie jest jeszcze zapisany.
+    _isModelUnverified = (st?.lampModel.trim().isNotEmpty == true)
+        ? AwexModelCatalog.parseModelEntry(st!.lampModel).isUnverified
+        : true;
 
     _batCapCtrl = TextEditingController(text: st?.batteryCapacity ?? '');
     _batTechCtrl = TextEditingController(text: st?.batteryTech ?? '');
@@ -437,6 +441,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         _loadPrefsAndHistory(statusCaps, statusTechs, statusMods);
+        _loadSavedPhotos();
       }
     });
   }
@@ -467,6 +472,9 @@ class _LampActionSheetState extends State<LampActionSheet> {
     ];
 
     String suggested = _mapSuggestedModel.trim();
+    if (suggested.isEmpty && _isModelUnverified && (widget.existingStatus?.lampModel.trim().isNotEmpty ?? false)) {
+      suggested = widget.existingStatus!.lampModel.trim();
+    }
     if (suggested.isEmpty) {
       suggested = widget.pin.detectedModel.trim();
     }
@@ -564,6 +572,39 @@ class _LampActionSheetState extends State<LampActionSheet> {
         _loadingRemotePhoto = false;
       }
     });
+  }
+
+  Future<void> _loadSavedPhotos() async {
+    final st = widget.existingStatus;
+    if (st == null || widget.initialAddAsNewRecord == true) return;
+    for (final isModule in [false, true]) {
+      final local = (isModule ? st.modulePhotoLocalPath : st.photoLocalPath).trim();
+      final url = (isModule ? st.modulePhotoDriveUrl : st.photoDriveUrl).trim();
+      try {
+        if (local.isNotEmpty && File(local).existsSync()) {
+          // Tylko podgląd: nie ustawiamy ścieżki, żeby nie wysyłać zdjęcia ponownie.
+          final bytes = await File(local).readAsBytes();
+          if (!mounted) return;
+          setState(() {
+            if (isModule) {
+              _remoteModulePhotoBytes = bytes;
+            } else {
+              _remotePhotoBytes = bytes;
+            }
+          });
+        } else if (url.isNotEmpty) {
+          await _tryLoadRemotePhoto(url, isModule: isModule);
+          if (!mounted) return;
+        }
+      } catch (e) {
+        debugPrint('Nie udało się wczytać zdjęcia: $e');
+        if (!mounted) return;
+        setState(() {
+          _loadingRemotePhoto = false;
+          _loadingRemoteModulePhoto = false;
+        });
+      }
+    }
   }
 
   Future<void> _takePhoto({bool isModule = false}) async {
@@ -1023,8 +1064,13 @@ class _LampActionSheetState extends State<LampActionSheet> {
       final modSpec = _modSpecCtrl.text.trim();
       final rawModelInput = _modelCtrl.text.trim();
       final effectiveModelBat = batCap.isNotEmpty ? batCap : _estimatedModelBattery;
+      final modelCode = AwexModelCatalog.parseModelEntry(rawModelInput).code;
+      // Zwykły zapis nie jest potwierdzeniem: '?' zostaje.
       final lampModel = rawModelInput.isNotEmpty
-          ? AwexModelCatalog.formatConfirmedSheetValue(
+          ? (_isModelUnverified && modelCode.isNotEmpty)
+              ? AwexModelCatalog.formatEstimatedSheetValue(
+                  planCode: modelCode, estimatedBattery: effectiveModelBat)
+              : AwexModelCatalog.formatConfirmedSheetValue(
               rawModelInput: rawModelInput,
               batteryCapacity: effectiveModelBat,
             )
@@ -1237,8 +1283,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
   String _normalizeLampModelOption(String? raw) {
     final s = (raw ?? '').trim();
     if (s.isEmpty) return '';
-    final extracted = AwexModelCatalog.extractPlanModelCode(s);
-    return (extracted ?? s).trim();
+    return AwexModelCatalog.toPrefixedDisplay(s);
   }
 
   String _normalizeBatteryTechOption(String? raw) {
@@ -1431,6 +1476,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
           _currentIdCtrl.text = nextActual;
         }
         if (fresh.lampModel.trim().isNotEmpty) {
+          _isModelUnverified = AwexModelCatalog.parseModelEntry(fresh.lampModel).isUnverified;
           _modelCtrl.text = AwexModelCatalog.toPrefixedDisplay(fresh.lampModel.trim());
         }
         _hasBattery = fresh.hasBattery;
@@ -1963,8 +2009,8 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
                   isExpanded: true,
-                  value: _recentModels.any((m) => m.toLowerCase() == _modelCtrl.text.trim().toLowerCase())
-                      ? _recentModels.firstWhere((m) => m.toLowerCase() == _modelCtrl.text.trim().toLowerCase())
+                  value: _recentModels.any((m) => m.toLowerCase() == _normalizeLampModelOption(_modelCtrl.text).toLowerCase())
+                      ? _recentModels.firstWhere((m) => m.toLowerCase() == _normalizeLampModelOption(_modelCtrl.text).toLowerCase())
                       : null,
                   decoration: const InputDecoration(
                     labelText: 'Wybierz model oprawy (Symbol_Pełna nazwa)',
