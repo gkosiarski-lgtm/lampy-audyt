@@ -2053,6 +2053,83 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     required bool forceNewRow,
     String? initialComment,
   }) async {
+    if (forceNewRow) {
+      final number = IdUtils.normalizeRaw(formattedId);
+      bool hasNumber(LampStatus s) =>
+          IdUtils.normalizeRaw(s.actualId.isNotEmpty ? s.actualId : s.baseId) == number;
+      var same = (await LocalDb.instance.getAllStatusesMap()).values.where(hasNumber).toList();
+      if (same.any((s) => s.idl.startsWith('TMP-'))) {
+        // Pierwszy wpis musi dostać IDL z arkusza, zanim podepniemy drugi rzut.
+        try {
+          await GoogleSyncService.instance.flushOfflineQueue();
+        } catch (e) {
+          await GoogleSyncService.saveLastError('Drugi rzut: $e');
+        }
+        same = (await LocalDb.instance.getAllStatusesMap()).values.where(hasNumber).toList();
+      }
+      if (same.isNotEmpty) {
+        if (!mounted) return;
+        final choice = await _pick<String>(
+          'Numer $formattedId już jest w bazie',
+          'Czy to drugi rzut tej samej oprawy, czy osobna oprawa?',
+          {
+            'Drugi rzut istniejącej oprawy': 'view',
+            'Osobna oprawa (nowy wiersz)': 'new',
+            'Anuluj': 'cancel',
+          },
+        );
+        if (!mounted || choice == null || choice == 'cancel') return;
+        if (choice == 'view') {
+          final synced = same.where((s) => s.idl.isNotEmpty && !s.idl.startsWith('TMP-')).toList();
+          if (synced.isEmpty) {
+            await _pick('Najpierw zsynchronizuj', 'Pierwszy wpis nie ma jeszcze IDL.', {'OK': true});
+            return;
+          }
+          final target = synced.length == 1
+              ? synced.first
+              : await _pick<LampStatus>('Której oprawy to rzut?', '', {
+                  for (final s in synced)
+                    'IDL ${s.idl} (${s.coordsRaw})': s,
+                });
+          if (target == null) return;
+          final pins = await LocalDb.instance.getAllPins();
+          var fields = pins.where((p) => p.isManualPin && p.idl == target.idl).toList();
+          if (fields.isEmpty) {
+            fields = pins
+                .where((p) => !p.isManualPin && IdUtils.normalizeRaw(p.rawId) == number)
+                .toList();
+          }
+          final added = LampPin(
+            pdfName: _selectedPdf,
+            pageIndex: pageIndex,
+            rawId: target.baseId,
+            currentId: target.actualId,
+            idl: target.idl,
+            x0: tapX - 18,
+            y0: tapY - 10,
+            x1: tapX + 18,
+            y1: tapY + 10,
+            pageWidth: pageW,
+            pageHeight: pageH,
+            isManualPin: true,
+          );
+          var coords = target.coordsRaw;
+          for (final f in [if (coords.trim().isEmpty) ...fields, added]) {
+            coords = GoogleSyncService.mergeCoordEntries(
+                coords, GoogleSyncService.formatShortCoordEntry(f.pdfName, f.centerX, f.centerY));
+          }
+          await LocalDb.instance.saveFieldDecision(target, [...fields, added], coords);
+          await _reloadAll();
+          GoogleSyncService.instance.flushOfflineQueue().then((_) {
+            if (mounted) _reloadAll();
+          }).catchError((e, st) {
+            GoogleSyncService.saveLastError('Drugi rzut: $e\n$st');
+          });
+          return;
+        }
+      }
+    }
+
     final effectiveRawId = forceNewRow ? 'brak-nowa oprawa' : formattedId;
     final existingStatus = !forceNewRow
         ? (_statuses[formattedId] ??
