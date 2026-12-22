@@ -488,6 +488,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
   }
 
   Future<void> _reloadAll() async {
+    await LocalDb.instance.ensurePinsFromStatuses();
     final prefs = await SharedPreferences.getInstance();
     final diagPref = prefs.getBool('diag_coords_enabled') ?? false;
     final maskPref = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
@@ -663,11 +664,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     if (clean.isEmpty) return;
 
     final formattedId = IdUtils.formatMacId(clean, mask: _lampMask);
-    List<LampPin> allMatches = await LocalDb.instance.findAllPinsByAnyId(formattedId);
     final normClean = IdUtils.normalizeRaw(clean);
-    if (allMatches.isEmpty && normClean.isNotEmpty) {
-      allMatches = await LocalDb.instance.findAllPinsByPartialId(normClean);
-    }
+    List<LampPin> allMatches = await LocalDb.instance.findAllPinsByPartialId(normClean);
 
     final queryLabel = normClean.length >= 2 && normClean.length < 12
         ? normClean
@@ -708,32 +706,12 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       return;
     }
 
-    LampPin? foundPin = allMatches.length == 1
-        ? allMatches.first
-        : await LocalDb.instance.findPinByAnyId(
-            formattedId,
-            preferredPdf: _selectedPdf,
-            preferredPage: _selectedPage,
-          );
-
-    if (foundPin == null) {
-      final qLower = normClean.toLowerCase();
-      for (final pin in _pagePins) {
-        final st = _resolveStatusForPin(pin);
-        final rNorm = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
-        final cNorm = IdUtils.normalizeRaw(pin.currentId).toLowerCase();
-        final sNorm = IdUtils.normalizeRaw(st?.actualId ?? '').toLowerCase();
-        if (rNorm.contains(qLower) || cNorm.contains(qLower) || sNorm.contains(qLower)) {
-          foundPin = pin;
-          break;
-        }
-      }
-    }
+    final LampPin? foundPin = allMatches.isEmpty ? null : allMatches.first;
 
     if (foundPin != null) {
       if (_selectedPdf != foundPin.pdfName || _selectedPage != foundPin.pageIndex) {
         setState(() {
-          _selectedPdf = foundPin!.pdfName;
+          _selectedPdf = foundPin.pdfName;
           _selectedPage = foundPin.pageIndex;
         });
         await _loadPdfPageData(foundPin.pdfName, foundPin.pageIndex);
@@ -742,7 +720,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       setState(() {
         _conflictPins = const [];
         _conflictQueryId = null;
-        _lastHighlightedPinId = foundPin!.id;
+        _lastHighlightedPinId = foundPin.id;
         _lastHighlightedId = foundPin.rawId;
         _pendingVerifyPin = openSheetAfter ? null : foundPin;
         _pendingVerifyScannedId = formattedId;
@@ -751,9 +729,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _diagEnabled) {
-          setState(() => _diagInfo = _buildDiagText(foundPin!));
+          setState(() => _diagInfo = _buildDiagText(foundPin));
         }
-        _zoomToPin(foundPin!);
+        _zoomToPin(foundPin);
       });
 
       if (openSheetAfter) {
@@ -1362,6 +1340,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         isManualPin: true,
       );
       await LocalDb.instance.insertOrUpdateManualPin(newPin);
+      _provisionalPin = newPin;
       final updatedPins =
           _deduplicatePins(await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage));
       _cancelDuplicateVerification();
@@ -1436,6 +1415,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       );
 
       await LocalDb.instance.insertOrUpdateManualPin(newPin);
+      _provisionalPin = newPin;
       final updatedPins = _deduplicatePins(await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage));
 
       if (!mounted) return;
@@ -1491,6 +1471,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       );
 
       await LocalDb.instance.insertOrUpdateManualPin(newPin);
+      _provisionalPin = newPin;
       final refreshedStatuses = await LocalDb.instance.getAllStatusesMap();
       final updatedPins = _deduplicatePins(
         await LocalDb.instance.getPinsForPage(_selectedPdf, _selectedPage),
@@ -1573,6 +1554,14 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
   Future<void> _askConflicts() async {
     final prefs = await SharedPreferences.getInstance();
+    final kept = prefs.getStringList('merge_info') ?? const [];
+    if (kept.isNotEmpty && mounted) {
+      await prefs.remove('merge_info');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('IDL ${kept.join(', ')}: zostawiono nowszą zmianę z arkusza.')),
+      );
+    }
     final conflicts = prefs.getStringList('row_conflicts') ?? const [];
     for (final idl in conflicts) {
       if (!mounted) return;
@@ -1704,7 +1693,55 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     return true;
   }
 
+  LampPin? _provisionalPin;
+
+  /// Usuwa pinezkę wstawioną przy dotknięciu, jeśli formularz zamknięto bez zapisu.
+  Future<void> _dropIfUnsaved(LampPin pin) async {
+    final saved = (await LocalDb.instance.getAllStatusesMap()).values.any((s) =>
+        GoogleSyncService.parseAllPdfCoords(s.coordsRaw).any((pt) =>
+            (pt.x - pin.centerX).abs() < 10 && (pt.y - pin.centerY).abs() < 10));
+    if (saved) return;
+    for (final p in await LocalDb.instance.getPinsForPage(pin.pdfName, pin.pageIndex)) {
+      if (p.id != null &&
+          p.isManualPin &&
+          (p.centerX - pin.centerX).abs() < 1 &&
+          (p.centerY - pin.centerY).abs() < 1) {
+        await LocalDb.instance.deletePinById(p.id!);
+      }
+    }
+    if (mounted) await _reloadAll();
+  }
+
   Future<void> _openLampActionSheet(
+    LampPin pin, {
+    String? prefilledScannedId,
+    String? prefilledCoords,
+    String? initialComment,
+    bool? initialDeleted,
+    bool? initialAddAsNewRecord,
+    bool forceSaveCoords = false,
+    bool appendCoordsMode = false,
+    bool addNewExcelRowMode = false,
+    bool forceFreshStatus = false,
+  }) async {
+    final provisional = identical(pin, _provisionalPin);
+    _provisionalPin = null;
+    await _showLampActionSheet(
+      pin,
+      prefilledScannedId: prefilledScannedId,
+      prefilledCoords: prefilledCoords,
+      initialComment: initialComment,
+      initialDeleted: initialDeleted,
+      initialAddAsNewRecord: initialAddAsNewRecord,
+      forceSaveCoords: forceSaveCoords,
+      appendCoordsMode: appendCoordsMode,
+      addNewExcelRowMode: addNewExcelRowMode,
+      forceFreshStatus: forceFreshStatus,
+    );
+    if (provisional) await _dropIfUnsaved(pin);
+  }
+
+  Future<void> _showLampActionSheet(
     LampPin pin, {
     String? prefilledScannedId,
     String? prefilledCoords,
@@ -2232,6 +2269,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
     if (forceNewRow) {
       await LocalDb.instance.insertOrUpdateManualPin(newPin);
+      _provisionalPin = newPin;
       if (mounted) {
         final updatedPins = _deduplicatePins(
           await LocalDb.instance.getPinsForPage(_selectedPdf, pageIndex),
@@ -2357,6 +2395,19 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       ),
       body: Column(
         children: [
+          ValueListenableBuilder<String>(
+            valueListenable: GoogleSyncService.activity,
+            builder: (_, text, __) => text.isEmpty
+                ? const SizedBox.shrink()
+                : Column(children: [
+                    const LinearProgressIndicator(minHeight: 3),
+                    FutureBuilder<int>(
+                      future: LocalDb.instance.getPendingCount(),
+                      builder: (_, n) => Text('$text  (w kolejce: ${n.data ?? '…'})',
+                          style: const TextStyle(fontSize: 12)),
+                    ),
+                  ]),
+          ),
           if (_pdfNames.isNotEmpty)
             Container(
               color: Colors.grey.shade200,

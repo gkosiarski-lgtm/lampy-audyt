@@ -132,6 +132,7 @@ class PhotoService {
     if (decoded == null) {
       return StampedPhotoResult(file: File(sourcePath), takenAt: dateStr);
     }
+    decoded = img.bakeOrientation(decoded);
 
     if (decoded.width > 1600 || decoded.height > 1600) {
       decoded = decoded.width >= decoded.height

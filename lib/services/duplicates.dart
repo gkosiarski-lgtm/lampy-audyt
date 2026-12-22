@@ -7,9 +7,10 @@ import 'id_utils.dart';
 /// współrzędne w tym miejscu albo wszystkie wiersze tego numeru mają
 /// współrzędne (oprawy przeniesione lub rozstrzygnięte).
 bool isFieldReplaced(LampPin pin, Iterable<LampStatus> statuses) {
-  final number = IdUtils.normalizeRaw(pin.rawId);
+  final normTarget = IdUtils.normalizeRaw(pin.rawId);
+  if (normTarget.isEmpty) return false;
   final rows = statuses
-      .where((s) => !s.isOutOfBase && IdUtils.normalizeRaw(s.baseId) == number)
+      .where((s) => !s.isOutOfBase && IdUtils.normalizeRaw(s.baseId) == normTarget)
       .toList();
   if (rows.isEmpty) return false;
   if (rows.every((s) => s.coordsRaw.trim().isNotEmpty)) return true;

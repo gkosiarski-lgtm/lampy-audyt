@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math';
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
+import 'google_sync_service.dart';
 import 'duplicates.dart';
 import '../models/lamp_record.dart';
 import 'id_utils.dart';
@@ -91,10 +92,22 @@ class LocalDb {
 
   Future<void> _onOpenDB(Database db) async {
     await _ensureSyncQueueDiagnosticsColumns(db);
+    await _ensureControlColumns(db);
     await _addColumnIfMissing(db, 'lamp_pins', 'idl', "TEXT NOT NULL DEFAULT ''");
     await _ensureStatusKey(db);
     await _ensureIndexes(db);
     await db.update('lamp_pins', {'idl': ''}, where: 'is_manual_pin = 0');
+  }
+
+  Future<void> _ensureControlColumns(Database db) async {
+    await _addColumnIfMissing(db, 'lamp_pins', 'manual_locked', 'INTEGER NOT NULL DEFAULT 0');
+    await _addColumnIfMissing(db, 'lamp_pins', 'moved_at_ms', 'INTEGER');
+    await _addColumnIfMissing(db, 'lamp_pins', 'deleted_by_user', 'INTEGER NOT NULL DEFAULT 0');
+
+    await _addColumnIfMissing(db, 'lamp_statuses', 'updated_at_ms', 'INTEGER');
+    await _addColumnIfMissing(db, 'lamp_statuses', 'updated_by', 'TEXT');
+    await _addColumnIfMissing(db, 'lamp_statuses', 'dirty_local', 'INTEGER NOT NULL DEFAULT 0');
+    await _addColumnIfMissing(db, 'lamp_statuses', 'has_conflict', 'INTEGER NOT NULL DEFAULT 0');
   }
 
   /// Klucz statusu: IDL, a dla wpisów bez IDL numer bazowy.
@@ -138,7 +151,8 @@ class LocalDb {
       await txn.update('lamp_statuses', {'idl': real, 'skey': statusKey(real, '')},
           where: 'idl = ?', whereArgs: [tmp], conflictAlgorithm: ConflictAlgorithm.replace);
       await txn.update('lamp_pins', {'idl': real}, where: 'idl = ?', whereArgs: [tmp]);
-      await txn.update('sync_queue', {'idl': real}, where: 'idl = ?', whereArgs: [tmp]);
+      await txn.update('sync_queue', {'idl': real, 'add_new_excel_row': 0},
+          where: 'idl = ?', whereArgs: [tmp]);
     });
   }
 
@@ -219,8 +233,10 @@ class LocalDb {
   }
 
   Future<void> discardQueueForIdl(String idl) async {
+    final clean = idl.trim().toLowerCase();
+    if (clean.isEmpty) return;
     final db = await database;
-    await db.delete('sync_queue', where: 'LOWER(TRIM(idl)) = ? AND synced = 0', whereArgs: [idl]);
+    await db.delete('sync_queue', where: 'LOWER(TRIM(idl)) = ? AND synced = 0', whereArgs: [clean]);
   }
 
   /// Skreślenie (demontaż): zapis lokalny i data w kolumnie „lampy usunięte”.
@@ -247,6 +263,55 @@ class LocalDb {
       pageIndex: s.pageIndex,
       createdAt: DateTime.now().toIso8601String(),
     ));
+  }
+
+  /// Każdy punkt współrzędnych z bazy musi mieć pinezkę na planie.
+  Future<void> ensurePinsFromStatuses() async {
+    final db = await database;
+    final pins = (await db.query('lamp_pins')).map(LampPin.fromMap).toList();
+    final manual = pins.where((p) => p.isManualPin).toList();
+    final plans = <String, LampPin>{};
+    for (final p in pins.where((p) => !p.isManualPin)) {
+      plans.putIfAbsent('${p.pdfName}|${p.pageIndex}', () => p);
+    }
+    for (final s in (await getAllStatusesMap()).values) {
+      for (final pt in GoogleSyncService.parseAllPdfCoords(s.coordsRaw)) {
+        final exists = manual.any((p) =>
+            p.idl.trim() == s.idl.trim() &&
+            (s.idl.trim().isNotEmpty || IdUtils.normalizeRaw(p.rawId) == IdUtils.normalizeRaw(s.baseId)) &&
+            sqrt(pow(p.centerX - pt.x, 2) + pow(p.centerY - pt.y, 2)) < 10.0 &&
+            plans.values.any((q) => q.pdfName == p.pdfName));
+        if (exists) continue;
+        bool fits(LampPin q) =>
+            pt.planPrefix.isEmpty || IdUtils.extractPlanPrefix(q.pdfName) == pt.planPrefix;
+        final candidates = plans.values.where(fits).toList();
+        if (candidates.isEmpty) continue;
+        final plan = candidates.firstWhere(
+            (q) => q.pdfName == s.pdfName && q.pageIndex == s.pageIndex,
+            orElse: () => candidates.first);
+        final pin = LampPin(
+          pdfName: plan.pdfName,
+          pageIndex: plan.pageIndex,
+          rawId: s.baseId,
+          currentId: s.actualId,
+          idl: s.idl,
+          x0: pt.x - 18,
+          y0: pt.y - 10,
+          x1: pt.x + 18,
+          y1: pt.y + 10,
+          pageWidth: plan.pageWidth,
+          pageHeight: plan.pageHeight,
+          isManualPin: true,
+        );
+        await db.insert('lamp_pins', pin.toMap());
+        manual.add(pin);
+      }
+    }
+  }
+
+  Future<void> deletePinById(int pinId) async {
+    final db = await database;
+    await db.delete('lamp_pins', where: 'id = ?', whereArgs: [pinId]);
   }
 
   Future<void> setPinIdl(int pinId, String idl) async {
@@ -719,27 +784,29 @@ class LocalDb {
     final db = await database;
     final pinRows = await db.query('lamp_pins');
     final statuses = await getAllStatusesMap();
+    final statusList = statuses.values.toList();
+    final byNumber = <String, List<LampStatus>>{};
+    for (final s in statusList) {
+      byNumber.putIfAbsent(IdUtils.normalizeRaw(s.baseId), () => []).add(s);
+    }
 
     final Map<String, LampPin> uniqueByKey = {};
     for (final r in pinRows) {
       final pin = LampPin.fromMap(r);
       final rawNorm = pin.rawId.toUpperCase().replaceAll(RegExp(r'[^0-9A-Z]'), '');
       final curNorm = pin.currentId.toUpperCase().replaceAll(RegExp(r'[^0-9A-Z]'), '');
+      // Status należy do ramki tylko po IDL albo gdy numer ma jeden jedyny wiersz.
+      final same = byNumber[IdUtils.normalizeRaw(pin.rawId)];
       final st = pin.idl.trim().isNotEmpty
           ? statuses['idl:${pin.idl.trim().toLowerCase()}']
-          : statuses.values
-              .where((s) => IdUtils.normalizeRaw(s.baseId) == IdUtils.normalizeRaw(pin.rawId))
-              .fold<LampStatus?>(null, (first, s) => first ?? s);
-      if (!pin.isManualPin && isFieldReplaced(pin, statuses.values)) {
-        continue;
-      }
-      final stActualNorm = (st?.actualId ?? '').toUpperCase().replaceAll(RegExp(r'[^0-9A-Z]'), '');
-      final stBaseNorm = (st?.baseId ?? '').toUpperCase().replaceAll(RegExp(r'[^0-9A-Z]'), '');
+          : (same != null && same.length == 1 ? same.first : null);
+      if (!pin.isManualPin && isFieldReplaced(pin, statusList)) continue;
+      final actualNorm = (st?.actualId ?? '').toUpperCase().replaceAll(RegExp(r'[^0-9A-Z]'), '');
 
-      final matched = rawNorm.contains(cleanNorm) ||
-          curNorm.contains(cleanNorm) ||
-          stActualNorm.contains(cleanNorm) ||
-          stBaseNorm.contains(cleanNorm);
+      // Pełny numer lub jego końcówka (np. ostatni blok). Środek i początek się nie liczą.
+      final matched = rawNorm.endsWith(cleanNorm) ||
+          curNorm.endsWith(cleanNorm) ||
+          actualNorm.endsWith(cleanNorm);
 
       if (matched) {
         final key = pin.id != null
@@ -824,7 +891,10 @@ class LocalDb {
     double bestScore = double.infinity;
 
     for (final c in candidates) {
-      final st = statuses[c.rawId.toLowerCase()];
+      final cleanIdl = c.idl.trim().toLowerCase();
+      final st = cleanIdl.isNotEmpty
+          ? (statuses['idl:$cleanIdl'] ?? statuses[c.rawId.trim().toLowerCase()])
+          : statuses[c.rawId.trim().toLowerCase()];
       final bool isDel = st?.isDeleted ?? false;
       double score = isDel ? 100000.0 : 0.0;
 
@@ -944,7 +1014,7 @@ class LocalDb {
 
   Future<int> getPendingQueueCount() async {
     final db = await database;
-    final res = await db.rawQuery('SELECT COUNT(*) AS cnt FROM sync_queue');
+    final res = await db.rawQuery('SELECT COUNT(*) AS cnt FROM sync_queue WHERE synced = 0');
     if (res.isEmpty) return 0;
     return (res.first['cnt'] as int?) ?? 0;
   }
