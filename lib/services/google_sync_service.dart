@@ -1419,6 +1419,7 @@ class GoogleSyncService {
     final activeName = prefs.getString('base_excel_name') ?? 'Google Sheets';
     return 'Zalogowano (${_googleSignIn.currentUser?.email}) i pobrano $importedCount opraw z arkusza "$activeName" ($sheetTitle).';
   }
+   static const String _kPhotoUploadAbortedMsg = '__PHOTO_UPLOAD_ABORTED__';
 
   Future<String> _uploadSinglePhotoToDrive(
     drive.DriveApi api,
@@ -1455,13 +1456,35 @@ class GoogleSyncService {
       ..name = drivePhotoName
       ..parents = [if (targetParentId.isNotEmpty) targetParentId];
 
+    if (_abortPhotoUpload || _textPriorityPending) {
+      throw StateError(_kPhotoUploadAbortedMsg);
+    }
+
+    final photoClient = await _getAuthClient();
+    _activePhotoClient = photoClient;
+    final drive.DriveApi uploadApi = drive.DriveApi(photoClient);
     final media = drive.Media(photoFile.openRead(), await photoFile.length());
-    final createdPhoto = await api.files.create(
-      drivePhotoMeta,
-      uploadMedia: media,
-      supportsAllDrives: true,
-      $fields: 'id, webViewLink',
-    );
+    late final drive.File createdPhoto;
+    try {
+      createdPhoto = await uploadApi.files.create(
+        drivePhotoMeta,
+        uploadMedia: media,
+        supportsAllDrives: true,
+        $fields: 'id, webViewLink',
+      );
+    } catch (e) {
+      if (_abortPhotoUpload ||
+          _textPriorityPending ||
+          e.toString().contains(_kPhotoUploadAbortedMsg)) {
+        throw StateError(_kPhotoUploadAbortedMsg);
+      }
+      rethrow;
+    } finally {
+      if (identical(_activePhotoClient, photoClient)) {
+        _activePhotoClient = null;
+      }
+      photoClient.close();
+    }
 
     final fileId = createdPhoto.id;
     if (fileId != null && fileId.isNotEmpty) {
@@ -1474,10 +1497,11 @@ class GoogleSyncService {
           supportsAllDrives: true,
         );
       } catch (_) {}
-      return 'https://drive.google.com/file/d/$fileId/view?usp=sharing';
+      return 'https://google.com';
     }
     return createdPhoto.webViewLink ?? '';
   }
+
 
   static Future<void> _flushChain = Future<void>.value();
 
@@ -1498,17 +1522,64 @@ class GoogleSyncService {
   static final ValueNotifier<String> activity = ValueNotifier<String>('');
   bool _photosDeferred = false;
 
+  bool _textPriorityPending = false;
+  bool _abortPhotoUpload = false;
+  http.Client? _activePhotoClient;
+
+  void notifyHighPriorityTextQueued() {
+    _textPriorityPending = true;
+    _abortPhotoUpload = true;
+    final client = _activePhotoClient;
+    _activePhotoClient = null;
+    client?.close();
+  }
+
   Future<String> flushOfflineQueue() {
     final run = _flushChain.then((_) async {
       try {
-        activity.value = 'Wysyłanie danych…';
-        _photosDeferred = false;
-        final msg = await _flushOfflineQueueInternal(withPhotos: false);
-        if (_photosDeferred) {
+        String lastMsg = 'Wszystkie dane są już zsynchronizowane.';
+        while (true) {
+          // KOLEJKA 1 (wysoki priorytet): dane tekstowe -> Google Sheets + pobranie zmian z bazy
+          _textPriorityPending = false;
+          _abortPhotoUpload = false;
+          _photosDeferred = false;
+          activity.value = 'Wysyłanie danych…';
+          lastMsg = await _flushOfflineQueueInternal(withPhotos: false);
+
+          // Po wysłaniu danych tekstowych od razu pobieramy zmiany z bazy
+          activity.value = 'Pobieranie zmian z bazy…';
+          await pullSheetStateToLocal();
+
+          // Jeśli w międzyczasie użytkownik zapisał nowe dane tekstowe — ponawiamy Kolejkę 1
+          if (_textPriorityPending) {
+            continue;
+          }
+
+          // Jeśli nie ma oczekujących zdjęć do wysłania, kończymy
+          if (!_photosDeferred) {
+            return lastMsg;
+          }
+
+          // KOLEJKA 2 (niski priorytet): wysyłka zdjęć na Google Drive
           activity.value = 'Dane wysłane. Wysyłanie zdjęć…';
-          await _flushOfflineQueueInternal(withPhotos: true);
+          _abortPhotoUpload = false;
+          try {
+            await _flushOfflineQueueInternal(withPhotos: true);
+          } on StateError catch (e) {
+            if (e.message == _kPhotoUploadAbortedMsg) {
+              _photosDeferred = true;
+            } else {
+              rethrow;
+            }
+          }
+
+          // Jeśli zdjęcie zostało przerwane przez nowe dane w Kolejce 1 — wracamy na początek pętli
+          if (_textPriorityPending || _abortPhotoUpload) {
+            continue;
+          }
+
+          return lastMsg;
         }
-        return msg;
       } finally {
         activity.value = '';
       }
@@ -1719,6 +1790,10 @@ class GoogleSyncService {
     }
 
     for (final item in pending) {
+    if (withPhotos && (_abortPhotoUpload || _textPriorityPending)) {
+    _photosDeferred = true;
+    break;
+  }
       final int? qId = item.id;
       final checkIdl = item.idl.trim().toLowerCase();
       final known = signatures[checkIdl];

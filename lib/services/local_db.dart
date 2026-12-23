@@ -970,6 +970,7 @@ class LocalDb {
 
   // --- SYNC QUEUE ---
   Future<int> enqueueAction(SyncQueueItem item) async {
+    GoogleSyncService.instance.notifyHighPriorityTextQueued();
     final db = await database;
     final cleanIdl = item.idl.trim().toLowerCase();
     final cleanBase = item.baseId.trim().toLowerCase();
