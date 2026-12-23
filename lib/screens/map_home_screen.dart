@@ -51,8 +51,18 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
   int? _conflictSheetCount;
   LampPin? _pendingVerifyPin;
   String? _pendingVerifyScannedId;
+  LampPin? _activeSheetPin;
+  ({
+    double tapX,
+    double tapY,
+    int pageIndex,
+    double pageW,
+    double pageH,
+    String formattedId,
+    String number,
+    List<LampStatus> same,
+  })? _pendingDuplicateChoice;
   String? _diagInfo;
-
   String? _pendingRelocateBaseId;
   String? _pendingNewLampIdToPlace;
   ({double x, double y, int pageIndex, double pageW, double pageH, String id, bool asNew})? _pendingAddSpot;
@@ -710,7 +720,10 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       return;
     }
 
-    final LampPin? foundPin = allMatches.isEmpty ? null : allMatches.first;
+    final LampPin? targetSeed = _activeSheetPin ?? _pendingVerifyPin;
+    final LampPin? foundPin = allMatches.isEmpty
+        ? null
+        : (targetSeed != null ? _matchExactPin(targetSeed, allMatches) : allMatches.first);
 
     if (foundPin != null) {
       if (_selectedPdf != foundPin.pdfName || _selectedPage != foundPin.pageIndex) {
@@ -724,6 +737,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       setState(() {
         _conflictPins = const [];
         _conflictQueryId = null;
+        _conflictIndex = 0;
+        _conflictSheetCount = null;
         _lastHighlightedPinId = foundPin.id;
         _lastHighlightedId = foundPin.rawId;
         _pendingVerifyPin = openSheetAfter ? null : foundPin;
@@ -739,7 +754,12 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       });
 
       if (openSheetAfter) {
-        await _openLampActionSheet(foundPin, prefilledScannedId: formattedId);
+        _activeSheetPin = foundPin;
+        try {
+          await _openLampActionSheet(foundPin, prefilledScannedId: formattedId);
+        } finally {
+          _focusExactPinAfterSheet(foundPin);
+        }
       }
     } else if (!openSheetAfter) {
       if (!mounted) return;
@@ -1544,6 +1564,200 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       });
       await _loadPdfPageData(target.pdfName, target.pageIndex);
     }
+    Future<bool> _resolveDuplicateChoice({
+    required double tapX,
+    required double tapY,
+    required int pageIndex,
+    required double pageW,
+    required double pageH,
+    required String formattedId,
+    required String number,
+    required List<LampStatus> same,
+  }) async {
+    if (!mounted) return false;
+    final choice = await _pick<String>(
+      'Numer $formattedId już jest w bazie',
+      'Czy to drugi rzut tej samej oprawy, czy osobna oprawa?',
+      {
+        'Drugi rzut istniejącej oprawy': 'view',
+        'Przeglądaj oprawy': 'map',
+        'Osobna oprawa (nowy wiersz)': 'new',
+        'Anuluj': 'cancel',
+      },
+    );
+    if (!mounted || choice == null || choice == 'cancel') {
+      _pendingDuplicateChoice = null;
+      return false;
+    }
+
+    if (choice == 'map') {
+      final found = (await LocalDb.instance.getAllPins())
+          .where((p) =>
+              IdUtils.normalizeRaw(p.rawId) == number ||
+              IdUtils.normalizeRaw(p.currentId) == number)
+          .toList();
+      if (!mounted || found.isEmpty) return false;
+
+      _pendingDuplicateChoice = (
+        tapX: tapX,
+        tapY: tapY,
+        pageIndex: pageIndex,
+        pageW: pageW,
+        pageH: pageH,
+        formattedId: formattedId,
+        number: number,
+        same: same,
+      );
+
+      final first = found.first;
+      if (_selectedPdf != first.pdfName || _selectedPage != first.pageIndex) {
+        setState(() {
+          _selectedPdf = first.pdfName;
+          _selectedPage = first.pageIndex;
+        });
+        await _loadPdfPageData(first.pdfName, first.pageIndex);
+      }
+
+      setState(() {
+        _conflictPins = found;
+        _conflictQueryId = formattedId;
+        _conflictIndex = 0;
+        _conflictSheetCount = null;
+        _lastHighlightedPinId = first.id;
+        _lastHighlightedId = first.rawId;
+      });
+      _zoomToPin(first);
+      return false;
+    }
+
+    _pendingDuplicateChoice = null;
+
+    if (choice == 'view') {
+      final synced =
+          same.where((s) => s.idl.isNotEmpty && !s.idl.startsWith('TMP-')).toList();
+      if (synced.isEmpty) {
+        await _pick('Najpierw zsynchronizuj', 'Pierwszy wpis nie ma jeszcze IDL.', {'OK': true});
+        return false;
+      }
+      final target = synced.length == 1
+          ? synced.first
+          : await _pick<LampStatus>('Której oprawy to rzut?', '', {
+              for (final s in synced) 'IDL ${s.idl} (${s.coordsRaw})': s,
+            });
+      if (target == null) return false;
+
+      final pins = await LocalDb.instance.getAllPins();
+      var fields = pins.where((p) => p.isManualPin && p.idl == target.idl).toList();
+      if (fields.isEmpty) {
+        fields = pins
+            .where((p) => !p.isManualPin && IdUtils.normalizeRaw(p.rawId) == number)
+            .toList();
+      }
+      final added = LampPin(
+        pdfName: _selectedPdf,
+        pageIndex: pageIndex,
+        rawId: target.baseId,
+        currentId: target.actualId,
+        idl: target.idl,
+        x0: tapX - 18,
+        y0: tapY - 10,
+        x1: tapX + 18,
+        y1: tapY + 10,
+        pageWidth: pageW,
+        pageHeight: pageH,
+        isManualPin: true,
+      );
+      var coords = target.coordsRaw;
+      for (final f in [if (coords.trim().isEmpty) ...fields, added]) {
+        coords = GoogleSyncService.mergeCoordEntries(
+          coords,
+          GoogleSyncService.formatShortCoordEntry(f.pdfName, f.centerX, f.centerY),
+        );
+      }
+      await LocalDb.instance.saveFieldDecision(target, [...fields, added], coords);
+      await _reloadAll();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Dopisano drugi rzut do IDL ${target.idl}.')),
+        );
+      }
+      GoogleSyncService.instance.flushOfflineQueue().then((_) {
+        if (mounted) _reloadAll();
+      }).catchError((e, st) {
+        GoogleSyncService.saveLastError('Drugi rzut: $e\n$st');
+      });
+      return false;
+    }
+
+    return true;
+  }
+
+  Future<void> _resumePendingDuplicateChoiceIfAny() async {
+    final pending = _pendingDuplicateChoice;
+    if (pending == null || !mounted) return;
+    final shouldCreateNew = await _resolveDuplicateChoice(
+      tapX: pending.tapX,
+      tapY: pending.tapY,
+      pageIndex: pending.pageIndex,
+      pageW: pending.pageW,
+      pageH: pending.pageH,
+      formattedId: pending.formattedId,
+      number: pending.number,
+      same: pending.same,
+    );
+    if (!shouldCreateNew || !mounted) return;
+    await _continuePendingAddSpot(
+      tapX: pending.tapX,
+      tapY: pending.tapY,
+      pageIndex: pending.pageIndex,
+      pageW: pending.pageW,
+      pageH: pending.pageH,
+      formattedId: pending.formattedId,
+      forceNewRow: true,
+      initialComment: 'powtórzony numer na planie - duplikat',
+    );
+  }
+
+  LampPin _matchExactPin(LampPin target, Iterable<LampPin> candidates) {
+    if (target.id != null) {
+      for (final p in candidates) {
+        if (p.id == target.id) return p;
+      }
+    }
+    LampPin? best;
+    double bestDistSq = double.infinity;
+    for (final p in candidates) {
+      if (p.pageIndex != target.pageIndex) continue;
+      if (target.idl.isNotEmpty && p.idl.isNotEmpty && p.idl != target.idl) continue;
+      final dx = p.centerX - target.centerX;
+      final dy = p.centerY - target.centerY;
+      final d2 = dx * dx + dy * dy;
+      if (d2 < bestDistSq) {
+        bestDistSq = d2;
+        best = p;
+      }
+    }
+    return best ?? target;
+  }
+
+  void _focusExactPinAfterSheet(LampPin? openedPin) {
+    if (openedPin == null || !mounted) return;
+    final resolved = _matchExactPin(openedPin, _pagePins);
+    setState(() {
+      _activeSheetPin = null;
+      _lastHighlightedPinId = resolved.id;
+      _lastHighlightedId = resolved.rawId;
+      if (_conflictPins.isNotEmpty) {
+        final idx = _conflictPins.indexWhere((p) =>
+            (resolved.id != null && p.id == resolved.id) ||
+            (p.pageIndex == resolved.pageIndex &&
+                (p.centerX - resolved.centerX).abs() < 1.0 &&
+                (p.centerY - resolved.centerY).abs() < 1.0));
+        if (idx != -1) _conflictIndex = idx;
+      }
+    });
+    _zoomToPin(resolved);
+  }
     if (!mounted) return;
     setState(() {
       _conflictIndex = nextIdx;
@@ -2165,88 +2379,20 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         same = (await LocalDb.instance.getAllStatusesMap()).values.where(hasNumber).toList();
       }
       if (same.isNotEmpty) {
-        if (!mounted) return;
-        final choice = await _pick<String>(
-          'Numer $formattedId już jest w bazie',
-          'Czy to drugi rzut tej samej oprawy, czy osobna oprawa?',
-          {
-            'Drugi rzut istniejącej oprawy': 'view',
-            'Pokaż na mapie': 'map',
-            'Osobna oprawa (nowy wiersz)': 'new',
-            'Anuluj': 'cancel',
-          },
+        final shouldCreateNew = await _resolveDuplicateChoice(
+          tapX: tapX,
+          tapY: tapY,
+          pageIndex: pageIndex,
+          pageW: pageW,
+          pageH: pageH,
+          formattedId: formattedId,
+          number: number,
+          same: same,
         );
-        if (!mounted || choice == null || choice == 'cancel') return;
-        if (choice == 'map') {
-          final found = (await LocalDb.instance.getAllPins())
-              .where((p) =>
-                  IdUtils.normalizeRaw(p.rawId) == number || IdUtils.normalizeRaw(p.currentId) == number)
-              .toList();
-          if (!mounted || found.isEmpty) return;
-          setState(() {
-            _conflictPins = found;
-            _conflictQueryId = formattedId;
-            _conflictIndex = 0;
-          });
-          _zoomToPins(found);
-          return;
-        }
-        if (choice == 'view') {
-          final synced = same.where((s) => s.idl.isNotEmpty && !s.idl.startsWith('TMP-')).toList();
-          if (synced.isEmpty) {
-            await _pick('Najpierw zsynchronizuj', 'Pierwszy wpis nie ma jeszcze IDL.', {'OK': true});
-            return;
-          }
-          final target = synced.length == 1
-              ? synced.first
-              : await _pick<LampStatus>('Której oprawy to rzut?', '', {
-                  for (final s in synced)
-                    'IDL ${s.idl} (${s.coordsRaw})': s,
-                });
-          if (target == null) return;
-          final pins = await LocalDb.instance.getAllPins();
-          var fields = pins.where((p) => p.isManualPin && p.idl == target.idl).toList();
-          if (fields.isEmpty) {
-            fields = pins
-                .where((p) => !p.isManualPin && IdUtils.normalizeRaw(p.rawId) == number)
-                .toList();
-          }
-          final added = LampPin(
-            pdfName: _selectedPdf,
-            pageIndex: pageIndex,
-            rawId: target.baseId,
-            currentId: target.actualId,
-            idl: target.idl,
-            x0: tapX - 18,
-            y0: tapY - 10,
-            x1: tapX + 18,
-            y1: tapY + 10,
-            pageWidth: pageW,
-            pageHeight: pageH,
-            isManualPin: true,
-          );
-          var coords = target.coordsRaw;
-          for (final f in [if (coords.trim().isEmpty) ...fields, added]) {
-            coords = GoogleSyncService.mergeCoordEntries(
-                coords, GoogleSyncService.formatShortCoordEntry(f.pdfName, f.centerX, f.centerY));
-          }
-          await LocalDb.instance.saveFieldDecision(target, [...fields, added], coords);
-          await _reloadAll();
-          if (mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text('Dopisano drugi rzut do IDL ${target.idl}.')),
-            );
-          }
-          GoogleSyncService.instance.flushOfflineQueue().then((_) {
-            if (mounted) _reloadAll();
-          }).catchError((e, st) {
-            GoogleSyncService.saveLastError('Drugi rzut: $e\n$st');
-          });
-          return;
-        }
+        if (!shouldCreateNew) return;
       }
     }
-
+    
     final effectiveRawId = forceNewRow ? 'brak-nowa oprawa' : formattedId;
     final existingStatus = !forceNewRow
         ? (_statuses[formattedId] ??
@@ -2470,78 +2616,97 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
 
           if (_conflictPins.isNotEmpty)
-            Container(
-              width: double.infinity,
-              color: Colors.amber.shade900,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              child: Row(
-                children: [
-                  const Icon(Icons.warning_amber_rounded, color: Colors.white, size: 20),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-_formatConflictBannerLabel(_conflictPins, _conflictIndex, _conflictQueryId, _conflictSheetCount),
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+  Container(
+    width: double.infinity,
+    color: Colors.amber.shade900,
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+    child: Row(
+      children: [
+        const Icon(Icons.warning_amber_rounded, color: Colors.white, size: 20),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            _formatConflictBannerLabel(_conflictPins, _conflictIndex, _conflictQueryId, _conflictSheetCount),
+            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+          ),
+        ),
+        IconButton(
+          visualDensity: VisualDensity.compact,
+          tooltip: 'Poprzedni duplikat',
+          icon: const Icon(Icons.arrow_back, color: Colors.white),
+          onPressed: _conflictIndex > 0 ? () => _stepConflictPin(-1) : null,
+        ),
+        IconButton(
+          visualDensity: VisualDensity.compact,
+          tooltip: 'Następny duplikat',
+          icon: const Icon(Icons.arrow_forward, color: Colors.white),
+          onPressed: _conflictIndex < _conflictPins.length - 1 ? () => _stepConflictPin(1) : null,
+        ),
+        IconButton(
+          visualDensity: VisualDensity.compact,
+          tooltip: 'Otwórz kartę wybranego duplikatu',
+          icon: const Icon(Icons.edit_note, color: Colors.white),
+          onPressed: _conflictPins.isNotEmpty
+              ? () {
+                  final selected = _conflictPins[_conflictIndex.clamp(0, _conflictPins.length - 1)];
+                  _activeSheetPin = selected;
+                  unawaited(
+                    _openLampActionSheet(selected).whenComplete(
+                      () => _focusExactPinAfterSheet(selected),
                     ),
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    tooltip: 'Poprzedni duplikat',
-                    icon: const Icon(Icons.arrow_back, color: Colors.white),
-                    onPressed: _conflictIndex > 0 ? () => _stepConflictPin(-1) : null,
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    tooltip: 'Następny duplikat',
-                    icon: const Icon(Icons.arrow_forward, color: Colors.white),
-                    onPressed: _conflictIndex < _conflictPins.length - 1 ? () => _stepConflictPin(1) : null,
-                  ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    tooltip: 'Otwórz kartę wybranego duplikatu',
-                    icon: const Icon(Icons.edit_note, color: Colors.white),
-                    onPressed: _conflictPins.isNotEmpty
-                        ? () => _openLampActionSheet(_conflictPins[_conflictIndex.clamp(0, _conflictPins.length - 1)])
-                        : null,
-                  ),
-                  if (_pendingAddSpot != null)
-                    TextButton(
-                      style: TextButton.styleFrom(foregroundColor: Colors.white, padding: EdgeInsets.zero),
-                      onPressed: () async {
-                        final pending = _pendingAddSpot!;
-                        setState(() {
-                          _pendingAddSpot = null;
-                          _conflictPins = const [];
-                          _conflictQueryId = null;
-                          _conflictIndex = 0;
-                          _conflictSheetCount = null;
-                        });
-                        await _continuePendingAddSpot(
-                          tapX: pending.x,
-                          tapY: pending.y,
-                          pageIndex: pending.pageIndex,
-                          pageW: pending.pageW,
-                          pageH: pending.pageH,
-                          formattedId: pending.id,
-                          forceNewRow: pending.asNew,
-                          initialComment: pending.asNew ? 'powtórzony numer na planie - duplikat' : null,
-                        );
-                      },
-                      child: const Text('Dodaj', style: TextStyle(fontWeight: FontWeight.bold)),
-                    ),
-                  IconButton(
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.close, color: Colors.white),
-                    onPressed: () => setState(() {
-                      _conflictPins = const [];
-                      _conflictQueryId = null;
-                      _conflictIndex = 0;
-                      _conflictSheetCount = null;
-                    }),
-                  ),
-                ],
-              ),
-            ),
+                  );
+                }
+              : null,
+        ),
+        if (_pendingAddSpot != null)
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: Colors.white, padding: EdgeInsets.zero),
+            onPressed: () async {
+              final pending = _pendingAddSpot!;
+              setState(() {
+                _pendingAddSpot = null;
+                _pendingDuplicateChoice = null;
+                _conflictPins = const [];
+                _conflictQueryId = null;
+                _conflictIndex = 0;
+                _conflictSheetCount = null;
+              });
+              await _continuePendingAddSpot(
+                tapX: pending.x,
+                tapY: pending.y,
+                pageIndex: pending.pageIndex,
+                pageW: pending.pageW,
+                pageH: pending.pageH,
+                formattedId: pending.id,
+                forceNewRow: pending.asNew,
+                initialComment: pending.asNew ? 'powtórzony numer na planie - duplikat' : null,
+              );
+            },
+            child: const Text('Dodaj', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        IconButton(
+          visualDensity: VisualDensity.compact,
+          tooltip: _pendingDuplicateChoice != null ? 'Wróć do wyboru duplikatu' : 'Zamknij',
+          icon: Icon(
+            _pendingDuplicateChoice != null ? Icons.undo : Icons.close,
+            color: Colors.white,
+          ),
+          onPressed: () {
+            final shouldResumeDuplicate = _pendingDuplicateChoice != null;
+            setState(() {
+              _conflictPins = const [];
+              _conflictQueryId = null;
+              _conflictIndex = 0;
+              _conflictSheetCount = null;
+            });
+            if (shouldResumeDuplicate) {
+              unawaited(_resumePendingDuplicateChoiceIfAny());
+            }
+          },
+        ),
+      ],
+    ),
+  ),
 
           if (activeDupPin != null)
             Container(

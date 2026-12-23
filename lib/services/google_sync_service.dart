@@ -1540,6 +1540,8 @@ class GoogleSyncService {
           supersededIdsByBase.putIfAbsent(key, () => []).add(prev.id!);
         }
         final prevFlags = <String>[
+          if (q.isDeleted) '__CLEAR_BAT__',
+          if (q.isDeleted) '__CLEAR_MOD__',
           if (prev.comment.contains('__CLEAR_BAT__') && !q.hasBattery) '__CLEAR_BAT__',
           if (prev.comment.contains('__CLEAR_MOD__') && !q.hasModule) '__CLEAR_MOD__',
           if (prev.comment.contains('__CLEAR_DEL__') && !q.isDeleted) '__CLEAR_DEL__',
@@ -1554,23 +1556,41 @@ class GoogleSyncService {
           baseId: q.baseId,
           actualId: q.actualId,
           lampModel: q.lampModel,
-          hasBattery: q.hasBattery,
-          batteryCapacity: q.batteryCapacity,
-          batteryTech: q.batteryTech,
-          hasModule: q.hasModule,
-          moduleSpec: q.moduleSpec,
+          hasBattery: q.isDeleted ? false : q.hasBattery,
+          batteryCapacity: q.isDeleted ? '' : q.batteryCapacity,
+          batteryTech: q.isDeleted ? '' : q.batteryTech,
+          hasModule: q.isDeleted ? false : q.hasModule,
+          moduleSpec: q.isDeleted ? '' : q.moduleSpec,
           isDeleted: q.isDeleted,
           deletedAt: q.deletedAt,
           comment: mergedComment,
-          author: q.author,
-          photoLocalPath: q.photoLocalPath.isNotEmpty ? q.photoLocalPath : prev.photoLocalPath,
-          photoFileName: q.photoFileName.isNotEmpty ? q.photoFileName : prev.photoFileName,
-          photoTakenAt: q.photoTakenAt.isNotEmpty ? q.photoTakenAt : prev.photoTakenAt,
-          existingPhotoDriveUrl: q.existingPhotoDriveUrl.isNotEmpty ? q.existingPhotoDriveUrl : prev.existingPhotoDriveUrl,
-          modulePhotoLocalPath: q.modulePhotoLocalPath.isNotEmpty ? q.modulePhotoLocalPath : prev.modulePhotoLocalPath,
-          modulePhotoFileName: q.modulePhotoFileName.isNotEmpty ? q.modulePhotoFileName : prev.modulePhotoFileName,
-          modulePhotoTakenAt: q.modulePhotoTakenAt.isNotEmpty ? q.modulePhotoTakenAt : prev.modulePhotoTakenAt,
-          existingModulePhotoDriveUrl: q.existingModulePhotoDriveUrl.isNotEmpty ? q.existingModulePhotoDriveUrl : prev.existingModulePhotoDriveUrl,
+          author: q.author.isNotEmpty ? q.author : prev.author,
+          photoLocalPath: q.isDeleted
+              ? ''
+              : (q.photoLocalPath.isNotEmpty ? q.photoLocalPath : prev.photoLocalPath),
+          photoFileName: q.isDeleted
+              ? ''
+              : (q.photoFileName.isNotEmpty ? q.photoFileName : prev.photoFileName),
+          photoTakenAt: q.isDeleted
+              ? ''
+              : (q.photoTakenAt.isNotEmpty ? q.photoTakenAt : prev.photoTakenAt),
+          existingPhotoDriveUrl: q.isDeleted
+              ? ''
+              : (q.existingPhotoDriveUrl.isNotEmpty ? q.existingPhotoDriveUrl : prev.existingPhotoDriveUrl),
+          modulePhotoLocalPath: q.isDeleted
+              ? ''
+              : (q.modulePhotoLocalPath.isNotEmpty ? q.modulePhotoLocalPath : prev.modulePhotoLocalPath),
+          modulePhotoFileName: q.isDeleted
+              ? ''
+              : (q.modulePhotoFileName.isNotEmpty ? q.modulePhotoFileName : prev.modulePhotoFileName),
+          modulePhotoTakenAt: q.isDeleted
+              ? ''
+              : (q.modulePhotoTakenAt.isNotEmpty ? q.modulePhotoTakenAt : prev.modulePhotoTakenAt),
+          existingModulePhotoDriveUrl: q.isDeleted
+              ? ''
+              : (q.existingModulePhotoDriveUrl.isNotEmpty
+                  ? q.existingModulePhotoDriveUrl
+                  : prev.existingModulePhotoDriveUrl),
           isOutOfBase: q.isOutOfBase,
           hasRelocatedCoords: q.hasRelocatedCoords || prev.hasRelocatedCoords,
           coordsEntry: q.coordsEntry.isNotEmpty ? q.coordsEntry : prev.coordsEntry,

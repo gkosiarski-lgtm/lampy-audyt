@@ -1200,10 +1200,12 @@ class _LampActionSheetState extends State<LampActionSheet> {
         await LocalDb.instance.insertOrUpdateManualPin(manualPin);
       }
 
+      final effectiveClearBattery = _clearBatteryCols || _isDeleted;
+      final effectiveClearModule = _clearModuleCols || _isDeleted;
       final queueComment = [
         comment,
-        if (_clearBatteryCols) '__CLEAR_BAT__',
-        if (_clearModuleCols) '__CLEAR_MOD__',
+        if (effectiveClearBattery) '__CLEAR_BAT__',
+        if (effectiveClearModule) '__CLEAR_MOD__',
         if (_clearDeletedCol) '__CLEAR_DEL__',
       ].where((e) => e.trim().isNotEmpty).join(' ');
 
@@ -1212,23 +1214,23 @@ class _LampActionSheetState extends State<LampActionSheet> {
         baseId: baseId,
         actualId: actualId,
         lampModel: lampModel,
-        hasBattery: _hasBattery,
-        batteryCapacity: batCap,
-        batteryTech: batTech,
-        hasModule: _hasModule,
-        moduleSpec: modSpec,
+        hasBattery: _isDeleted ? false : _hasBattery,
+        batteryCapacity: _isDeleted ? '' : batCap,
+        batteryTech: _isDeleted ? '' : batTech,
+        hasModule: _isDeleted ? false : _hasModule,
+        moduleSpec: _isDeleted ? '' : modSpec,
         isDeleted: _isDeleted,
         deletedAt: _isDeleted ? effectiveTs : '',
         comment: queueComment,
         author: author,
-        photoLocalPath: finalPhotoPath ?? '',
-        photoFileName: finalPhotoPath != null ? p.basename(finalPhotoPath) : '',
-        photoTakenAt: effectiveTs,
-        existingPhotoDriveUrl: wasRotated ? '' : (_existingPhotoUrl ?? ''),
-        modulePhotoLocalPath: finalModPhotoPath ?? '',
-        modulePhotoFileName: finalModPhotoPath != null ? p.basename(finalModPhotoPath) : '',
-        modulePhotoTakenAt: effectiveModTs,
-        existingModulePhotoDriveUrl: wasModRotated ? '' : (_existingModulePhotoUrl ?? ''),
+        photoLocalPath: _isDeleted ? '' : (finalPhotoPath ?? ''),
+        photoFileName: _isDeleted ? '' : (finalPhotoPath != null ? p.basename(finalPhotoPath) : ''),
+        photoTakenAt: _isDeleted ? '' : effectiveTs,
+        existingPhotoDriveUrl: _isDeleted ? '' : (wasRotated ? '' : (_existingPhotoUrl ?? '')),
+        modulePhotoLocalPath: _isDeleted ? '' : (finalModPhotoPath ?? ''),
+        modulePhotoFileName: _isDeleted ? '' : (finalModPhotoPath != null ? p.basename(finalModPhotoPath) : ''),
+        modulePhotoTakenAt: _isDeleted ? '' : effectiveModTs,
+        existingModulePhotoDriveUrl: _isDeleted ? '' : (wasModRotated ? '' : (_existingModulePhotoUrl ?? '')),
         pdfName: widget.pin.pdfName,
         pageIndex: widget.pin.pageIndex,
         pinX: targetX,

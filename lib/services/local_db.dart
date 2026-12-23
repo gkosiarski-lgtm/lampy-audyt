@@ -239,24 +239,39 @@ class LocalDb {
     await db.delete('sync_queue', where: 'LOWER(TRIM(idl)) = ? AND synced = 0', whereArgs: [clean]);
   }
 
-  /// Skreślenie (demontaż): zapis lokalny i data w kolumnie „lampy usunięte”.
+/// Skreślenie (demontaż): zapis lokalny i data w kolumnie „lampy usunięte”.
   Future<void> strikeLamp(LampStatus s, String pdfName, String stamp) async {
-    await upsertStatus(LampStatus.fromMap({...s.toMap(), 'is_deleted': 1, 'deleted_at': stamp}));
+    await upsertStatus(LampStatus.fromMap({
+      ...s.toMap(),
+      'has_battery': 0,
+      'battery_capacity': '',
+      'battery_tech': '',
+      'has_module': 0,
+      'module_spec': '',
+      'photo_taken_at': '',
+      'module_photo_taken_at': '',
+      'is_deleted': 1,
+      'deleted_at': stamp,
+    }));
     await enqueueAction(SyncQueueItem(
       idl: s.idl,
       baseId: s.baseId,
       actualId: s.actualId,
-      hasBattery: s.hasBattery,
-      batteryCapacity: s.batteryCapacity,
-      batteryTech: s.batteryTech,
-      hasModule: s.hasModule,
-      moduleSpec: s.moduleSpec,
+      hasBattery: false,
+      batteryCapacity: '',
+      batteryTech: '',
+      hasModule: false,
+      moduleSpec: '',
       isDeleted: true,
       deletedAt: stamp,
-      comment: '',
-      author: '',
+      comment: '__CLEAR_BAT__ __CLEAR_MOD__',
+      author: s.author,
       photoLocalPath: '',
       photoFileName: '',
+      photoTakenAt: '',
+      modulePhotoLocalPath: '',
+      modulePhotoFileName: '',
+      modulePhotoTakenAt: '',
       isOutOfBase: s.isOutOfBase,
       coordsEntry: '',
       pdfName: pdfName,
