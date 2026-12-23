@@ -3105,6 +3105,30 @@ class _PinsOverlayPainter extends CustomPainter {
         canvas.drawRect(rect, delStroke);
         canvas.drawLine(rect.topLeft, rect.bottomRight, delStroke);
         canvas.drawLine(rect.bottomLeft, rect.topRight, delStroke);
+        if (pin.isManualPin) {
+          final double shortDim = min(rect.width, rect.height);
+          final double fs = (shortDim * 0.55).clamp(5.5, 10.0);
+          final tp = TextPainter(
+            text: TextSpan(
+              text: pin.displayId,
+              style: TextStyle(
+                color: const Color(0xFFD50000),
+                fontSize: fs,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            textDirection: ui.TextDirection.ltr,
+            ellipsis: '…',
+            maxLines: 1,
+          )..layout(maxWidth: rect.width * 1.6);
+          tp.paint(
+            canvas,
+            Offset(
+              rect.center.dx - tp.width / 2.0,
+              rect.center.dy - tp.height / 2.0,
+            ),
+          );
+        }
         if (isSelected) {
           _drawHighlightHalo(canvas, rect, safeZoom, isActiveDup, isDupMember);
         }
