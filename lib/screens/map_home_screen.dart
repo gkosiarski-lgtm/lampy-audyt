@@ -364,7 +364,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     return candArea < existArea;
   }
 
-  List<LampPin> _deduplicatePins(List<LampPin> rawPins, {List<LampStatus>? statuses}) {
+ List<LampPin> _deduplicatePins(List<LampPin> rawPins, {List<LampStatus>? statuses}) {
     if (rawPins.isEmpty) return const [];
 
     final statusList = statuses ?? _statuses.values.toList();
@@ -389,9 +389,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       for (int i = 0; i < result.length; i++) {
         final existing = result[i];
         final existingNorm = IdUtils.normalizeRaw(existing.rawId).toLowerCase();
-        final dist = sqrt(
-          pow(pin.centerX - existing.centerX, 2) + pow(pin.centerY - existing.centerY, 2),
-        );
+        final dist = pinDistance(pin, existing);
 
         final bool sameId = normId.isNotEmpty && normId == existingNorm;
         final bool bothDistinctManual = pin.isManualPin &&
@@ -402,11 +400,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         final bool otherIdl =
             pin.idl.isNotEmpty && existing.idl.isNotEmpty && pin.idl != existing.idl;
         if (otherIdl) continue;
-        if (sameId && dist < 45.0 && !bothDistinctManual) {
+
+        final bool samePage = pin.pageIndex == existing.pageIndex;
+        if (sameId && samePage && dist < 45.0 && !bothDistinctManual) {
           matchedIdx = i;
           break;
         }
-        if (dist < 10.0 && (sameId || normId.isEmpty || existingNorm.isEmpty)) {
+        if (samePage && dist < 10.0 && (sameId || normId.isEmpty || existingNorm.isEmpty)) {
           matchedIdx = i;
           break;
         }
@@ -431,24 +431,28 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         out.add(pin);
         continue;
       }
+
       final prev = byId[norm];
       if (prev == null) {
         byId[norm] = pin;
         out.add(pin);
       } else if (prev.isManualPin) {
         out.add(pin);
-      } else {
-        final prevIdx = out.indexWhere((p) => identical(p, prev));
-        if (prevIdx != -1) {
-          final keeper = _shouldKeepCandidatePin(pin, prev) ? pin : prev;
-          byId[norm] = keeper;
-          out[prevIdx] = keeper;
+      } else if (shouldSuppressDuplicateDialog(prev, pin)) {
+        // Punkt 2: bliskie trafienia z indeksowania PDF na tym samym planie
+        // nie są konfliktem do okna wyboru — zachowujemy oba, aktualizując
+        // tylko "lepszy" wpis w byId.
+        out.add(pin);
+        if (_shouldKeepCandidatePin(pin, prev)) {
+          byId[norm] = pin;
         }
+      } else {
+        // Różne miejsca / plany: nie nadpisuj w miejscu poprzedniego wpisu.
+        out.add(pin);
       }
     }
     return out;
   }
-
   String _normalizePdfKey(String name) {
     var base = p.basename(name.trim()).toLowerCase();
     if (base.endsWith('.pdf')) {
