@@ -1564,6 +1564,17 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       });
       await _loadPdfPageData(target.pdfName, target.pageIndex);
     }
+    if (!mounted) return;
+ setState(() {
+   _conflictIndex = nextIdx;
+   _lastHighlightedPinId = target.id;
+   _lastHighlightedId = target.rawId;
+   if (_diagEnabled) _diagInfo = _buildDiagText(target);
+ });
+ WidgetsBinding.instance.addPostFrameCallback((_) {
+   if (mounted) _zoomToPin(target);
+ });
+  }
     Future<bool> _resolveDuplicateChoice({
     required double tapX,
     required double tapY,
@@ -1739,7 +1750,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     }
     return best ?? target;
   }
-
   void _focusExactPinAfterSheet(LampPin? openedPin) {
     if (openedPin == null || !mounted) return;
     final resolved = _matchExactPin(openedPin, _pagePins);
@@ -1758,18 +1768,6 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     });
     _zoomToPin(resolved);
   }
-    if (!mounted) return;
-    setState(() {
-      _conflictIndex = nextIdx;
-      _lastHighlightedPinId = target.id;
-      _lastHighlightedId = target.rawId;
-      if (_diagEnabled) _diagInfo = _buildDiagText(target);
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _zoomToPin(target);
-    });
-  }
-
   Future<void> _askConflicts() async {
     final prefs = await SharedPreferences.getInstance();
     final kept = prefs.getStringList('merge_info') ?? const [];
