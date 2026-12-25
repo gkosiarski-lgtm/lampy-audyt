@@ -1497,7 +1497,7 @@ class GoogleSyncService {
           supportsAllDrives: true,
         );
       } catch (_) {}
-      return 'https://google.com';
+            return 'https://' 'https://google.com';
     }
     return createdPhoto.webViewLink ?? '';
   }

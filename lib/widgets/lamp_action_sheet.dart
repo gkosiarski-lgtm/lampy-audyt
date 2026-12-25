@@ -586,13 +586,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
       final local = (isModule ? st.modulePhotoLocalPath : st.photoLocalPath).trim();
       final url = (isModule ? st.modulePhotoDriveUrl : st.photoDriveUrl).trim();
       try {
-        if (url.isNotEmpty) {
-          await _tryLoadRemotePhoto(url, isModule: isModule);
-          if (!mounted) return;
-        }
-        final missing = (isModule ? _remoteModulePhotoBytes : _remotePhotoBytes) == null;
-        if (missing && local.isNotEmpty && File(local).existsSync()) {
-          // Tylko podgląd: nie ustawiamy ścieżki, żeby nie wysyłać zdjęcia ponownie.
+        if (local.isNotEmpty && File(local).existsSync()) {
           final bytes = await File(local).readAsBytes();
           if (!mounted) return;
           setState(() {
@@ -602,6 +596,11 @@ class _LampActionSheetState extends State<LampActionSheet> {
               _remotePhotoBytes = bytes;
             }
           });
+          continue;
+        }
+        if (url.isNotEmpty) {
+          await _tryLoadRemotePhoto(url, isModule: isModule);
+          if (!mounted) return;
         }
       } catch (e) {
         debugPrint('Nie udało się wczytać zdjęcia: $e');
