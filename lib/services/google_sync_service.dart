@@ -1315,7 +1315,9 @@ class GoogleSyncService {
               : (extractHumanDateTimeFromText(ostBatVal).isNotEmpty
                   ? extractHumanDateTimeFromText(ostBatVal)
                   : extractHumanDateTimeFromText(modDateVal)));
-
+      final prevStatus = effectiveIdl.trim().isNotEmpty
+          ? await LocalDb.instance.getStatusByIdl(effectiveIdl.trim())
+          : null;        
       final status = LampStatus(
         idl: effectiveIdl,
         baseId: extractedBase,
@@ -1330,7 +1332,9 @@ class GoogleSyncService {
         deletedAt: delDate.isNotEmpty ? extractHumanDateTimeFromText(delDate) : '',
         comment: notes,
         author: author,
+        photoLocalPath: prevStatus?.photoLocalPath ?? '',
         photoDriveUrl: photoUrl.isNotEmpty ? photoUrl : photoLabel,
+        modulePhotoLocalPath: prevStatus?.modulePhotoLocalPath ?? '',
         modulePhotoDriveUrl: modPhotoUrl.isNotEmpty ? modPhotoUrl : modPhotoLabel,
         isOutOfBase: isNewOutOfBase,
         hasRelocatedCoords: parsedCoordsList.isNotEmpty,
@@ -1497,7 +1501,8 @@ class GoogleSyncService {
           supportsAllDrives: true,
         );
       } catch (_) {}
-            return 'https://' 'https://google.com';
+            final host = ['drive', 'google', 'com'].join('.');
+      return 'https://$host/file/d/$fileId/view?usp=sharing';
     }
     return createdPhoto.webViewLink ?? '';
   }
