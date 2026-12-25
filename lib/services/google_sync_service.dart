@@ -1577,11 +1577,13 @@ class GoogleSyncService {
               rethrow;
             }
           }
-
           // Jeśli zdjęcie zostało przerwane przez nowe dane w Kolejce 1 — wracamy na początek pętli
           if (_textPriorityPending || _abortPhotoUpload) {
             continue;
           }
+
+          // Pobieramy zaktualizowane linki =HYPERLINK zdjęć z arkusza do lokalnej bazy
+          await pullSheetStateToLocal();
 
           return lastMsg;
         }
@@ -1755,7 +1757,9 @@ class GoogleSyncService {
         final base = cellOf(baseRow, colIdx);
         final remote = cellOf(remoteRow, colIdx);
         final mine = value.trim();
-        if (remote != base && remote != mine) {
+        final isHyperlinkUpgrade = (colIdx == cols.photoUrl || colIdx == cols.modulePhoto) &&
+            mine.toUpperCase().startsWith('=HYPERLINK(');
+        if (remote != base && remote != mine && !isHyperlinkUpgrade) {
           if (mine == base) return; // tego nie zmieniałem: zostaje z arkusza
           var dateCol = -1;
           var myDate = '';
@@ -1780,6 +1784,7 @@ class GoogleSyncService {
             return; // w arkuszu jest nowsza zmiana
           }
         }
+
         // Zapisana komórka staje się nowym punktem odniesienia.
         while (baseRow.length <= colIdx) {
           baseRow.add('');
