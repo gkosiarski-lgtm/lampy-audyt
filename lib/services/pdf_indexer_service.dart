@@ -1,3 +1,5 @@
+import 'dart:convert'
+import 'dart:io';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
@@ -43,6 +45,77 @@ class _TextCandidate {
   double get shortSide => min(width, height);
   double get longSide => max(width, height);
   bool get isVertical => height > (width * 1.2);
+}
+class _StreamTextHit {
+  final String text;
+  final double pdfX;
+  final double pdfY;
+
+  const _StreamTextHit(this.text, this.pdfX, this.pdfY);
+}
+
+List<_StreamTextHit> _extractPdfStreamHits(List<int> pdfBytes) {
+  final hits = <_StreamTextHit>[];
+  final rawLatin = latin1.decode(pdfBytes, allowInvalid: true);
+  final streamRegex = RegExp(r'<<(.*?)>>\s*stream\r?\n', dotAll: true);
+  final List<String> decodedStreams = [];
+
+  for (final m in streamRegex.allMatches(rawLatin)) {
+    final dict = m.group(1) ?? '';
+    final dataStart = m.end;
+    final endIdx = rawLatin.indexOf('endstream', dataStart);
+    if (endIdx <= dataStart) continue;
+
+    var slice = pdfBytes.sublist(dataStart, endIdx);
+    while (slice.isNotEmpty && (slice.last == 10 || slice.last == 13)) {
+      slice = slice.sublist(0, slice.length - 1);
+    }
+
+    if (dict.contains('/FlateDecode')) {
+      try {
+        final inflated = zlib.decode(slice);
+        decodedStreams.add(latin1.decode(inflated, allowInvalid: true));
+      } catch (_) {}
+    } else if (!dict.contains('/Filter')) {
+      decodedStreams.add(latin1.decode(slice, allowInvalid: true));
+    }
+  }
+
+  final opRegex = RegExp(
+    r'(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(cm|Tm)|\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj|\[([^\]]*)\]\s*TJ',
+  );
+
+  for (final content in decodedStreams) {
+    if (!content.contains('Tj') && !content.contains('TJ')) continue;
+    double cmE = 0.0;
+    double cmF = 0.0;
+    double tmE = 0.0;
+    double tmF = 0.0;
+
+    for (final op in opRegex.allMatches(content)) {
+      final kind = op.group(7);
+      if (kind == 'cm') {
+        cmE += double.tryParse(op.group(5) ?? '') ?? 0.0;
+        cmF += double.tryParse(op.group(6) ?? '') ?? 0.0;
+      } else if (kind == 'Tm') {
+        tmE = double.tryParse(op.group(5) ?? '') ?? 0.0;
+        tmF = double.tryParse(op.group(6) ?? '') ?? 0.0;
+      } else {
+        String txt = '';
+        if (op.group(8) != null) {
+          txt = op.group(8)!;
+        } else if (op.group(9) != null) {
+          final inner = RegExp(r'\(([^()\\]*(?:\\.[^()\\]*)*)\)').allMatches(op.group(9)!);
+          txt = inner.map((im) => im.group(1) ?? '').join();
+        }
+        txt = txt.replaceAll(r'\(', '(').replaceAll(r'\)', ')').replaceAll(r'\\', r'\').trim();
+        if (txt.isNotEmpty) {
+          hits.add(_StreamTextHit(txt, cmE + tmE, cmF + tmF));
+        }
+      }
+    }
+  }
+  return hits;
 }
 
 class PdfIndexerService {
@@ -519,6 +592,60 @@ class PdfIndexerService {
         });
       }
       } 
+    }
+    
+    if (document.pages.count > 0) {
+      final firstPage = document.pages[0];
+      final double pW = firstPage.size.width;
+      final double pH = firstPage.size.height;
+      final streamHits = _extractPdfStreamHits(bytes);
+
+      for (final hit in streamHits) {
+        final normHit = IdUtils.normalizeRaw(hit.text);
+        if (normHit.isEmpty) continue;
+
+        String? matchedId;
+        if (knownNormSet.contains(normHit)) {
+          matchedId = normToCanonical[normHit] ?? hit.text.toUpperCase();
+        } else {
+          for (final entry in normToCanonical.entries) {
+            if (entry.key.length >= 6 && normHit.contains(entry.key)) {
+              matchedId = entry.value;
+              break;
+            }
+          }
+        }
+        if (matchedId == null) continue;
+
+        if (hit.pdfX < 0.0 || hit.pdfX > pW || hit.pdfY < 0.0 || hit.pdfY > pH) {
+          continue;
+        }
+
+        final double screenX = hit.pdfX + offsetX;
+        final double screenY = (pH - hit.pdfY) + offsetY;
+
+        final bool alreadyPresent = rawPins.any((p) =>
+            IdUtils.normalizeRaw(p['raw_id'].toString()) == IdUtils.normalizeRaw(matchedId!) &&
+            sqrt(pow(((p['x0'] as double) + (p['x1'] as double)) / 2.0 - screenX, 2) +
+                    pow(((p['y0'] as double) + (p['y1'] as double)) / 2.0 - screenY, 2)) <=
+                50.0);
+        if (alreadyPresent) continue;
+
+        rawPins.add({
+          'pdf_name': pdfName,
+          'page_index': 0,
+          'raw_id': matchedId,
+          'current_id': '',
+          'detected_model': _extractModelLabel(hit.text) ?? '',
+          'x0': screenX - 18.0,
+          'y0': screenY - 7.0,
+          'x1': screenX + 18.0,
+          'y1': screenY + 7.0,
+          'page_width': pW,
+          'page_height': pH,
+          'is_manual_pin': 0,
+        });
+      }
     }
 
     document.dispose();

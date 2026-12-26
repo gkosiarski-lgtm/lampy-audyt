@@ -101,6 +101,46 @@ Future<bool> _waitForPdfPageReadyAndZoom({
   }
   return false;
 }
+({double x, double y})? _resolveValidStreamHitPosition({
+  required double pdfX,
+  required double pdfY,
+  required double pageWidth,
+  required double pageHeight,
+  double offsetX = 0.0,
+  double offsetY = 0.0,
+}) {
+  if (pdfX < 0.0 || pdfX > pageWidth || pdfY < 0.0 || pdfY > pageHeight) {
+    return null;
+  }
+  return (
+    x: pdfX + offsetX,
+    y: (pageHeight - pdfY) + offsetY,
+  );
+}
+
+class _FakeConflictPageSwitcher {
+  String selectedPdf = 'E-01.pdf';
+  LampPin? pendingZoomAfterPdfLoad;
+  LampPin? zoomedPin;
+
+  void stepTo(LampPin target) {
+    final bool pdfChanged = selectedPdf != target.pdfName;
+    if (pdfChanged) {
+      pendingZoomAfterPdfLoad = target;
+      selectedPdf = target.pdfName;
+    } else {
+      zoomedPin = target;
+    }
+  }
+
+  void onViewerReady(String loadedPdf) {
+    final pending = pendingZoomAfterPdfLoad;
+    if (pending != null && pending.pdfName == loadedPdf) {
+      pendingZoomAfterPdfLoad = null;
+      zoomedPin = pending;
+    }
+  }
+}
 
 void main() {
   test('indekser PDF scala nakładające się kopie tego samego numeru (dist <= 45) w jeden pin', () {
@@ -174,5 +214,53 @@ void main() {
     expect(ok, isTrue);
     expect(zoomed, isTrue);
     expect(checks, equals(5));
+  });
+  test('odczyt z Form XObject akceptuje trafienie wewnątrz strony (1469.5, 619.6) i odrzuca kopię spoza strony (4483.0, -256.8)', () {
+    const double pW = 2384.0;
+    const double pH = 3370.0;
+
+    final inside = _resolveValidStreamHitPosition(
+      pdfX: 1469.5,
+      pdfY: 619.6,
+      pageWidth: pW,
+      pageHeight: pH,
+      offsetX: 7.0,
+      offsetY: -13.0,
+    );
+    final outside = _resolveValidStreamHitPosition(
+      pdfX: 4483.0,
+      pdfY: -256.8,
+      pageWidth: pW,
+      pageHeight: pH,
+    );
+
+    expect(inside, isNotNull);
+    expect(inside!.x, closeTo(1476.5, 0.01));
+    expect(inside.y, closeTo(3370.0 - 619.6 - 13.0, 0.01));
+    expect(outside, isNull);
+  });
+
+  test('przełączenie strzałką na inny plan PDF odkłada zoom do momentu onViewerReady nowego dokumentu', () {
+    final switcher = _FakeConflictPageSwitcher();
+    final pinOnE02 = LampPin(
+      pdfName: 'E-02.pdf',
+      pageIndex: 0,
+      rawId: '00-15-1808-0247',
+      currentId: '',
+      x0: 500,
+      y0: 600,
+      x1: 520,
+      y1: 610,
+      pageWidth: 2384,
+      pageHeight: 3370,
+    );
+
+    switcher.stepTo(pinOnE02);
+    expect(switcher.zoomedPin, isNull);
+    expect(switcher.pendingZoomAfterPdfLoad, equals(pinOnE02));
+
+    switcher.onViewerReady('E-02.pdf');
+    expect(switcher.pendingZoomAfterPdfLoad, isNull);
+    expect(switcher.zoomedPin, equals(pinOnE02));
   });
 }

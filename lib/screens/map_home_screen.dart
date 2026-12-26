@@ -51,7 +51,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
   int? _conflictSheetCount;
   LampPin? _pendingVerifyPin;
   String? _pendingVerifyScannedId;
-  LampPin? _activeSheetPin;
+  LampPin? _activeSheetPin;LampPin? _pendingZoomAfterPdfLoad;
   ({
     double tapX,
     double tapY,
@@ -1553,13 +1553,15 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     }
   }
 
-     Future<void> _stepConflictPin(int delta) async {
+       Future<void> _stepConflictPin(int delta) async {
     if (_conflictPins.isEmpty) return;
     final nextIdx = (_conflictIndex + delta).clamp(0, _conflictPins.length - 1);
     final target = _conflictPins[nextIdx];
-    final bool pageChanged = _selectedPdf != target.pdfName || _selectedPage != target.pageIndex;
+    final bool pdfChanged = _selectedPdf != target.pdfName;
+    final bool pageChanged = pdfChanged || _selectedPage != target.pageIndex;
     if (pageChanged) {
       setState(() {
+        _pendingZoomAfterPdfLoad = target;
         _selectedPdf = target.pdfName;
         _selectedPage = target.pageIndex;
       });
@@ -1572,19 +1574,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       _lastHighlightedId = target.rawId;
       if (_diagEnabled) _diagInfo = _buildDiagText(target);
     });
-
-    // Czekamy aktywnie (maks. 2.5 s), aż PdfViewer załaduje nowy plik/stronę przed wykonaniem zoomu
-    for (int attempt = 0; attempt < 30; attempt++) {
-      if (!mounted) return;
-      if (_pdfController.isReady && _findControllerPage(target.pageIndex) != null) {
-        break;
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 80));
+    if (!pdfChanged) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _zoomToPin(target);
+      });
     }
-    if (!mounted) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _zoomToPin(target);
-    });
   }
 
     Future<bool> _resolveDuplicateChoice({
@@ -3042,6 +3036,17 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
                       panEnabled: true,
                       scaleEnabled: true,
                       backgroundColor: Colors.white,
+                      onViewerReady: (document, controller) {
+                        final pendingZoom = _pendingZoomAfterPdfLoad;
+                        if (pendingZoom != null &&
+                            pendingZoom.pdfName == _selectedPdf &&
+                            mounted) {
+                          _pendingZoomAfterPdfLoad = null;
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (mounted) _zoomToPin(pendingZoom);
+                          });
+                        }
+                      },
                       pageOverlaysBuilder: (context, pageRect, page) {
                         if (page.pageNumber != _selectedPage + 1) {
                           return const [];
