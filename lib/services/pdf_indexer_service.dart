@@ -124,7 +124,7 @@ class PdfIndexerService {
           ),
         );
 
-        final maxWin = min(6, validWords.length);
+        final maxWin = min(18, validWords.length);
         for (int winSize = 2; winSize <= maxWin; winSize++) {
           for (int start = 0; start + winSize <= validWords.length; start++) {
             double wl = double.infinity;
@@ -158,16 +158,16 @@ class PdfIndexerService {
     // 3. Łączenie rozbitych pionowo segmentów (gdy CAD zapisał obrócony o 90° napis jako osobne linie/znaki)
     final List<_TextCandidate> verticalFragments = candidates
         .where((c) =>
-            c.text.length <= 16 &&
-            c.shortSide <= 28.0 &&
-            c.longSide <= 85.0 &&
+            c.text.length <= 20 &&
+            c.shortSide <= 34.0 &&
+            c.longSide <= 160.0 &&
             RegExp(r'^[0-9A-Za-z\-]+$').hasMatch(c.text))
         .toList();
 
     if (verticalFragments.length >= 2) {
       verticalFragments.sort((a, b) {
         final cxDiff = ((a.left + a.right) / 2.0) - ((b.left + b.right) / 2.0);
-        if (cxDiff.abs() > 6.5) return cxDiff.compareTo(0.0);
+        if (cxDiff.abs() > 22.0) return cxDiff.compareTo(0.0);
         return a.top.compareTo(b.top);
       });
 
@@ -179,9 +179,9 @@ class PdfIndexerService {
         while (j < verticalFragments.length) {
           final next = verticalFragments[j];
           final nextCx = (next.left + next.right) / 2.0;
-          if ((nextCx - baseCx).abs() > 7.5) break;
+          if ((nextCx - baseCx).abs() > 14.0) break;
           final gap = next.top - group.last.bottom;
-          if (gap >= -6.0 && gap <= 30.0) {
+          if (gap >= -15.0 && gap <= 55.0) {
             group.add(next);
             j++;
           } else {
@@ -535,7 +535,7 @@ class PdfIndexerService {
         }
       }
     }
-    final mergedExtracted = <LampPin>[...extractedPins, ...synthesizedVerticalPins];
+        final mergedExtracted = <LampPin>[...extractedPins, ...synthesizedVerticalPins];
     final counts = <String, int>{};
     for (final pin in mergedExtracted) {
       final key = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
@@ -543,16 +543,35 @@ class PdfIndexerService {
         counts[key] = (counts[key] ?? 0) + 1;
       }
     }
-    final filteredPins = mergedExtracted.where((pin) {
+          final preFiltered = mergedExtracted.where((pin) {
       final key = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
       if (key.isEmpty) return true;
       final letterCount = RegExp(r'[A-Z]').allMatches(key.toUpperCase()).length;
-      if (letterCount > 4) return false;
+      if (letterCount > 8) return false;
       final count = counts[key] ?? 0;
       if (count > 10 && key.contains('y3')) return false;
       if (count > 20) return false;
       return true;
     }).toList();
+
+        // Usuwanie nakładających się kopii z warstw PDF (dist <= 45.0 pt na tej samej stronie)
+    // już na etapie indeksacji, aby w bazie SQLite zapisywał się tylko jeden czysty pin.
+    final filteredPins = <LampPin>[];
+    for (final pin in preFiltered) {
+      final norm = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
+      final bool isDuplicateOverlap = norm.isNotEmpty &&
+          filteredPins.any((existing) {
+            if (existing.pageIndex != pin.pageIndex) return false;
+            if (IdUtils.normalizeRaw(existing.rawId).toLowerCase() != norm) return false;
+            final dx = existing.centerX - pin.centerX;
+            final dy = existing.centerY - pin.centerY;
+            return sqrt(dx * dx + dy * dy) <= 45.0;
+          });
+      if (!isDuplicateOverlap) {
+        filteredPins.add(pin);
+      }
+    }
+
     await LocalDb.instance.replacePinsForPdf(pdfName, filteredPins);
     return filteredPins.length;
   }
