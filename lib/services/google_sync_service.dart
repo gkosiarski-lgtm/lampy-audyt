@@ -2109,12 +2109,20 @@ class GoogleSyncService {
       if (clearMod) {
         if (cols.lastModDate != -1) writeCell(cols.lastModDate, targetRow, '');
         if (cols.modulePower != -1) writeCell(cols.modulePower, targetRow, '');
-      } else if (item.hasModule) {
+            } else if (item.hasModule) {
         final modSpec = item.moduleSpec.trim().isNotEmpty ? item.moduleSpec.trim() : 'wymieniony';
+        final existingModDate = cols.lastModDate != -1 ? _cellStr(rowBuf, cols.lastModDate) : '';
+        final existingModSpec = cols.modulePower != -1 ? _cellStr(rowBuf, cols.modulePower) : '';
+        final bool moduleModified = existingModDate.isEmpty ||
+            localModulePhotoPath.isNotEmpty ||
+            (modSpec.isNotEmpty && modSpec != existingModSpec);
+
         if (cols.modulePower != -1) {
-          writeCell(cols.lastModDate, targetRow, modTimestamp);
+          if (moduleModified) {
+            writeCell(cols.lastModDate, targetRow, modTimestamp);
+          }
           writeCell(cols.modulePower, targetRow, modSpec);
-        } else {
+        } else if (moduleModified) {
           writeCell(cols.lastModDate, targetRow, modSpec);
         }
 
@@ -2151,8 +2159,20 @@ class GoogleSyncService {
           notes: notesText,
           explicitTech: item.batteryTech,
         );
+        final existingBatDate = cols.ostWymBat != -1 ? _cellStr(rowBuf, cols.ostWymBat) : '';
+        final existingBatCap = cols.batCapacity != -1
+            ? _normalizeBatteryCapacityToMah(_cellStr(rowBuf, cols.batCapacity))
+            : '';
+        final existingBatTech = cols.batTech != -1 ? _cellStr(rowBuf, cols.batTech) : '';
+        final bool batteryModified = existingBatDate.isEmpty ||
+            localPhotoPath.isNotEmpty ||
+            (normCap.isNotEmpty && normCap != existingBatCap) ||
+            (cleanTech.isNotEmpty && cleanTech != existingBatTech);
+
         if (cols.batCapacity != -1 || cols.batTech != -1) {
-          writeCell(cols.ostWymBat, targetRow, entryTimestamp);
+          if (batteryModified) {
+            writeCell(cols.ostWymBat, targetRow, entryTimestamp);
+          }
           if (normCap.isNotEmpty && cols.batCapacity != -1) {
             writeCell(cols.batCapacity, targetRow, normCap);
           }
@@ -2164,7 +2184,9 @@ class GoogleSyncService {
           if (normCap.isNotEmpty) batParts.add(normCap);
           if (cleanTech.isNotEmpty) batParts.add(cleanTech);
           final batSpec = batParts.isNotEmpty ? batParts.join(' ') : 'wymieniona';
-          writeCell(cols.ostWymBat, targetRow, batSpec);
+          if (batteryModified) {
+            writeCell(cols.ostWymBat, targetRow, batSpec);
+          }
         }
       }
 
