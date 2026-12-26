@@ -1553,7 +1553,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     }
   }
 
-    Future<void> _stepConflictPin(int delta) async {
+     Future<void> _stepConflictPin(int delta) async {
     if (_conflictPins.isEmpty) return;
     final nextIdx = (_conflictIndex + delta).clamp(0, _conflictPins.length - 1);
     final target = _conflictPins[nextIdx];
@@ -1572,14 +1572,19 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       _lastHighlightedId = target.rawId;
       if (_diagEnabled) _diagInfo = _buildDiagText(target);
     });
-    if (pageChanged) {
-      await Future<void>.delayed(const Duration(milliseconds: 220));
-      if (mounted) _zoomToPin(target);
-    } else {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _zoomToPin(target);
-      });
+
+    // Czekamy aktywnie (maks. 2.5 s), aż PdfViewer załaduje nowy plik/stronę przed wykonaniem zoomu
+    for (int attempt = 0; attempt < 30; attempt++) {
+      if (!mounted) return;
+      if (_pdfController.isReady && _findControllerPage(target.pageIndex) != null) {
+        break;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 80));
     }
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _zoomToPin(target);
+    });
   }
 
     Future<bool> _resolveDuplicateChoice({

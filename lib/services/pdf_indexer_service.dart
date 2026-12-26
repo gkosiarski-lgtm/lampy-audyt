@@ -465,7 +465,60 @@ class PdfIndexerService {
           'page_height': effPageH,
           'is_manual_pin': 0,
         });
+              // 4. Przeszukiwanie adnotacji PDF (np. dopisanych ręcznie w edytorze PDF jak 00-15-1ec2-0011)
+      // po wszystkich znanych numerach z arkusza Google Sheets (knownIds) oraz masce.
+      for (int aIdx = 0; aIdx < page.annotations.count; aIdx++) {
+        final annot = page.annotations[aIdx];
+        final annotText = annot.text.trim();
+        if (annotText.isEmpty) continue;
+        final normAnnot = IdUtils.normalizeRaw(annotText);
+        if (normAnnot.isEmpty) continue;
+
+        String? matchedId;
+        if (knownNormSet.contains(normAnnot)) {
+          matchedId = normToCanonical[normAnnot] ?? annotText.toUpperCase();
+        } else {
+          for (final entry in normToCanonical.entries) {
+            if (entry.key.length >= 6 && normAnnot.contains(entry.key)) {
+              matchedId = entry.value;
+              break;
+            }
+          }
+        }
+        if (matchedId == null) {
+          final m = maskRegex.firstMatch(annotText);
+          if (m != null) {
+            final rawM = m.group(0)!;
+            if (RegExp(r'[0-9]').allMatches(IdUtils.normalizeRaw(rawM)).length >= 3) {
+              matchedId = IdUtils.formatWithMask(rawM, mask: lampMask);
+            }
+          }
+        }
+        if (matchedId == null) continue;
+
+        final b = annot.bounds;
+        final ax0 = min(b.left, b.right);
+        final ay0 = min(b.top, b.bottom);
+        final ax1 = max(b.left, b.right);
+        final ay1 = max(b.top, b.bottom);
+        if (ax1 <= ax0 || ay1 <= ay0) continue;
+
+        rawPins.add({
+          'pdf_name': pdfName,
+          'page_index': pageIdx,
+          'raw_id': matchedId,
+          'current_id': '',
+          'detected_model': _extractModelLabel(annotText) ?? '',
+          'x0': ax0,
+          'y0': ay0,
+          'x1': ax1,
+          'y1': ay1,
+          'page_width': effPageW,
+          'page_height': effPageH,
+          'is_manual_pin': 0,
+        });
       }
+      } 
     }
 
     document.dispose();
