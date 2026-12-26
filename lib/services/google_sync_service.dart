@@ -1405,6 +1405,9 @@ class GoogleSyncService {
     }
 
     await saveSheetRowCounts(sheetRowCountsByNormId);
+    if (importedKeys.length >= 10 && sheetRowCountsByNormId.isNotEmpty) {
+      await LocalDb.instance.pruneUnmatchedAutoPins(sheetRowCountsByNormId.keys.toSet());
+    }
 
     // Zabezpieczenie: arkusz bez kolumny IDL lub bez danych niczego nie kasuje.
     if (cols.idl != -1 && importedKeys.isNotEmpty) {

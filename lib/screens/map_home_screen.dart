@@ -1553,11 +1553,12 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     }
   }
 
-  Future<void> _stepConflictPin(int delta) async {
+    Future<void> _stepConflictPin(int delta) async {
     if (_conflictPins.isEmpty) return;
     final nextIdx = (_conflictIndex + delta).clamp(0, _conflictPins.length - 1);
     final target = _conflictPins[nextIdx];
-    if (_selectedPdf != target.pdfName || _selectedPage != target.pageIndex) {
+    final bool pageChanged = _selectedPdf != target.pdfName || _selectedPage != target.pageIndex;
+    if (pageChanged) {
       setState(() {
         _selectedPdf = target.pdfName;
         _selectedPage = target.pageIndex;
@@ -1565,16 +1566,22 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       await _loadPdfPageData(target.pdfName, target.pageIndex);
     }
     if (!mounted) return;
- setState(() {
-   _conflictIndex = nextIdx;
-   _lastHighlightedPinId = target.id;
-   _lastHighlightedId = target.rawId;
-   if (_diagEnabled) _diagInfo = _buildDiagText(target);
- });
- WidgetsBinding.instance.addPostFrameCallback((_) {
-   if (mounted) _zoomToPin(target);
- });
+    setState(() {
+      _conflictIndex = nextIdx;
+      _lastHighlightedPinId = target.id;
+      _lastHighlightedId = target.rawId;
+      if (_diagEnabled) _diagInfo = _buildDiagText(target);
+    });
+    if (pageChanged) {
+      await Future<void>.delayed(const Duration(milliseconds: 220));
+      if (mounted) _zoomToPin(target);
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _zoomToPin(target);
+      });
+    }
   }
+
     Future<bool> _resolveDuplicateChoice({
     required double tapX,
     required double tapY,
@@ -1816,7 +1823,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
   /// Powtórzony czerwony numer: operator decyduje, czy to dwa rzuty jednej
   /// oprawy, czy osobne oprawy. Zwraca true, gdy formularz ma się nie otwierać.
-  Future<bool> _resolveDuplicate(LampPin tapped, {bool force = false}) async {
+    Future<bool> _resolveDuplicate(LampPin tapped, {bool force = false}) async {
     final number = IdUtils.normalizeRaw(tapped.rawId);
     final fields = (await LocalDb.instance.getAllPins())
         .where((p) => !p.isManualPin && IdUtils.normalizeRaw(p.rawId) == number)
@@ -1827,6 +1834,28 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         .where((s) => !s.isOutOfBase && IdUtils.normalizeRaw(s.baseId) == number)
         .toList();
     if (!mounted) return true;
+
+       if (!force) {
+      // 1. Wszystkie odczyty z PDF leżą na sobie / obok siebie (< 45 px) na tym samym planie
+      final bool allOverlappingOnSamePage = fields.every((p) =>
+          p.pdfName.toLowerCase() == fields.first.pdfName.toLowerCase() &&
+          p.pageIndex == fields.first.pageIndex &&
+          pinDistance(p, fields.first) <= 45.0);
+      if (allOverlappingOnSamePage) {
+        return false;
+      }
+
+      // 2. W bazie (arkuszu) istnieje tylko JEDEN wiersz (jeden IDL) dla tego numeru —
+      // nie ma więc konfliktu między dwoma osobnymi oprawami, otwieramy od razu szczegóły!
+      final distinctIdls = rows
+          .map((s) => s.idl.trim())
+          .where((id) => id.isNotEmpty && !id.startsWith('TMP-'))
+          .toSet();
+      if (rows.length == 1 && distinctIdls.length == 1) {
+        return false;
+      }
+    }
+
     if (rows.isEmpty || rows.any((s) => s.idl.isEmpty || s.idl.startsWith('TMP-'))) {
       await _pick('Najpierw zsynchronizuj', 'Potrzebne są numery IDL z arkusza.', {'OK': true});
       return true;
@@ -1855,6 +1884,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       setState(() {
         _conflictPins = fields;
         _conflictQueryId = tapped.rawId;
+        _conflictIndex = 0;
       });
       _zoomToPins(fields);
       return true;

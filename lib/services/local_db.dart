@@ -232,11 +232,38 @@ class LocalDb {
     });
   }
 
-  Future<void> discardQueueForIdl(String idl) async {
+    Future<void> discardQueueForIdl(String idl) async {
     final clean = idl.trim().toLowerCase();
     if (clean.isEmpty) return;
     final db = await database;
     await db.delete('sync_queue', where: 'LOWER(TRIM(idl)) = ? AND synced = 0', whereArgs: [clean]);
+  }
+
+  /// Usuwa wyłącznie automatyczne (niebieskie) piny z indeksowania PDF,
+  /// których znormalizowany numer nie występuje w ogóle w arkuszu Google Sheets.
+  Future<int> pruneUnmatchedAutoPins(Set<String> validSheetNormIds) async {
+    if (validSheetNormIds.isEmpty) return 0;
+    final db = await database;
+    final rows = await db.query('lamp_pins', where: 'is_manual_pin = 0');
+    final List<int> toDeleteIds = [];
+    for (final r in rows) {
+      final id = r['id'] as int?;
+      if (id == null) continue;
+      final rawNorm = IdUtils.normalizeRaw((r['raw_id'] ?? '').toString()).toLowerCase();
+      final curNorm = IdUtils.normalizeRaw((r['current_id'] ?? '').toString()).toLowerCase();
+      final bool matched = (rawNorm.isNotEmpty && validSheetNormIds.contains(rawNorm)) ||
+          (curNorm.isNotEmpty && validSheetNormIds.contains(curNorm));
+      if (!matched) {
+        toDeleteIds.add(id);
+      }
+    }
+    if (toDeleteIds.isEmpty) return 0;
+    for (int i = 0; i < toDeleteIds.length; i += 200) {
+      final chunk = toDeleteIds.sublist(i, i + 200 > toDeleteIds.length ? toDeleteIds.length : i + 200);
+      final placeholders = List.filled(chunk.length, '?').join(',');
+      await db.delete('lamp_pins', where: 'id IN ($placeholders)', whereArgs: chunk);
+    }
+    return toDeleteIds.length;
   }
 
 /// Skreślenie (demontaż): zapis lokalny i data w kolumnie „lampy usunięte”.
