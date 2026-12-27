@@ -616,7 +616,7 @@ class PdfIndexerService {
         }
         if (matchedId == null) continue;
 
-        if (hit.pdfX < 0.0 || hit.pdfX > pW || hit.pdfY < 0.0 || hit.pdfY > pH) {
+        if (hit.pdfX <= 1.0 || hit.pdfX >= pW - 1.0 || hit.pdfY <= 1.0 || hit.pdfY >= pH - 1.0) {
           continue;
         }
 
@@ -675,7 +675,7 @@ class PdfIndexerService {
 
           final double cx = (x0 + x1) / 2.0;
           final double cy = (y0 + y1) / 2.0;
-          if (cx < 0.0 || cx > pW || cy < 0.0 || cy > pH) continue;
+          if (cx <= 1.0 || cx >= pW - 1.0 || cy <= 1.0 || cy >= pH - 1.0) continue;
 
           final bool alreadyPresent = rawPins.any((p) =>
               p['page_index'] == item.pageIndex &&

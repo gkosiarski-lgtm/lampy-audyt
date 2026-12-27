@@ -350,14 +350,16 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
   double _pinBoxHeight(LampPin pin) => max((pin.y1 - pin.y0).abs(), 1.0);
   double _pinBoxArea(LampPin pin) => _pinBoxWidth(pin) * _pinBoxHeight(pin);
 
-  bool _isClearlyOversizedNoisePin(LampPin pin, double medianArea, double medianH) {
+    bool _isClearlyOversizedNoisePin(LampPin pin, double medianArea, double medianH) {
     if (pin.isManualPin) return false;
     final w = _pinBoxWidth(pin);
     final h = _pinBoxHeight(pin);
     final area = _pinBoxArea(pin);
-    if (w > 150.0 || h > 36.0) return true;
-    if (medianH > 0 && h > medianH * 2.2) return true;
-    if (medianArea > 0 && area > medianArea * 5.0) return true;
+    final shortSide = min(w, h);
+    final longSide = max(w, h);
+    if (shortSide > 42.0 || longSide > 165.0) return true;
+    if (medianH > 0 && shortSide > medianH * 2.4) return true;
+    if (medianArea > 0 && area > medianArea * 6.0) return true;
     return false;
   }
 
