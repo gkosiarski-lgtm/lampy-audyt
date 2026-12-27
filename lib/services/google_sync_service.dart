@@ -373,7 +373,7 @@ class GoogleSyncService {
     return safe.toString().padLeft(width, '0');
   }
 
-  static String mergeCoordEntries(String existingRaw, String newEntry) {
+    static String mergeCoordEntries(String existingRaw, String newEntry) {
     final cleanNew = newEntry.trim();
     if (cleanNew.isEmpty) return existingRaw.trim();
     final parts = existingRaw
@@ -381,9 +381,29 @@ class GoogleSyncService {
         .map((e) => e.trim())
         .where((e) => e.isNotEmpty)
         .toList();
-    if (!parts.contains(cleanNew)) {
-      parts.add(cleanNew);
+
+    final incomingList = cleanNew
+        .split(';')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty);
+
+    for (final inc in incomingList) {
+      if (parts.any((p) => p.toLowerCase() == inc.toLowerCase())) continue;
+
+      final incPts = parseAllPdfCoords(inc);
+      final existingPts = parseAllPdfCoords(parts.join(';'));
+      final bool duplicatePoint = incPts.isNotEmpty &&
+          incPts.every((ip) => existingPts.any((ep) =>
+              ep.planPrefix.toLowerCase() == ip.planPrefix.toLowerCase() &&
+              ep.pageIndex == ip.pageIndex &&
+              (ep.x - ip.x).abs() <= 12.0 &&
+              (ep.y - ip.y).abs() <= 12.0));
+
+      if (!duplicatePoint) {
+        parts.add(inc);
+      }
     }
+
     return parts.join(';');
   }
 

@@ -1688,14 +1688,23 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         pageHeight: pageH,
         isManualPin: true,
       );
-      var coords = target.coordsRaw;
-      for (final f in [if (coords.trim().isEmpty) ...fields, added]) {
-        coords = GoogleSyncService.mergeCoordEntries(
-          coords,
-          GoogleSyncService.formatShortCoordEntry(f.pdfName, f.centerX, f.centerY),
-        );
+            final existingPts = GoogleSyncService.parseAllPdfCoords(target.coordsRaw);
+      var coords = target.coordsRaw.trim();
+      for (final f in [if (coords.isEmpty) ...fields, added]) {
+        final fPrefix = IdUtils.extractPlanPrefix(f.pdfName).toLowerCase();
+        final alreadyHasPoint = existingPts.any((pt) =>
+            pt.planPrefix.toLowerCase() == fPrefix &&
+            pt.pageIndex == f.pageIndex &&
+            (pt.x - f.centerX).abs() <= 12.0 &&
+            (pt.y - f.centerY).abs() <= 12.0);
+        if (!alreadyHasPoint) {
+          final entry = GoogleSyncService.formatShortCoordEntry(f.pdfName, f.centerX, f.centerY);
+          coords = GoogleSyncService.mergeCoordEntries(coords, entry);
+          existingPts.addAll(GoogleSyncService.parseAllPdfCoords(entry));
+        }
       }
       await LocalDb.instance.saveFieldDecision(target, [...fields, added], coords);
+
       await _reloadAll();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

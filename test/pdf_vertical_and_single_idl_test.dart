@@ -1,3 +1,4 @@
+import 'package:lampy_audyt/services/google_sync_service.dart';
 import 'dart:math';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lampy_audyt/models/lamp_record.dart';
@@ -143,6 +144,7 @@ class _FakeConflictPageSwitcher {
 }
 
 void main() {
+  
   test('indekser PDF scala nakładające się kopie tego samego numeru (dist <= 45) w jeden pin', () {
     final p1 = _makePin('00-15-1808-023C', 200, 300);
     final p2Overlap = _makePin('00-15-1808-023C', 228, 315);
@@ -263,4 +265,14 @@ void main() {
     expect(switcher.pendingZoomAfterPdfLoad, isNull);
     expect(switcher.zoomedPin, equals(pinOnE02));
   });
+test('mergeCoordEntries nie dubluje pierwszej pary koordynatów przy dopisywaniu drugiego rzutu', () {
+    final first = GoogleSyncService.formatShortCoordEntry('E-01_Instalacja.pdf', 1476.4, 2737.2);
+    final mergedSameAgain = GoogleSyncService.mergeCoordEntries('E-01:1476,2737', first);
+    expect(GoogleSyncService.parseAllPdfCoords(mergedSameAgain).length, equals(1));
+
+    final secondView = GoogleSyncService.formatShortCoordEntry('E-02_Instalacja.pdf', 812.0, 1190.0);
+    final mergedTwoViews = GoogleSyncService.mergeCoordEntries(mergedSameAgain, secondView);
+    expect(GoogleSyncService.parseAllPdfCoords(mergedTwoViews).length, equals(2));
+  });
 }
+
