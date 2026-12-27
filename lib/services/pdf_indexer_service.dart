@@ -685,21 +685,30 @@ class PdfIndexerService {
                   45.0);
           if (alreadyPresent) continue;
 
-          final bool isVert = (y1 - y0).abs() > ((x1 - x0).abs() * 1.2);
+          final double rawW = (x1 - x0).abs();
+          final double rawH = (y1 - y0).abs();
+          final bool isVert = rawH > (rawW * 1.2);
+          final double normShort = min(rawW, rawH).clamp(8.0, 16.0);
+          final double normLong = max(rawW, rawH).clamp(36.0, 68.0);
+          final double halfW = (isVert ? normShort : normLong) / 2.0;
+          final double halfH = (isVert ? normLong : normShort) / 2.0;
+
           rawPins.add({
             'pdf_name': pdfName,
             'page_index': item.pageIndex,
             'raw_id': canonical,
             'current_id': '',
             'detected_model': '',
-            'x0': isVert ? (x0 - 2.0) : (x0 - 3.0),
-            'y0': isVert ? (y0 - 3.0) : (y0 - 2.0),
-            'x1': isVert ? (x1 + 2.0) : (x1 + 3.0),
-            'y1': isVert ? (y1 + 3.0) : (y1 + 2.0),
+            'x0': cx - halfW,
+            'y0': cy - halfH,
+            'x1': cx + halfW,
+            'y1': cy + halfH,
             'page_width': pW,
             'page_height': pH,
             'is_manual_pin': 0,
           });
+
+
         }
       }
     }
