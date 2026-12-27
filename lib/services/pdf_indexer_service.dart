@@ -1,5 +1,4 @@
-import 'dart:convert'
-import 'dart:io';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
@@ -593,7 +592,7 @@ class PdfIndexerService {
       }
       } 
     }
-    
+
     if (document.pages.count > 0) {
       final firstPage = document.pages[0];
       final double pW = firstPage.size.width;
