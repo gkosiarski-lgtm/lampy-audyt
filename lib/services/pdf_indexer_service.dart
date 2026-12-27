@@ -646,6 +646,63 @@ class PdfIndexerService {
         });
       }
     }
+    
+    // 6. Natywne wyszukiwanie Syncfusion findText dla wszystkich znanych numerów z bazy (knownIds) —
+    // wyłapuje również obrócone o 90° napisy CAD (np. 00-15-1804-303B) zakodowane czcionkami CID/HEX.
+    if (knownIds.isNotEmpty) {
+      final uniqueSearchIds = <String>{
+        for (final k in knownIds)
+          if (k.trim().length >= 6) k.trim(),
+      }.toList();
+
+      if (uniqueSearchIds.isNotEmpty) {
+        final matchedItems = extractor.findText(uniqueSearchIds);
+        for (final item in matchedItems) {
+          final normMatched = IdUtils.normalizeRaw(item.text);
+          final canonical = normToCanonical[normMatched] ?? item.text.trim().toUpperCase();
+          if (canonical.isEmpty) continue;
+
+          final page = document.pages[item.pageIndex];
+          final double pW = page.size.width;
+          final double pH = page.size.height;
+          final b = item.bounds;
+
+          final double x0 = min(b.left, b.right) + offsetX;
+          final double y0 = min(b.top, b.bottom) + offsetY;
+          final double x1 = max(b.left, b.right) + offsetX;
+          final double y1 = max(b.top, b.bottom) + offsetY;
+          if (x1 <= x0 || y1 <= y0) continue;
+
+          final double cx = (x0 + x1) / 2.0;
+          final double cy = (y0 + y1) / 2.0;
+          if (cx < 0.0 || cx > pW || cy < 0.0 || cy > pH) continue;
+
+          final bool alreadyPresent = rawPins.any((p) =>
+              p['page_index'] == item.pageIndex &&
+              IdUtils.normalizeRaw(p['raw_id'].toString()) == normMatched &&
+              sqrt(pow(((p['x0'] as double) + (p['x1'] as double)) / 2.0 - cx, 2) +
+                      pow(((p['y0'] as double) + (p['y1'] as double)) / 2.0 - cy, 2)) <=
+                  45.0);
+          if (alreadyPresent) continue;
+
+          final bool isVert = (y1 - y0).abs() > ((x1 - x0).abs() * 1.2);
+          rawPins.add({
+            'pdf_name': pdfName,
+            'page_index': item.pageIndex,
+            'raw_id': canonical,
+            'current_id': '',
+            'detected_model': '',
+            'x0': isVert ? (x0 - 2.0) : (x0 - 3.0),
+            'y0': isVert ? (y0 - 3.0) : (y0 - 2.0),
+            'x1': isVert ? (x1 + 2.0) : (x1 + 3.0),
+            'y1': isVert ? (y1 + 3.0) : (y1 + 2.0),
+            'page_width': pW,
+            'page_height': pH,
+            'is_manual_pin': 0,
+          });
+        }
+      }
+    }
 
     document.dispose();
     return rawPins;
