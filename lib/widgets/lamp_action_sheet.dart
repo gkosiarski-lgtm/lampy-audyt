@@ -2297,7 +2297,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                         SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            'Nowa oprawa — zostanie dodana do arkusza. Wskaż jej miejsce na planie.',
+                            'Oprawa dodana ręcznie — pierwotnie nieistniejąca w bazie.',
                             style: TextStyle(fontSize: 12, color: Color(0xFF0D47A1), fontWeight: FontWeight.w600),
                           ),
                         ),

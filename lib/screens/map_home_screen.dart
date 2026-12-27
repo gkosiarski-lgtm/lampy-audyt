@@ -2050,11 +2050,31 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           ? _conflictPins
           : const <LampPin>[];
 
-      final dupNumber = IdUtils.normalizeRaw(activePin.rawId);
-      final hasDupFields = (await LocalDb.instance.getAllPins())
-              .where((p) => !p.isManualPin && IdUtils.normalizeRaw(p.rawId) == dupNumber)
-              .length >
-          1;
+            final dupNumber = IdUtils.normalizeRaw(
+        activePin.rawId.toLowerCase().startsWith('brak-nowa') && activePin.currentId.isNotEmpty
+            ? activePin.currentId
+            : activePin.rawId,
+      );
+      final allMatchingPinsCount = dupNumber.isEmpty
+          ? 0
+          : (await LocalDb.instance.getAllPins())
+              .where((p) =>
+                  IdUtils.normalizeRaw(p.rawId) == dupNumber ||
+                  (p.currentId.isNotEmpty && IdUtils.normalizeRaw(p.currentId) == dupNumber))
+              .length;
+      final allMatchingRowsCount = dupNumber.isEmpty
+          ? 0
+          : _statuses.values
+              .where((s) =>
+                  IdUtils.normalizeRaw(s.baseId) == dupNumber ||
+                  (s.actualId.isNotEmpty &&
+                      s.actualId.toLowerCase() != 'brak' &&
+                      IdUtils.normalizeRaw(s.actualId) == dupNumber))
+              .length;
+      final bool hasMultiCoords = (existing?.coordsRaw ?? '').contains(';');
+      final hasDupFields =
+          allMatchingPinsCount > 1 || allMatchingRowsCount > 1 || hasMultiCoords;
+
       if (!mounted) return;
 
       LampActionSheetResult? res;
