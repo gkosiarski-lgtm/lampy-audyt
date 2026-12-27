@@ -81,30 +81,51 @@ List<_StreamTextHit> _extractPdfStreamHits(List<int> pdfBytes) {
   }
 
   final opRegex = RegExp(
-    r'(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(cm|Tm)|\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj|\[([^\]]*)\]\s*TJ',
+    r'(?:^|\s)(q|Q|BT|ET)(?=\s|$)|(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(cm|Tm)|\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj|\[([^\]]*)\]\s*TJ',
   );
 
   for (final content in decodedStreams) {
     if (!content.contains('Tj') && !content.contains('TJ')) continue;
+    final List<({double e, double f})> stack = [];
     double cmE = 0.0;
     double cmF = 0.0;
     double tmE = 0.0;
     double tmF = 0.0;
 
     for (final op in opRegex.allMatches(content)) {
-      final kind = op.group(7);
+      final stateOp = op.group(1);
+      if (stateOp == 'q') {
+        stack.add((e: cmE, f: cmF));
+        continue;
+      } else if (stateOp == 'Q') {
+        if (stack.isNotEmpty) {
+          final prev = stack.removeLast();
+          cmE = prev.e;
+          cmF = prev.f;
+        } else {
+          cmE = 0.0;
+          cmF = 0.0;
+        }
+        continue;
+      } else if (stateOp == 'BT') {
+        tmE = 0.0;
+        tmF = 0.0;
+        continue;
+      }
+
+      final kind = op.group(8);
       if (kind == 'cm') {
-        cmE += double.tryParse(op.group(5) ?? '') ?? 0.0;
-        cmF += double.tryParse(op.group(6) ?? '') ?? 0.0;
+        cmE += double.tryParse(op.group(6) ?? '') ?? 0.0;
+        cmF += double.tryParse(op.group(7) ?? '') ?? 0.0;
       } else if (kind == 'Tm') {
-        tmE = double.tryParse(op.group(5) ?? '') ?? 0.0;
-        tmF = double.tryParse(op.group(6) ?? '') ?? 0.0;
+        tmE = double.tryParse(op.group(6) ?? '') ?? 0.0;
+        tmF = double.tryParse(op.group(7) ?? '') ?? 0.0;
       } else {
         String txt = '';
-        if (op.group(8) != null) {
-          txt = op.group(8)!;
-        } else if (op.group(9) != null) {
-          final inner = RegExp(r'\(([^()\\]*(?:\\.[^()\\]*)*)\)').allMatches(op.group(9)!);
+        if (op.group(9) != null) {
+          txt = op.group(9)!;
+        } else if (op.group(10) != null) {
+          final inner = RegExp(r'\(([^()\\]*(?:\\.[^()\\]*)*)\)').allMatches(op.group(10)!);
           txt = inner.map((im) => im.group(1) ?? '').join();
         }
         txt = txt.replaceAll(r'\(', '(').replaceAll(r'\)', ')').replaceAll(r'\\', r'\').trim();
@@ -537,8 +558,9 @@ class PdfIndexerService {
           'page_height': effPageH,
           'is_manual_pin': 0,
         });
-              // 4. Przeszukiwanie adnotacji PDF (np. dopisanych ręcznie w edytorze PDF jak 00-15-1ec2-0011)
-      // po wszystkich znanych numerach z arkusza Google Sheets (knownIds) oraz masce.
+                    }
+
+      // 4. Przeszukiwanie adnotacji PDF (np. dopisanych ręcznie w edytorze PDF)
       for (int aIdx = 0; aIdx < page.annotations.count; aIdx++) {
         final annot = page.annotations[aIdx];
         final annotText = annot.text.trim();
@@ -585,14 +607,14 @@ class PdfIndexerService {
           'y0': ay0,
           'x1': ax1,
           'y1': ay1,
-          'page_width': effPageW,
-          'page_height': effPageH,
+          'page_width': pageW,
+          'page_height': pageH,
           'is_manual_pin': 0,
         });
       }
-      } 
     }
 
+    // 5. Fallback dla etykiet dopisanych w edytorze PDF jako Form XObject (np. 00-15-1EC2-0011)
     if (document.pages.count > 0) {
       final firstPage = document.pages[0];
       final double pW = firstPage.size.width;
@@ -611,6 +633,15 @@ class PdfIndexerService {
             if (entry.key.length >= 6 && normHit.contains(entry.key)) {
               matchedId = entry.value;
               break;
+            }
+          }
+        }
+        if (matchedId == null) {
+          final m = maskRegex.firstMatch(hit.text);
+          if (m != null) {
+            final rawM = m.group(0)!;
+            if (RegExp(r'[0-9]').allMatches(IdUtils.normalizeRaw(rawM)).length >= 3) {
+              matchedId = IdUtils.formatWithMask(rawM, mask: lampMask);
             }
           }
         }
@@ -636,9 +667,9 @@ class PdfIndexerService {
           'raw_id': matchedId,
           'current_id': '',
           'detected_model': _extractModelLabel(hit.text) ?? '',
-          'x0': screenX - 18.0,
+          'x0': screenX - 22.0,
           'y0': screenY - 7.0,
-          'x1': screenX + 18.0,
+          'x1': screenX + 22.0,
           'y1': screenY + 7.0,
           'page_width': pW,
           'page_height': pH,
@@ -646,6 +677,7 @@ class PdfIndexerService {
         });
       }
     }
+
     
     // 6. Natywne wyszukiwanie Syncfusion findText dla wszystkich znanych numerów z bazy (knownIds) —
     // wyłapuje również obrócone o 90° napisy CAD (np. 00-15-1804-303B) zakodowane czcionkami CID/HEX.
@@ -707,7 +739,6 @@ class PdfIndexerService {
             'page_height': pH,
             'is_manual_pin': 0,
           });
-
 
         }
       }
