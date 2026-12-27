@@ -51,7 +51,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
   int? _conflictSheetCount;
   LampPin? _pendingVerifyPin;
   String? _pendingVerifyScannedId;
-  LampPin? _activeSheetPin;LampPin? _pendingZoomAfterPdfLoad;
+  LampPin? _activeSheetPin;
+  LampPin? _pendingZoomAfterPdfLoad;
+  bool _isSheetOpen = false;
   ({
     double tapX,
     double tapY,
@@ -110,7 +112,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && mounted) {
+    if (state == AppLifecycleState.resumed && mounted && !_isSheetOpen) {
       _startSyncTimer();
       _autoSyncWhenOnline();
     } else if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
@@ -2308,7 +2310,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
             p.currentId.toLowerCase() == formattedId.toLowerCase()).toList(),
       );
 
-      bool forceNewRow = false;
+            bool forceNewRow = draft.asNew;
       String? initialComment;
 
       final number = IdUtils.normalizeRaw(formattedId);
@@ -2318,43 +2320,36 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
               s.actualId.trim().toLowerCase() != 'brak' &&
               IdUtils.normalizeRaw(s.actualId) == number)).toList();
 
-      if (sameInDb.isNotEmpty) {
+      if (sameInDb.isNotEmpty && mounted) {
         final existing = sameInDb.first;
-        final bool hasExistingCoordsOrPin =
-            matches.isNotEmpty || existing.coordsRaw.trim().isNotEmpty;
-        if (!hasExistingCoordsOrPin) {
-          forceNewRow = false;
-        } else if (mounted) {
-          final linkChoice = await showDialog<String>(
-            context: context,
-            builder: (ctx) => AlertDialog(
-              title: Text('Numer $formattedId jest już w bazie'),
-              content: Text(
-                'Znaleziono wpis w bazie (IDL: ${existing.idl.isNotEmpty ? existing.idl : "brak"}).\n\n'
-                'Czy chcesz powiązać ten punkt na planie z istniejącym rekordem w bazie, czy utworzyć nowy wiersz?',
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop('new_row'),
-                  child: const Text('Nowy wiersz (duplikat)'),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.of(ctx).pop('link_existing'),
-                  child: const Text('Powiąż z istniejącym'),
-                ),
-              ],
+        final linkChoice = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text('Numer $formattedId jest już w bazie'),
+            content: Text(
+              'Znaleziono wpis w bazie (IDL: ${existing.idl.isNotEmpty ? existing.idl : "brak"}).\n\n'
+              'Czy chcesz powiązać ten punkt na planie z istniejącym rekordem w bazie, czy utworzyć nowy wiersz?',
             ),
-          );
-          if (linkChoice == null || !mounted) return;
-          if (linkChoice == 'new_row') {
-            forceNewRow = true;
-            initialComment = 'powtórzony numer na planie - duplikat';
-          } else {
-            forceNewRow = false;
-          }
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop('new_row'),
+                child: const Text('Nowy wiersz (duplikat)'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(ctx).pop('link_existing'),
+                child: const Text('Powiąż z istniejącym'),
+              ),
+            ],
+          ),
+        );
+        if (linkChoice == null || !mounted) return;
+        if (linkChoice == 'new_row') {
+          forceNewRow = true;
+          initialComment = 'powtórzony numer na planie - duplikat';
+        } else {
+          forceNewRow = false;
         }
       } else if (matches.isNotEmpty && mounted) {
-
 
         final mode = await showDialog<String>(
           context: context,
