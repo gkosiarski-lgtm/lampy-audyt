@@ -2342,7 +2342,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
             actions: [
               TextButton(
                 onPressed: () => Navigator.of(ctx).pop('new_row'),
-                child: const Text('Nowy wiersz (duplikat)'),
+                child: const Text('Dalsza analiza'),
               ),
               FilledButton(
                 onPressed: () => Navigator.of(ctx).pop('link_existing'),
