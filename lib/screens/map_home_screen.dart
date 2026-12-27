@@ -2308,16 +2308,54 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
             p.currentId.toLowerCase() == formattedId.toLowerCase()).toList(),
       );
 
-      bool forceNewRow = draft.asNew;
+      bool forceNewRow = false;
       String? initialComment;
 
       final number = IdUtils.normalizeRaw(formattedId);
-      final inDb = (await LocalDb.instance.getAllStatusesMap()).values.any((s) =>
-          IdUtils.normalizeRaw(s.actualId.isNotEmpty ? s.actualId : s.baseId) == number);
-      if (inDb) {
-        forceNewRow = true;
-        initialComment = 'powtórzony numer na planie - duplikat';
+      final sameInDb = (await LocalDb.instance.getAllStatusesMap()).values.where((s) =>
+          IdUtils.normalizeRaw(s.baseId) == number ||
+          (s.actualId.trim().isNotEmpty &&
+              s.actualId.trim().toLowerCase() != 'brak' &&
+              IdUtils.normalizeRaw(s.actualId) == number)).toList();
+
+      if (sameInDb.isNotEmpty) {
+        final existing = sameInDb.first;
+        final bool hasExistingCoordsOrPin =
+            matches.isNotEmpty || existing.coordsRaw.trim().isNotEmpty;
+        if (!hasExistingCoordsOrPin) {
+          forceNewRow = false;
+        } else if (mounted) {
+          final linkChoice = await showDialog<String>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: Text('Numer $formattedId jest już w bazie'),
+              content: Text(
+                'Znaleziono wpis w bazie (IDL: ${existing.idl.isNotEmpty ? existing.idl : "brak"}).\n\n'
+                'Czy chcesz powiązać ten punkt na planie z istniejącym rekordem w bazie, czy utworzyć nowy wiersz?',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop('new_row'),
+                  child: const Text('Nowy wiersz (duplikat)'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.of(ctx).pop('link_existing'),
+                  child: const Text('Powiąż z istniejącym'),
+                ),
+              ],
+            ),
+          );
+          if (linkChoice == null || !mounted) return;
+          if (linkChoice == 'new_row') {
+            forceNewRow = true;
+            initialComment = 'powtórzony numer na planie - duplikat';
+          } else {
+            forceNewRow = false;
+          }
+        }
       } else if (matches.isNotEmpty && mounted) {
+
+
         final mode = await showDialog<String>(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -2446,7 +2484,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       isManualPin: true,
     );
 
-    if (forceNewRow) {
+        if (forceNewRow || existingStatus != null) {
       await LocalDb.instance.insertOrUpdateManualPin(newPin);
       _provisionalPin = newPin;
       if (mounted) {
@@ -2455,6 +2493,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         );
         setState(() {
           _pagePins = updatedPins;
+          _pinStatusCache = _buildPinStatusCache(updatedPins, _statuses.values.toList());
           _lastHighlightedId = newPin.currentId;
         });
       }
