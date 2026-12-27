@@ -373,7 +373,7 @@ class GoogleSyncService {
     return safe.toString().padLeft(width, '0');
   }
 
-    static String mergeCoordEntries(String existingRaw, String newEntry) {
+      static String mergeCoordEntries(String existingRaw, String newEntry) {
     final cleanNew = newEntry.trim();
     if (cleanNew.isEmpty) return existingRaw.trim();
     final parts = existingRaw
@@ -381,6 +381,26 @@ class GoogleSyncService {
         .map((e) => e.trim())
         .where((e) => e.isNotEmpty)
         .toList();
+
+    ({String prefix, double x, double y})? extractSimpleCoord(String token) {
+      final clean = token.trim();
+      final prefixMatch = RegExp(r'^([a-zA-Z0-9_-]+)').firstMatch(clean);
+      if (prefixMatch == null) return null;
+      final prefix = IdUtils.extractPlanPrefix(prefixMatch.group(1)!).toLowerCase();
+
+      // Bierzemy zawsze dwie ostatnie liczby z wpisu — czyli (X, Y), pomijając numer planu (E-01) i strony (s1)
+      final nums = RegExp(r'-?\d+(?:\.\d+)?')
+          .allMatches(clean)
+          .map((m) => double.tryParse(m.group(0)!))
+          .whereType<double>()
+          .toList();
+      if (nums.length < 2) return null;
+      return (
+        prefix: prefix,
+        x: nums[nums.length - 2],
+        y: nums[nums.length - 1],
+      );
+    }
 
     final incomingList = cleanNew
         .split(';')
@@ -390,14 +410,15 @@ class GoogleSyncService {
     for (final inc in incomingList) {
       if (parts.any((p) => p.toLowerCase() == inc.toLowerCase())) continue;
 
-      final incPts = parseAllPdfCoords(inc);
-      final existingPts = parseAllPdfCoords(parts.join(';'));
-      final bool duplicatePoint = incPts.isNotEmpty &&
-          incPts.every((ip) => existingPts.any((ep) =>
-              ep.planPrefix.toLowerCase() == ip.planPrefix.toLowerCase() &&
-              ep.pageIndex == ip.pageIndex &&
-              (ep.x - ip.x).abs() <= 12.0 &&
-              (ep.y - ip.y).abs() <= 12.0));
+      final incCoord = extractSimpleCoord(inc);
+      final bool duplicatePoint = incCoord != null &&
+          parts.any((p) {
+            final ep = extractSimpleCoord(p);
+            if (ep == null) return false;
+            return ep.prefix == incCoord.prefix &&
+                (ep.x - incCoord.x).abs() <= 12.0 &&
+                (ep.y - incCoord.y).abs() <= 12.0;
+          });
 
       if (!duplicatePoint) {
         parts.add(inc);

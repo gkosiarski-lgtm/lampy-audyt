@@ -66,6 +66,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
   })? _pendingDuplicateChoice;
   String? _diagInfo;
   String? _pendingRelocateBaseId;
+  LampPin? _pendingRelocatePin;
   String? _pendingNewLampIdToPlace;
   ({double x, double y, int pageIndex, double pageW, double pageH, String id, bool asNew})? _pendingAddSpot;
   ({double x, double y, int pageIndex, double pageW, double pageH, String id, bool asNew})? _peekAddDraft;
@@ -1474,15 +1475,16 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         return;
       }
 
-      final oldPin = await LocalDb.instance.findPinByAnyId(
-        targetId,
-        preferredPdf: _selectedPdf,
-        preferredPage: _selectedPage,
-      );
-
+      final oldPin = _pendingRelocatePin ??
+          await LocalDb.instance.findPinByAnyId(
+            targetId,
+            preferredPdf: _selectedPdf,
+            preferredPage: _selectedPage,
+          );
 
       final existingOldSt = oldPin != null ? _resolveStatusForPin(oldPin) : null;
       final newId = oldPin != null ? IdUtils.formatMacId(oldPin.rawId, mask: _lampMask) : targetId;
+
       final newPin = LampPin(
         pdfName: _selectedPdf,
         pageIndex: _selectedPage,
@@ -1507,8 +1509,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       );
 
       if (!mounted) return;
-      setState(() {
+            setState(() {
         _pendingRelocateBaseId = null;
+        _pendingRelocatePin = null;
         _statuses = refreshedStatuses;
         _pagePins = updatedPins;
         _pinStatusCache = _buildPinStatusCache(updatedPins, refreshedStatuses.values.toList());
@@ -1516,11 +1519,27 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         _diagInfo = _diagEnabled ? _buildDiagText(newPin) : null;
       });
 
-      final pickedCoords = GoogleSyncService.formatShortCoordEntry(
+      final newSpotCoord = GoogleSyncService.formatShortCoordEntry(
         _selectedPdf,
         tapX,
         tapY,
       );
+      String pickedCoords = newSpotCoord;
+      if (existingOldSt != null && existingOldSt.coordsRaw.trim().isNotEmpty && oldPin != null) {
+        final oldSpotCoord = GoogleSyncService.formatShortCoordEntry(
+          oldPin.pdfName,
+          oldPin.centerX,
+          oldPin.centerY,
+        );
+        final withoutMovedSpot = GoogleSyncService.removeCoordEntry(
+          existingOldSt.coordsRaw,
+          oldSpotCoord,
+          oldPin.pdfName,
+          oldPin.centerX,
+          oldPin.centerY,
+        );
+        pickedCoords = GoogleSyncService.mergeCoordEntries(withoutMovedSpot, newSpotCoord);
+      }
       await _openLampActionSheet(
         newPin,
         prefilledScannedId: targetId,
@@ -1528,6 +1547,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         initialComment: existingOldSt?.comment ?? '',
         forceSaveCoords: true,
       );
+      
       return;
     }
 
@@ -2094,8 +2114,10 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         if (!mounted) return;
         setState(() {
           _pendingRelocateBaseId = targetId;
+          _pendingRelocatePin = activePin;
           _pendingNewLampIdToPlace = null;
         });
+
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Dotknij na planie nowe miejsce dla $targetId')),
         );

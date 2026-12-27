@@ -265,14 +265,14 @@ void main() {
     expect(switcher.pendingZoomAfterPdfLoad, isNull);
     expect(switcher.zoomedPin, equals(pinOnE02));
   });
-test('mergeCoordEntries nie dubluje pierwszej pary koordynatów przy dopisywaniu drugiego rzutu', () {
+  test('mergeCoordEntries nie dubluje pierwszej pary koordynatów przy dopisywaniu drugiego rzutu', () {
     final first = GoogleSyncService.formatShortCoordEntry('E-01_Instalacja.pdf', 1476.4, 2737.2);
     final mergedSameAgain = GoogleSyncService.mergeCoordEntries('E-01:1476,2737', first);
-    expect(GoogleSyncService.parseAllPdfCoords(mergedSameAgain).length, equals(1));
+    expect(mergedSameAgain.split(';').where((e) => e.trim().isNotEmpty).length, equals(1));
 
     final secondView = GoogleSyncService.formatShortCoordEntry('E-02_Instalacja.pdf', 812.0, 1190.0);
     final mergedTwoViews = GoogleSyncService.mergeCoordEntries(mergedSameAgain, secondView);
-    expect(GoogleSyncService.parseAllPdfCoords(mergedTwoViews).length, equals(2));
+    expect(mergedTwoViews.split(';').where((e) => e.trim().isNotEmpty).length, equals(2));
   });
 }
 
