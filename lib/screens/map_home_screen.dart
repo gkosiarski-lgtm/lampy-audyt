@@ -1855,16 +1855,40 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
   /// Powtórzony czerwony numer: operator decyduje, czy to dwa rzuty jednej
   /// oprawy, czy osobne oprawy. Zwraca true, gdy formularz ma się nie otwierać.
-    Future<bool> _resolveDuplicate(LampPin tapped, {bool force = false}) async {
-    final number = IdUtils.normalizeRaw(tapped.rawId);
-    final fields = (await LocalDb.instance.getAllPins())
+     Future<bool> _resolveDuplicate(LampPin tapped, {bool force = false}) async {
+    final effectiveRaw =
+        tapped.rawId.toLowerCase().startsWith('brak-nowa') && tapped.currentId.trim().isNotEmpty
+            ? tapped.currentId.trim()
+            : tapped.rawId.trim();
+    final number = IdUtils.normalizeRaw(effectiveRaw);
+    if (number.isEmpty) return false;
+
+    final allPins = await LocalDb.instance.getAllPins();
+    var fields = allPins
         .where((p) => !p.isManualPin && IdUtils.normalizeRaw(p.rawId) == number)
         .toList();
+    if (fields.length < 2) {
+      fields = allPins
+          .where((p) =>
+              IdUtils.normalizeRaw(p.rawId) == number ||
+              (p.currentId.trim().isNotEmpty && IdUtils.normalizeRaw(p.currentId) == number))
+          .toList();
+    }
     if (fields.length < 2 || !mounted) return false;
-    final rows = (await LocalDb.instance.getAllStatusesMap())
-        .values
+
+    final allStatuses = (await LocalDb.instance.getAllStatusesMap()).values;
+    var rows = allStatuses
         .where((s) => !s.isOutOfBase && IdUtils.normalizeRaw(s.baseId) == number)
         .toList();
+    if (rows.isEmpty) {
+      rows = allStatuses
+          .where((s) =>
+              IdUtils.normalizeRaw(s.baseId) == number ||
+              (s.actualId.trim().isNotEmpty &&
+                  s.actualId.trim().toLowerCase() != 'brak' &&
+                  IdUtils.normalizeRaw(s.actualId) == number))
+          .toList();
+    }
     if (!mounted) return true;
 
        if (!force) {
@@ -1902,7 +1926,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         '${s.actualId.isNotEmpty ? ', akt. ${s.actualId}' : ''}';
 
     final choice = await _pick<String>(
-      'Duplikat numeru ${tapped.rawId}',
+      'Duplikat numeru $effectiveRaw',
       '${fields.map((p) => '• ${place(p)}').join('\n')}\n\nWiersze: ${rows.map(info).join('; ')}',
       {
         'Pokaż wszystkie na planie': 'show',
