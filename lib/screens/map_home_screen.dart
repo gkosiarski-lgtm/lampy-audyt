@@ -40,6 +40,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
   bool _deleteMode = false;
   bool _diagEnabled = false;
+  double _visualOffsetX = 0.0;
+  double _visualOffsetY = 0.0;
   String _lampMask = IdUtils.defaultLampMask;
   final TextEditingController _searchCtrl = TextEditingController();
 
@@ -510,6 +512,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     await LocalDb.instance.ensurePinsFromStatuses();
     final prefs = await SharedPreferences.getInstance();
     final diagPref = prefs.getBool('diag_coords_enabled') ?? false;
+    _visualOffsetX = prefs.getDouble('pdf_offset_x') ?? 0.0;
+    _visualOffsetY = prefs.getDouble('pdf_offset_y') ?? 0.0;
     final maskPref = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
     final appDir = await getApplicationDocumentsDirectory();
     final diskFiles = <String, String>{};
@@ -3170,6 +3174,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
                                 child: CustomPaint(
                                   painter: _PinsOverlayPainter(
                                     pins: _pagePins,
+                                    visualOffsetX: _visualOffsetX,
+                                    visualOffsetY: _visualOffsetY,
                                     pinStatusCache: _pinStatusCache,
                                     statuses: _statuses,
                                     scale: scale,
@@ -3276,6 +3282,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
 class _PinsOverlayPainter extends CustomPainter {
   final List<LampPin> pins;
+  final double visualOffsetX;
+  final double visualOffsetY;
   final Map<String, LampStatus> pinStatusCache;
   final LampStatusMap statuses;
   final double scale;
@@ -3292,6 +3300,8 @@ class _PinsOverlayPainter extends CustomPainter {
 
   _PinsOverlayPainter({
     required this.pins,
+    this.visualOffsetX = 0.0,
+    this.visualOffsetY = 0.0,
     required this.pinStatusCache,
     required this.statuses,
     required this.scale,
@@ -3387,10 +3397,10 @@ class _PinsOverlayPainter extends CustomPainter {
               : (statuses[pin.rawId.toLowerCase()] ??
                   (pin.currentId.isNotEmpty ? statuses[pin.currentId.toLowerCase()] : null)));
 
-      double left = (pin.x0 < pin.x1 ? pin.x0 : pin.x1) * scale;
-      double right = (pin.x0 > pin.x1 ? pin.x0 : pin.x1) * scale;
-      double top = (pin.y0 < pin.y1 ? pin.y0 : pin.y1) * scale;
-      double bottom = (pin.y0 > pin.y1 ? pin.y0 : pin.y1) * scale;
+      double left = ((pin.x0 < pin.x1 ? pin.x0 : pin.x1) + visualOffsetX) * scale;
+      double right = ((pin.x0 > pin.x1 ? pin.x0 : pin.x1) + visualOffsetX) * scale;
+      double top = ((pin.y0 < pin.y1 ? pin.y0 : pin.y1) + visualOffsetY) * scale;
+      double bottom = ((pin.y0 > pin.y1 ? pin.y0 : pin.y1) + visualOffsetY) * scale;
 
       if (right <= left || bottom <= top) continue;
 
@@ -3656,6 +3666,8 @@ class _PinsOverlayPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _PinsOverlayPainter oldDelegate) {
     return oldDelegate.pins != pins ||
+        oldDelegate.visualOffsetX != visualOffsetX ||
+        oldDelegate.visualOffsetY != visualOffsetY ||
         oldDelegate.pinStatusCache != pinStatusCache ||
         oldDelegate.scale != scale ||
         oldDelegate.zoom != zoom ||
