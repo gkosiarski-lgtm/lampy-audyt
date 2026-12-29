@@ -2426,4 +2426,82 @@ class GoogleSyncService {
         : ' (zweryfikowano odczytem $verifiedRanges/${batchUpdates.length} zakresów)';
     return 'Zsynchronizowano $syncedCount zmian bezpośrednio z arkuszem "$activeName" ($sheetTitle)$verifyNote.';
   }
+  
+  Future<String> pushOcrCoordinatesToSheet(Map<String, List<LampPin>> pinsByPdf) async {
+  final prefs = await SharedPreferences.getInstance();
+  final spreadsheetId = prefs.getString('base_excel_id')?.trim() ?? '';
+  if (spreadsheetId.isEmpty) {
+    throw Exception('Wybierz arkusz Google Sheets w Ustawieniach.');
+  }
+
+  final Map<String, List<String>> ocrCoordsByNormId = {};
+  for (final entry in pinsByPdf.entries) {
+    for (final pin in entry.value) {
+      final norm = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
+      if (norm.isEmpty) continue;
+      final shortCoord = formatShortCoordEntry(pin.pdfName, pin.centerX, pin.centerY);
+      final list = ocrCoordsByNormId.putIfAbsent(norm, () => <String>[]);
+      if (!list.contains(shortCoord)) {
+        list.add(shortCoord);
+      }
+    }
+  }
+
+  if (ocrCoordsByNormId.isEmpty) {
+    return 'Brak współrzędnych OCR do wysłania.';
+  }
+
+  final sheetsApi = await _getSheetsApi();
+  final sheetTitle = await _resolveFirstSheetTitle(sheetsApi, spreadsheetId);
+  final rows = await _fetchSheetGrid(sheetsApi, spreadsheetId, sheetTitle, valueRenderOption: 'FORMULA');
+  if (rows.isEmpty) return 'Arkusz Google Sheets jest pusty.';
+
+  final cols = _SheetColumns.resolve(rows.first);
+  if (cols.pdfCoords == -1) {
+    throw Exception('W arkuszu brakuje kolumny „Współrzędne PDF”.');
+  }
+
+  final List<sheets.ValueRange> updates = [];
+  int updatedCount = 0;
+  int skippedManualCount = 0;
+
+  for (int r = 1; r < rows.length; r++) {
+    final row = rows[r];
+    final oldVal = cols.oldNumber != -1 ? _cellStr(row, cols.oldNumber) : '';
+    final actVal = cols.actualNumber != -1 ? _cellStr(row, cols.actualNumber) : '';
+
+    final normAct = _isValidNewActualId(actVal) ? IdUtils.normalizeRaw(actVal).toLowerCase() : '';
+    final normOld = oldVal.isNotEmpty ? IdUtils.normalizeRaw(oldVal).toLowerCase() : '';
+
+    final matchedCoords = (normAct.isNotEmpty ? ocrCoordsByNormId[normAct] : null) ??
+        (normOld.isNotEmpty ? ocrCoordsByNormId[normOld] : null);
+    if (matchedCoords == null || matchedCoords.isEmpty) continue;
+
+    final existingCell = _cellStr(row, cols.pdfCoords);
+    final bool isSafeToOverwrite =
+        existingCell.isEmpty || existingCell.toUpperCase().startsWith('OCR:');
+    if (!isSafeToOverwrite) {
+      skippedManualCount++;
+      continue;
+    }
+
+    final newCellValue = 'OCR:${matchedCoords.join(';')}';
+    if (existingCell != newCellValue) {
+      _queueCellUpdate(updates, sheetTitle, cols.pdfCoords, r, newCellValue);
+      updatedCount++;
+    }
+  }
+
+  if (updates.isNotEmpty) {
+    await sheetsApi.spreadsheets.values.batchUpdate(
+      sheets.BatchUpdateValuesRequest(
+        valueInputOption: 'USER_ENTERED',
+        data: updates,
+      ),
+      spreadsheetId,
+    );
+  }
+
+  return 'Wysłano współrzędne OCR: dla $updatedCount opraw do arkusza (pominięto ręczne wpisy: $skippedManualCount).';
+}
 }

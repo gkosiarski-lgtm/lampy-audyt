@@ -9,6 +9,7 @@ import '../services/google_sync_service.dart';
 import '../services/id_utils.dart';
 import '../services/local_db.dart';
 import '../services/pdf_indexer_service.dart';
+import '../services/red_ocr_calibrator_service.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -32,6 +33,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   bool _busy = false;
   bool _diagEnabled = false;
+  bool _ocrModeEnabled = false;
+  bool _ocrRunning = false;
+  bool _ocrCancelRequested = false;
+  double _ocrProgressValue = 0.0;
+  String _ocrProgressHeader = '';
+  final List<String> _ocrLiveLogs = [];
+
   String _statusLog = '';
   String _lastErrorLog = '';
   List<String> _loadedPdfs = [];
@@ -224,6 +232,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _baseExcelName = prefs.getString('base_excel_name') ?? '';
       _authorCtrl.text = prefs.getString('author_name') ?? '';
       _diagEnabled = prefs.getBool('diag_coords_enabled') ?? false;
+      _ocrModeEnabled = prefs.getBool('use_red_ocr_indexer') ?? false;
       _lampMaskCtrl.text = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
 
       final double ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
@@ -689,8 +698,99 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _runRedOcrCalibration({String? singlePdfName}) async {
+    if (_busy || _ocrRunning) return;
+    final prefs = await SharedPreferences.getInstance();
+    final maskVal = _resolvedMaskValue();
+    final knownIds = await _collectKnownLampIds();
+    final targetNames = singlePdfName != null
+        ? [singlePdfName]
+        : await _fetchAndSyncLoadedPdfNames(prefs);
+
+    final List<({String pdfName, String filePath})> plansToScan = [];
+    for (final name in targetNames) {
+      final resolved = await _resolveLocalPdfPath(name);
+      if (resolved != null) {
+        plansToScan.add((pdfName: p.basename(name), filePath: resolved));
+      }
+    }
+    if (plansToScan.isEmpty) {
+      if (mounted) {
+        setState(() => _statusLog = 'Brak lokalnych plików PDF do skanowania OCR.');
+      }
+      return;
+    }
+
+    setState(() {
+      _busy = true;
+      _ocrRunning = true;
+      _ocrCancelRequested = false;
+      _ocrProgressValue = 0.0;
+      _ocrProgressHeader = 'Przygotowanie skanera OCR…';
+      _ocrLiveLogs.clear();
+    });
+
+    try {
+      final summary = await RedOcrCalibratorService.calibratePlans(
+        plans: plansToScan,
+        knownIds: knownIds,
+        lampMask: maskVal,
+        isCancelled: () => _ocrCancelRequested,
+        onProgress: (prog) {
+          if (!mounted) return;
+          setState(() {
+            _ocrProgressValue = prog.fraction;
+            _ocrProgressHeader =
+                'Plan ${prog.currentPlanIndex}/${prog.totalPlans}: ${prog.currentPlanName} '
+                '(${(prog.fraction * 100).round()}%)';
+            _ocrLiveLogs.add(prog.logLine);
+            if (_ocrLiveLogs.length > 60) {
+              _ocrLiveLogs.removeAt(0);
+            }
+          });
+        },
+      );
+
+      String sheetMsg = '';
+      if (!_ocrCancelRequested &&
+          _baseExcelIdCtrl.text.trim().isNotEmpty &&
+          summary.pinsByPdf.isNotEmpty) {
+        if (mounted) {
+          setState(() => _ocrProgressHeader = 'Zapisywanie współrzędnych OCR: do Google Sheets…');
+        }
+        try {
+          sheetMsg = '\n${await GoogleSyncService.instance.pushOcrCoordinatesToSheet(summary.pinsByPdf)}';
+        } catch (e, st) {
+          await _recordError(e, st);
+          sheetMsg = '\n(Błąd wysyłki OCR: do arkusza: $e)';
+        }
+      }
+
+      await _loadPrefs();
+      if (!mounted) return;
+      setState(() {
+        _statusLog = _ocrCancelRequested
+            ? 'Przerwano skanowanie OCR przez użytkownika.'
+            : 'Skanowanie czerwonych numerów OCR zakończone: wykryto ${summary.totalPinsCreated} opraw na ${summary.plansProcessed} planach.$sheetMsg';
+      });
+    } catch (e, st) {
+      await _recordError(e, st);
+      if (mounted) {
+        setState(() => _statusLog = 'Błąd kalibracji OCR:\n$e');
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _ocrRunning = false;
+        });
+      }
+    }
+  }
+
   @override
   void dispose() {
+
     _folderIdCtrl.dispose();
     _photosFolderIdCtrl.dispose();
     _baseExcelIdCtrl.dispose();
@@ -847,6 +947,87 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     children: [
                       const SizedBox(height: 6),
                       SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Skaner czerwonych numerów (OCR)', style: TextStyle(fontSize: 13)),
+                        subtitle: const Text(
+                          'Kafelkowy odczyt czerwonych etykiet z PDF (offset=0) i zapis z prefiksem OCR: do arkusza',
+                          style: TextStyle(fontSize: 11),
+                        ),
+                        value: _ocrModeEnabled,
+                        onChanged: _busy
+                            ? null
+                            : (val) async {
+                                final prefs = await SharedPreferences.getInstance();
+                                await prefs.setBool('use_red_ocr_indexer', val);
+                                if (!mounted) return;
+                                setState(() {
+                                  _ocrModeEnabled = val;
+                                  _statusLog = val
+                                      ? 'Włączono tryb skanera czerwonych numerów (OCR).'
+                                      : 'Wyłączono tryb skanera OCR (przywrócono standardowy indekser PDF).';
+                                });
+                              },
+                      ),
+                      if (_ocrModeEnabled && _loadedPdfs.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            FilledButton.icon(
+                              onPressed: _busy ? null : () => _runRedOcrCalibration(),
+                              icon: const Icon(Icons.document_scanner_outlined, size: 18),
+                              label: const Text('Skanuj wszystkie plany (OCR)'),
+                            ),
+                            if (_ocrRunning)
+                              OutlinedButton.icon(
+                                onPressed: () => setState(() => _ocrCancelRequested = true),
+                                icon: const Icon(Icons.stop, color: Colors.red, size: 18),
+                                label: const Text('Przerwij'),
+                              ),
+                          ],
+                        ),
+                      ],
+                      if (_ocrRunning || _ocrLiveLogs.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: Colors.indigo.shade50,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: Colors.indigo.shade200),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (_ocrProgressHeader.isNotEmpty)
+                                Text(
+                                  _ocrProgressHeader,
+                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                                ),
+                              if (_ocrRunning) ...[
+                                const SizedBox(height: 6),
+                                LinearProgressIndicator(value: _ocrProgressValue > 0 ? _ocrProgressValue : null),
+                              ],
+                              if (_ocrLiveLogs.isNotEmpty) ...[
+                                const SizedBox(height: 8),
+                                SizedBox(
+                                  height: 110,
+                                  child: SingleChildScrollView(
+                                    reverse: true,
+                                    child: SelectableText(
+                                      _ocrLiveLogs.join('\n'),
+                                      style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
+
                         contentPadding: EdgeInsets.zero,
                         title: const Text('Diagnostyka współrzędnych AP na mapie', style: TextStyle(fontSize: 13)),
                         subtitle: const Text('Pokazuje żółtą belkę z koordynatami oprawy na mapie', style: TextStyle(fontSize: 11)),
