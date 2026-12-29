@@ -946,7 +946,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     title: const Text('Zaawansowane', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
                     children: [
                       const SizedBox(height: 6),
-                      
+                      SwitchListTile(
                         contentPadding: EdgeInsets.zero,
                         title: const Text('Skaner czerwonych numerów (OCR)', style: TextStyle(fontSize: 13)),
                         subtitle: const Text(
