@@ -946,7 +946,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     title: const Text('Zaawansowane', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
                     children: [
                       const SizedBox(height: 6),
-                      SwitchListTile(
+                      
                         contentPadding: EdgeInsets.zero,
                         title: const Text('Skaner czerwonych numerów (OCR)', style: TextStyle(fontSize: 13)),
                         subtitle: const Text(
@@ -1028,12 +1028,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                       ],
 
+                      SwitchListTile(
                         contentPadding: EdgeInsets.zero,
                         title: const Text('Diagnostyka współrzędnych AP na mapie', style: TextStyle(fontSize: 13)),
                         subtitle: const Text('Pokazuje żółtą belkę z koordynatami oprawy na mapie', style: TextStyle(fontSize: 11)),
                         value: _diagEnabled,
                         onChanged: _busy ? null : _toggleDiagMode,
                       ),
+
                       const SizedBox(height: 6),
                       OutlinedButton.icon(
                         onPressed: _busy
