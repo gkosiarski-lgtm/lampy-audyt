@@ -48,13 +48,14 @@ class RedOcrCalibratorService {
   RedOcrCalibratorService._();
 
   static Uint8List _buildRedMaskPngInIsolate(_IsolateTilePayload payload) {
-    final raw = img.Image.fromBytes(
-      width: payload.width,
-      height: payload.height,
-      bytes: payload.rgbaBytes.buffer,
-      numChannels: 4,
-      order: img.ChannelOrder.rgba,
-    );
+  final raw = img.Image.fromBytes(
+   width: payload.width,
+   height: payload.height,
+   bytes: payload.rgbaBytes.buffer,
+   numChannels: 4,
+   order: img.ChannelOrder.bgra,
+ );
+
 
     final out = img.Image(width: payload.width, height: payload.height, numChannels: 3);
     img.fill(out, color: img.ColorRgb8(255, 255, 255));
@@ -219,6 +220,7 @@ class RedOcrCalibratorService {
                 pdfImage.dispose();
 
                 int hitsInTile = 0;
+                String sampleRaw = '';
                 for (final rotate90 in [false, true]) {
                   final pngBytes = await compute(
                     _buildRedMaskPngInIsolate,
@@ -233,7 +235,12 @@ class RedOcrCalibratorService {
 
                   final inputImage = InputImage.fromFilePath(tileFile.path);
                   final recognized = await recognizer.processImage(inputImage);
-
+                  sampleRaw = recognized.blocks
+                   .expand((b) => b.lines)
+                   .map((l) => l.text.trim())
+                   .where((t) => t.length >= 4)
+                   .take(2)
+                   .join(' | ');
                   for (final block in recognized.blocks) {
                     for (final line in block.lines) {
                       final matchedId = matchOcrTextToLampId(
@@ -299,7 +306,8 @@ currentPlanName: pdfName,
 currentTile: doneTiles,
 totalTiles: totalTiles,
 logLine:
-'[$pdfName] Kafelek $doneTiles/$totalTiles: +$hitsInTile czerwonych opraw (razem na planie: ${planPins.length})',
+    '[$pdfName] Kafelek $doneTiles/$totalTiles: +$hitsInTile czerwonych opraw (razem na planie: ${planPins.length})${sampleRaw.isNotEmpty ? " [OCR: $sampleRaw]" : ""}',
+
 ),
 );
 }
