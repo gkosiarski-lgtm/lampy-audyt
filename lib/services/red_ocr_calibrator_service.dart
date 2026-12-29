@@ -132,32 +132,72 @@ class RedOcrCalibratorService {
     return null;
   }
 
+     static int _charDiffCount(String a, String b) {
+    if (a.length != b.length) return 99;
+    int diff = 0;
+    for (int i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) diff++;
+    }
+    return diff;
+  }
+
+  static String _normalizeForFuzzy(String raw) {
+    return IdUtils.normalizeRaw(raw)
+        .toUpperCase()
+        .replaceAll('O', '0')
+        .replaceAll('Q', '0')
+        .replaceAll('I', '1')
+        .replaceAll('L', '1')
+        .replaceAll('Z', '2')
+        .replaceAll('S', '5')
+        .replaceAll('G', '6')
+        .replaceAll('B', '8');
+  }
+
+    /// Tryb CELOWNIKA: używa dokładnych numerów z istniejących pinów wektorowych (oraz brakujących z bazy)
+  /// i przesuwa ich ramki dokładnie na czerwone napisy wykryte przez OCR + (offsetX, offsetY).
   static Future<OcrCalibrationSummary> calibratePlans({
     required List<({String pdfName, String filePath})> plans,
     required List<String> knownIds,
     required String lampMask,
     required void Function(OcrCalibrationProgress progress) onProgress,
     bool Function()? isCancelled,
+    double offsetX = 0.0,
+    double offsetY = 0.0,
   }) async {
+
     final recognizer = TextRecognizer(script: TextRecognitionScript.latin);
     final tempDir = await getTemporaryDirectory();
     final tileFile = File(p.join(tempDir.path, 'ocr_tile_scratch.png'));
 
-    final maskRegex = IdUtils.buildMaskRegExp(lampMask);
-    final Map<String, String> normToCanonical = {
-      for (final k in knownIds)
-        if (IdUtils.normalizeRaw(k).isNotEmpty) IdUtils.normalizeRaw(k): k.trim().toUpperCase(),
+    final allExistingPins = await LocalDb.instance.getAllPins();
+    final Set<String> alreadyIndexedNormIds = {
+      for (final pin in allExistingPins)
+        if (IdUtils.normalizeRaw(pin.rawId).isNotEmpty) IdUtils.normalizeRaw(pin.rawId).toLowerCase(),
     };
 
-    int totalCreated = 0;
+    // Tylko te numery z bazy, których w ogóle nie ma jeszcze na żadnym planie (np. 00-15-1ec2-0011)
+    final Map<String, String> missingFromDbFuzzyToCanonical = {};
+    for (final k in knownIds) {
+      final normLower = IdUtils.normalizeRaw(k).toLowerCase();
+      if (normLower.length >= 8 && !alreadyIndexedNormIds.contains(normLower)) {
+        missingFromDbFuzzyToCanonical[_normalizeForFuzzy(k)] = k.trim().toUpperCase();
+      }
+    }
+    int totalCalibratedOrAdded = 0;
     int processedPlans = 0;
     final Map<String, List<LampPin>> resultByPdf = {};
-
     try {
       for (int pIdx = 0; pIdx < plans.length; pIdx++) {
         if (isCancelled?.call() == true) break;
         final plan = plans[pIdx];
         final pdfName = p.basename(plan.pdfName);
+        final existingAutoPins = (await LocalDb.instance.getAllPins())
+    .where((pin) => pin.pdfName == pdfName && !pin.isManualPin)
+    .toList();
+
+        final List<LampPin> workingPins = List<LampPin>.from(existingAutoPins);
+        final Set<int> calibratedPinIndices = {};
 
         onProgress(
           OcrCalibrationProgress(
@@ -166,12 +206,11 @@ class RedOcrCalibratorService {
             currentPlanName: pdfName,
             currentTile: 0,
             totalTiles: 1,
-            logLine: 'Otwieranie planu: $pdfName…',
+            logLine: 'Celownik OCR: $pdfName (pinów bazowych: ${workingPins.length})…',
           ),
         );
 
         final doc = await PdfDocument.openFile(plan.filePath);
-        final List<LampPin> planPins = [];
 
         try {
           for (int pageIdx = 0; pageIdx < doc.pages.length; pageIdx++) {
@@ -181,7 +220,7 @@ class RedOcrCalibratorService {
             final double pH = page.height;
 
             const double tilePdfSpan = 450.0;
-            const double overlapPdf = 75.0;
+            const double overlapPdf = 130.0;
             final int cols = max(1, (pW / (tilePdfSpan - overlapPdf)).ceil());
             final int rows = max(1, (pH / (tilePdfSpan - overlapPdf)).ceil());
             final int totalTiles = cols * rows;
@@ -212,7 +251,6 @@ class RedOcrCalibratorService {
                   fullWidth: pW * renderScale,
                   fullHeight: pH * renderScale,
                   backgroundColor: const Color(0xFFFFFFFF),
-
                 );
 
                 if (pdfImage == null) continue;
@@ -221,6 +259,7 @@ class RedOcrCalibratorService {
 
                 int hitsInTile = 0;
                 String sampleRaw = '';
+
                 for (final rotate90 in [false, true]) {
                   final pngBytes = await compute(
                     _buildRedMaskPngInIsolate,
@@ -235,21 +274,20 @@ class RedOcrCalibratorService {
 
                   final inputImage = InputImage.fromFilePath(tileFile.path);
                   final recognized = await recognizer.processImage(inputImage);
-                  sampleRaw = recognized.blocks
-                   .expand((b) => b.lines)
-                   .map((l) => l.text.trim())
-                   .where((t) => t.length >= 4)
-                   .take(2)
-                   .join(' | ');
+
+                  if (sampleRaw.isEmpty) {
+                    sampleRaw = recognized.blocks
+                        .expand((b) => b.lines)
+                        .map((l) => l.text.trim())
+                        .where((t) => t.length >= 4)
+                        .take(2)
+                        .join(' | ');
+                  }
+
                   for (final block in recognized.blocks) {
                     for (final line in block.lines) {
-                      final matchedId = matchOcrTextToLampId(
-                        line.text,
-                        normToCanonical: normToCanonical,
-                        maskRegex: maskRegex,
-                        lampMask: lampMask,
-                      );
-                      if (matchedId == null) continue;
+                      final fuzzyOcr = _normalizeForFuzzy(line.text);
+                      if (fuzzyOcr.length < 5) continue;
 
                       final rect = line.boundingBox;
                       double origPxX0, origPxY0, origPxX1, origPxY1;
@@ -265,25 +303,80 @@ class RedOcrCalibratorService {
                         origPxY1 = outH - rect.left;
                       }
 
-                      final double x0 = leftPt + (min(origPxX0, origPxX1) / renderScale);
-                      final double y0 = topPt + (min(origPxY0, origPxY1) / renderScale);
-                      final double x1 = leftPt + (max(origPxX0, origPxX1) / renderScale);
-                      final double y1 = topPt + (max(origPxY0, origPxY1) / renderScale);
-                      final double cx = (x0 + x1) / 2.0;
-                      final double cy = (y0 + y1) / 2.0;
+                      final double x0 = leftPt + (min(origPxX0, origPxX1) / renderScale) + offsetX;
+                      final double y0 = topPt + (min(origPxY0, origPxY1) / renderScale) + offsetY;
+                      final double x1 = leftPt + (max(origPxX0, origPxX1) / renderScale) + offsetX;
+                      final double y1 = topPt + (max(origPxY0, origPxY1) / renderScale) + offsetY;
+                      final double ocrCx = (x0 + x1) / 2.0;
+                      final double ocrCy = (y0 + y1) / 2.0;
 
-                      final normMatched = IdUtils.normalizeRaw(matchedId).toLowerCase();
-                      final bool alreadyOnPage = planPins.any((existing) =>
-                          existing.pageIndex == pageIdx &&
+                      // 1. Szukamy najbliższego istniejącego pinu wektorowego w promieniu 140 pt
+                      int bestIdx = -1;
+                      double bestScore = double.infinity;
+                      for (int i = 0; i < workingPins.length; i++) {
+                        if (calibratedPinIndices.contains(i)) continue;
+                        final wp = workingPins[i];
+                        if (wp.pageIndex != pageIdx) continue;
+                        final dist = sqrt(pow(wp.centerX - ocrCx, 2) + pow(wp.centerY - ocrCy, 2));
+                        if (dist > 140.0) continue;
 
-IdUtils.normalizeRaw(existing.rawId).toLowerCase() == normMatched &&
-sqrt(pow(existing.centerX - cx, 2) + pow(existing.centerY - cy, 2)) <= 45.0);
-if (alreadyOnPage) continue;
-planPins.add(
+                        final fuzzyPin = _normalizeForFuzzy(wp.rawId);
+                        final bool exactOrContains =
+                            fuzzyPin == fuzzyOcr || fuzzyPin.contains(fuzzyOcr) || fuzzyOcr.contains(fuzzyPin);
+                        final int diff = _charDiffCount(fuzzyPin, fuzzyOcr);
+                        if (!exactOrContains && diff > 3) continue;
+
+                        final double score = dist + (exactOrContains ? 0.0 : diff * 25.0);
+                        if (score < bestScore) {
+                          bestScore = score;
+                          bestIdx = i;
+                        }
+                      }
+
+                      if (bestIdx != -1) {
+                        final oldPin = workingPins[bestIdx];
+                        workingPins[bestIdx] = LampPin(
+                          pdfName: oldPin.pdfName,
+                          pageIndex: oldPin.pageIndex,
+                          rawId: oldPin.rawId, // zachowujemy bezbłędny numer z wektora!
+                          currentId: oldPin.currentId,
+                          detectedModel: oldPin.detectedModel,
+                          x0: x0 - 2.0,
+                          y0: y0 - 2.0,
+                          x1: x1 + 2.0,
+                          y1: y1 + 2.0,
+                          pageWidth: pW,
+                          pageHeight: pH,
+                          isManualPin: false,
+                        );
+                        calibratedPinIndices.add(bestIdx);
+                        hitsInTile++;
+                        continue;
+                      }
+
+                      // 2. Jeśli brak w pinach wektorowych — sprawdzamy brakujące numery z bazy (np. 00-15-1ec2-0011)
+                      if (fuzzyOcr.length >= 10) {
+                        String? matchedMissingCanonical;
+                        int bestDiff = 3;
+for (final entry in missingFromDbFuzzyToCanonical.entries) {
+final diff = _charDiffCount(entry.key, fuzzyOcr);
+if (diff < bestDiff) {
+bestDiff = diff;
+matchedMissingCanonical = entry.value;
+}
+}
+if (matchedMissingCanonical != null) {
+final normMatched = IdUtils.normalizeRaw(matchedMissingCanonical).toLowerCase();
+final alreadyAdded = workingPins.any((p) =>
+p.pageIndex == pageIdx &&
+IdUtils.normalizeRaw(p.rawId).toLowerCase() == normMatched &&
+sqrt(pow(p.centerX - ocrCx, 2) + pow(p.centerY - ocrCy, 2)) <= 50.0);
+if (!alreadyAdded) {
+workingPins.add(
 LampPin(
 pdfName: pdfName,
 pageIndex: pageIdx,
-rawId: matchedId,
+rawId: matchedMissingCanonical,
 currentId: '',
 x0: x0 - 2.0,
 y0: y0 - 2.0,
@@ -294,7 +387,11 @@ pageHeight: pH,
 isManualPin: false,
 ),
 );
+calibratedPinIndices.add(workingPins.length - 1);
 hitsInTile++;
+}
+}
+}
 }
 }
 }
@@ -306,8 +403,7 @@ currentPlanName: pdfName,
 currentTile: doneTiles,
 totalTiles: totalTiles,
 logLine:
-    '[$pdfName] Kafelek $doneTiles/$totalTiles: +$hitsInTile czerwonych opraw (razem na planie: ${planPins.length})${sampleRaw.isNotEmpty ? " [OCR: $sampleRaw]" : ""}',
-
+'[$pdfName] Kafelek $doneTiles/$totalTiles: skalibrowano +$hitsInTile (łącznie: ${calibratedPinIndices.length}/${workingPins.length})${sampleRaw.isNotEmpty ? " [OCR: $sampleRaw]" : ""}',
 ),
 );
 }
@@ -317,9 +413,9 @@ logLine:
 await doc.dispose();
 }
 if (isCancelled?.call() != true) {
-await LocalDb.instance.replacePinsForPdf(pdfName, planPins);
-resultByPdf[pdfName] = planPins;
-totalCreated += planPins.length;
+await LocalDb.instance.replacePinsForPdf(pdfName, workingPins);
+resultByPdf[pdfName] = workingPins;
+totalCalibratedOrAdded += calibratedPinIndices.length;
 processedPlans++;
 }
 }
@@ -332,21 +428,23 @@ await tileFile.delete();
 }
 }
 return OcrCalibrationSummary(
-totalPinsCreated: totalCreated,
+totalPinsCreated: totalCalibratedOrAdded,
 plansProcessed: processedPlans,
 pinsByPdf: resultByPdf,
 );
 }
 }
+
 class _IsolateTilePayload {
-final int width;
-final int height;
-final Uint8List rgbaBytes;
-final bool rotateClockwise90;
-const _IsolateTilePayload({
-required this.width,
-required this.height,
-required this.rgbaBytes,
-required this.rotateClockwise90,
-});
+  final int width;
+  final int height;
+  final Uint8List rgbaBytes;
+  final bool rotateClockwise90;
+
+  const _IsolateTilePayload({
+    required this.width,
+    required this.height,
+    required this.rgbaBytes,
+    required this.rotateClockwise90,
+  });
 }
