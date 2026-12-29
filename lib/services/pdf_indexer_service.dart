@@ -374,6 +374,10 @@ class PdfIndexerService {
               ),
             );
           }
+          
+     // Jeśli sklejone okno objęło dwa lub więcej osobne numery opraw naraz (np. dwa sąsiednie piny w jednej linii),
+     // pomijamy taki zlepek, aby ramka nie wylądowała pod sąsiednim numerem.
+          if (maskRegex.allMatches(rawTxt).length >= 2) continue;
 
           final normWord = IdUtils.normalizeRaw(rawTxt);
           final isKnown = knownNormSet.contains(normWord) ||
