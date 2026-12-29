@@ -68,7 +68,7 @@ class RedOcrCalibratorService {
         final a = px.a.toInt();
         if (a < 80) continue;
 
-        final bool isRed = r >= 135 && (r - g) >= 45 && (r - b) >= 45 && g <= 145 && b <= 145;
+        final bool isRed = r >= 120 && (r - g) >= 28 && (r - b) >= 28;
         if (isRed) {
           out.setPixelRgb(x, y, 15, 15, 15);
         }
@@ -179,8 +179,8 @@ class RedOcrCalibratorService {
             final double pW = page.width;
             final double pH = page.height;
 
-            const double tilePdfSpan = 650.0;
-            const double overlapPdf = 90.0;
+            const double tilePdfSpan = 450.0;
+            const double overlapPdf = 75.0;
             final int cols = max(1, (pW / (tilePdfSpan - overlapPdf)).ceil());
             final int rows = max(1, (pH / (tilePdfSpan - overlapPdf)).ceil());
             final int totalTiles = cols * rows;
@@ -199,7 +199,7 @@ class RedOcrCalibratorService {
                 final double cropH = bottomPt - topPt;
                 if (cropW <= 10 || cropH <= 10) continue;
 
-                const double renderScale = 1.75;
+                const double renderScale = 3.2;
                 final int outW = max(1, (cropW * renderScale).round());
                 final int outH = max(1, (cropH * renderScale).round());
 
