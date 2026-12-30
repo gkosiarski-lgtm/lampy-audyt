@@ -546,7 +546,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
     final chosenByKey = <String, String>{};
     void considerName(String name, {required bool fromDisk}) {
-      if (name.isEmpty) return;
+      if (name.isEmpty || !name.toLowerCase().endsWith('.pdf')) return;
       final key = _normalizePdfKey(name);
       final current = chosenByKey[key];
       if (current == null) {
