@@ -11,6 +11,7 @@ import 'package:pdfrx/pdfrx.dart';
 import '../models/lamp_record.dart';
 import 'id_utils.dart';
 import 'local_db.dart';
+import 'pdf_indexer_service.dart';
 
 class OcrCalibrationProgress {
   final int currentPlanIndex;
@@ -48,14 +49,13 @@ class RedOcrCalibratorService {
   RedOcrCalibratorService._();
 
   static Uint8List _buildRedMaskPngInIsolate(_IsolateTilePayload payload) {
-  final raw = img.Image.fromBytes(
-   width: payload.width,
-   height: payload.height,
-   bytes: payload.rgbaBytes.buffer,
-   numChannels: 4,
-   order: img.ChannelOrder.bgra,
- );
-
+    final raw = img.Image.fromBytes(
+      width: payload.width,
+      height: payload.height,
+      bytes: payload.rgbaBytes.buffer,
+      numChannels: 4,
+      order: img.ChannelOrder.bgra,
+    );
 
     final out = img.Image(width: payload.width, height: payload.height, numChannels: 3);
     img.fill(out, color: img.ColorRgb8(255, 255, 255));
@@ -80,59 +80,7 @@ class RedOcrCalibratorService {
     return Uint8List.fromList(img.encodePng(finalImg, level: 1));
   }
 
-  static String? matchOcrTextToLampId(
-    String rawText, {
-    required Map<String, String> normToCanonical,
-    required RegExp maskRegex,
-    required String lampMask,
-  }) {
-    final cleaned = rawText.replaceAll(RegExp(r'\s+'), '').toUpperCase();
-    if (cleaned.length < 6) return null;
-
-    String fixOcrDigits(String s) {
-      return s
-          .replaceAll('O', '0')
-          .replaceAll('Q', '0')
-          .replaceAll('I', '1')
-          .replaceAll('L', '1')
-          .replaceAll('Z', '2')
-          .replaceAll('S', '5')
-          .replaceAll('G', '6')
-          .replaceAll('B', '8');
-    }
-
-    final variants = <String>{
-      IdUtils.normalizeRaw(cleaned),
-      IdUtils.normalizeRaw(fixOcrDigits(cleaned)),
-    };
-
-    for (final v in variants) {
-      if (v.isEmpty) continue;
-      if (normToCanonical.containsKey(v)) {
-        return normToCanonical[v];
-      }
-      for (final entry in normToCanonical.entries) {
-        if (entry.key.length >= 8 && v.contains(entry.key) && v.length <= entry.key.length + 4) {
-          return entry.value;
-        }
-      }
-    }
-
-    final m = maskRegex.firstMatch(cleaned) ?? maskRegex.firstMatch(fixOcrDigits(cleaned));
-    if (m != null) {
-      final rawM = m.group(0)!;
-      final normM = IdUtils.normalizeRaw(rawM);
-      if (normToCanonical.containsKey(normM)) {
-        return normToCanonical[normM];
-      }
-      if (RegExp(r'[0-9]').allMatches(normM).length >= 5) {
-        return IdUtils.formatWithMask(rawM, mask: lampMask);
-      }
-    }
-    return null;
-  }
-
-     static int _charDiffCount(String a, String b) {
+  static int _charDiffCount(String a, String b) {
     if (a.length != b.length) return 99;
     int diff = 0;
     for (int i = 0; i < a.length; i++) {
@@ -154,8 +102,26 @@ class RedOcrCalibratorService {
         .replaceAll('B', '8');
   }
 
-    /// Tryb CELOWNIKA: używa dokładnych numerów z istniejących pinów wektorowych (oraz brakujących z bazy)
-  /// i przesuwa ich ramki dokładnie na czerwone napisy wykryte przez OCR + (offsetX, offsetY).
+  static String? matchOcrTextToLampId(
+    String rawText, {
+    required Map<String, String> normToCanonical,
+    required RegExp maskRegex,
+    required String lampMask,
+  }) {
+    final fuzzy = _normalizeForFuzzy(rawText);
+    if (fuzzy.length < 8) return null;
+    for (final entry in normToCanonical.entries) {
+      final fKey = _normalizeForFuzzy(entry.key);
+      if (fKey == fuzzy) return entry.value;
+    }
+    return null;
+  }
+
+  /// Tryb CELOWNIKA:
+  /// 1) Startuje zawsze ze świeżego indeksowania wektorowego PDF (zachowuje 100% opraw, w tym na klatkach schodowych).
+  /// 2) Gdy OCR znajdzie czerwony napis w promieniu 45 pt od pinu wektorowego o zgodnej końcówce -> precyzyjnie centruje ramkę na czerwonym napisie.
+  /// 3) Gdy OCR nie odczyta napisu (np. przeciętego linią schodów) -> pin wektorowy zostaje nietknięty na swoim miejscu!
+  /// 4) Uzupełnia brakujące w wektorze oprawy z bazy (np. 00-15-1ec2-0011).
   static Future<OcrCalibrationSummary> calibratePlans({
     required List<({String pdfName, String filePath})> plans,
     required List<String> knownIds,
@@ -165,44 +131,19 @@ class RedOcrCalibratorService {
     double offsetX = 0.0,
     double offsetY = 0.0,
   }) async {
-
     final recognizer = TextRecognizer(script: TextRecognitionScript.latin);
     final tempDir = await getTemporaryDirectory();
     final tileFile = File(p.join(tempDir.path, 'ocr_tile_scratch.png'));
 
-    final allExistingPins = await LocalDb.instance.getAllPins();
-    final Set<String> alreadyIndexedNormIds = {
-      for (final pin in allExistingPins)
-        if (IdUtils.normalizeRaw(pin.rawId).isNotEmpty) IdUtils.normalizeRaw(pin.rawId).toLowerCase(),
-    };
-
-    // Zliczamy ile razy dany numer występuje w bazie (arkuszu) vs na planach PDF,
-    // aby dopuszczać również brakujące drugie wystąpienia prawdziwych duplikatów (np. klatka K-1).
-    final Map<String, int> dbCountByNorm = {};
-    final Map<String, String> canonicalByFuzzy = {};
-    for (final k in knownIds) {
-      final normLower = IdUtils.normalizeRaw(k).toLowerCase();
-      if (normLower.length >= 8) {
-        dbCountByNorm[normLower] = (dbCountByNorm[normLower] ?? 0) + 1;
-        canonicalByFuzzy[_normalizeForFuzzy(k)] = k.trim().toUpperCase();
-      }
-    }
-    // Słownik wszystkich numerów z bazy (100% zgodna końcówka), aby uzupełnić również drugi rzut na innym planie
-    final Map<String, String> missingFromDbFuzzyToCanonical = Map<String, String>.from(canonicalByFuzzy);
     int totalCalibratedOrAdded = 0;
     int processedPlans = 0;
     final Map<String, List<LampPin>> resultByPdf = {};
+
     try {
       for (int pIdx = 0; pIdx < plans.length; pIdx++) {
         if (isCancelled?.call() == true) break;
         final plan = plans[pIdx];
         final pdfName = p.basename(plan.pdfName);
-        final existingAutoPins = (await LocalDb.instance.getAllPins())
-    .where((pin) => pin.pdfName == pdfName && !pin.isManualPin)
-    .toList();
-
-        final List<LampPin> workingPins = List<LampPin>.from(existingAutoPins);
-        final Set<int> calibratedPinIndices = {};
 
         onProgress(
           OcrCalibrationProgress(
@@ -211,7 +152,46 @@ class RedOcrCalibratorService {
             currentPlanName: pdfName,
             currentTile: 0,
             totalTiles: 1,
-            logLine: 'Celownik OCR: $pdfName (pinów bazowych: ${workingPins.length})…',
+            logLine: 'Krok 1/2: Indeksowanie wektorowe planu $pdfName…',
+          ),
+        );
+
+        // Krok 1: Zawsze świeży, pełny odczyt wektorowy z PDF (offset=0, zachowuje wszystkie duplikaty i klatki schodowe!)
+        final vectorResult = await PdfIndexerService.indexPdfFile(
+          plan.filePath,
+          knownIds: knownIds,
+          lampMask: lampMask,
+          offsetX: 0.0,
+          offsetY: 0.0,
+        );
+        final List<LampPin> workingPins = List<LampPin>.from(vectorResult.pins);
+
+        // Zbiór wszystkich numerów już obecnych w wektorze na tym planie
+        final Set<String> vectorNormIdsOnPlan = {
+          for (final pin in workingPins)
+            if (IdUtils.normalizeRaw(pin.rawId).isNotEmpty) IdUtils.normalizeRaw(pin.rawId).toLowerCase(),
+        };
+
+        // Słownik numerów z bazy, których wektor na tym planie nie znalazł (np. dopisane w edytorze PDF)
+        final Map<String, String> missingOnPlanFuzzyToCanonical = {};
+        for (final k in knownIds) {
+          final normLower = IdUtils.normalizeRaw(k).toLowerCase();
+          if (normLower.length >= 10 && !vectorNormIdsOnPlan.contains(normLower)) {
+            missingOnPlanFuzzyToCanonical[_normalizeForFuzzy(k)] = k.trim().toUpperCase();
+          }
+        }
+
+        final Set<int> calibratedPinIndices = {};
+        final List<({int page, double x, double y})> claimedOcrSpots = [];
+
+        onProgress(
+          OcrCalibrationProgress(
+            currentPlanIndex: pIdx + 1,
+            totalPlans: plans.length,
+            currentPlanName: pdfName,
+            currentTile: 0,
+            totalTiles: 1,
+            logLine: 'Krok 2/2: Celownik OCR dla $pdfName (pinów wektorowych: ${workingPins.length})…',
           ),
         );
 
@@ -263,7 +243,6 @@ class RedOcrCalibratorService {
                 pdfImage.dispose();
 
                 int hitsInTile = 0;
-                String sampleRaw = '';
 
                 for (final rotate90 in [false, true]) {
                   final pngBytes = await compute(
@@ -280,134 +259,131 @@ class RedOcrCalibratorService {
                   final inputImage = InputImage.fromFilePath(tileFile.path);
                   final recognized = await recognizer.processImage(inputImage);
 
-                  if (sampleRaw.isEmpty) {
-                    sampleRaw = recognized.blocks
-                        .expand((b) => b.lines)
-                        .map((l) => l.text.trim())
-                        .where((t) => t.length >= 4)
-                        .take(2)
-                        .join(' | ');
-                  }
-
                   for (final block in recognized.blocks) {
                     for (final line in block.lines) {
                       final fuzzyOcr = _normalizeForFuzzy(line.text);
-                      if (fuzzyOcr.length < 5) continue;
+                      if (fuzzyOcr.length < 10) continue;
 
                       final rect = line.boundingBox;
-                      double origPxX0, origPxY0, origPxX1, origPxY1;
-                      if (!rotate90) {
-                        origPxX0 = rect.left;
-                        origPxY0 = rect.top;
-                        origPxX1 = rect.right;
-                        origPxY1 = rect.bottom;
-                      } else {
-                        origPxX0 = rect.top;
-                        origPxY0 = outH - rect.right;
-                        origPxX1 = rect.bottom;
-                        origPxY1 = outH - rect.left;
-                      }
-
-                      final double x0 = leftPt + (min(origPxX0, origPxX1) / renderScale) + offsetX;
-                      final double y0 = topPt + (min(origPxY0, origPxY1) / renderScale) + offsetY;
-                      final double x1 = leftPt + (max(origPxX0, origPxX1) / renderScale) + offsetX;
-                      final double y1 = topPt + (max(origPxY0, origPxY1) / renderScale) + offsetY;
-                      final double ocrCx = (x0 + x1) / 2.0;
-                      final double ocrCy = (y0 + y1) / 2.0;
-
-                      // 1. Szukamy najbliższego istniejącego pinu wektorowego w promieniu 140 pt
-                      int bestIdx = -1;
-                      double bestScore = double.infinity;
-                      for (int i = 0; i < workingPins.length; i++) {
-                        if (calibratedPinIndices.contains(i)) continue;
-                        final wp = workingPins[i];
-                        if (wp.pageIndex != pageIdx) continue;
-                        final dist = sqrt(pow(wp.centerX - ocrCx, 2) + pow(wp.centerY - ocrCy, 2));
-                        if (dist > 85.0) continue;
-
-                        final fuzzyPin = _normalizeForFuzzy(wp.rawId);
-                        final bool exactOrContains =
-                            fuzzyPin == fuzzyOcr || fuzzyPin.contains(fuzzyOcr) || fuzzyOcr.contains(fuzzyPin);
-                        final int diff = _charDiffCount(fuzzyPin, fuzzyOcr);
-                        if (!exactOrContains && diff > 1) continue;
-
-                        final double score = dist + (exactOrContains ? 0.0 : diff * 25.0);
-                        if (score < bestScore) {
-                          bestScore = score;
-                          bestIdx = i;
-                        }
-                      }
-
-                      if (bestIdx != -1) {
-                        final oldPin = workingPins[bestIdx];
-                        workingPins[bestIdx] = LampPin(
-                          pdfName: oldPin.pdfName,
-                          pageIndex: oldPin.pageIndex,
-                          rawId: oldPin.rawId, // zachowujemy bezbłędny numer z wektora!
-                          currentId: oldPin.currentId,
-                          detectedModel: oldPin.detectedModel,
-                          x0: x0 - 2.0,
-                          y0: y0 - 2.0,
-                          x1: x1 + 2.0,
-                          y1: y1 + 2.0,
-                          pageWidth: pW,
-                          pageHeight: pH,
-                          isManualPin: false,
-                        );
-                        calibratedPinIndices.add(bestIdx);
-                        hitsInTile++;
-                        continue;
-                      }
-
-                      // 2. Jeśli brak w pinach wektorowych — sprawdzamy brakujące numery z bazy (np. 00-15-1ec2-0011)
-                      if (fuzzyOcr.length >= 10) {
-                        final bool hasAnyNearbyPin = workingPins.any((p) =>
-                            p.pageIndex == pageIdx &&
-                            sqrt(pow(p.centerX - ocrCx, 2) + pow(p.centerY - ocrCy, 2)) <= 45.0);
-                        if (!hasAnyNearbyPin) {
-                          String? matchedMissingCanonical;
-                          int bestDiff = 1;
-                          for (final entry in missingFromDbFuzzyToCanonical.entries) {
-                            if (entry.key.length != fuzzyOcr.length) continue;
-                            final diff = _charDiffCount(entry.key, fuzzyOcr);
-                            if (diff < bestDiff) {
-                              bestDiff = diff;
-                              matchedMissingCanonical = entry.value;
-                            }
-                          }
-                          if (matchedMissingCanonical != null) {
-                            final normMatched = IdUtils.normalizeRaw(matchedMissingCanonical).toLowerCase();
-                            // Prawdziwy duplikat (np. klatka K-1) stoi w innym miejscu (> 120 pt) i ma wolny limit w bazie
-                            final currentCount = workingPins
-                                .where((p) => IdUtils.normalizeRaw(p.rawId).toLowerCase() == normMatched)
-                                .length;
-                            final allowedCount = max(1, dbCountByNorm[normMatched] ?? 1);
-                            final tooCloseToSameId = workingPins.any((p) =>
-                                p.pageIndex == pageIdx &&
-                                IdUtils.normalizeRaw(p.rawId).toLowerCase() == normMatched &&
-                                sqrt(pow(p.centerX - ocrCx, 2) + pow(p.centerY - ocrCy, 2)) <= 120.0);
-                            if (currentCount < allowedCount && !tooCloseToSameId) {
-                              workingPins.add(
-                                LampPin(
-                                  pdfName: pdfName,
-                                  pageIndex: pageIdx,
-                                  rawId: matchedMissingCanonical,
-                                  currentId: '',
-                                  x0: x0 - 2.0,
-                                  y0: y0 - 2.0,
-                                  x1: x1 + 2.0,
-                                  y1: y1 + 2.0,
-                                  pageWidth: pW,
-                                  pageHeight: pH,
-                                  isManualPin: false,
-                                ),
-                              );
-                              calibratedPinIndices.add(workingPins.length - 1);
-                              hitsInTile++;
-                            }
-                          }
-                        }
-                      }
+                      
+double origPxX0, origPxY0, origPxX1, origPxY1;
+if (!rotate90) {
+origPxX0 = rect.left;
+origPxY0 = rect.top;
+origPxX1 = rect.right;
+origPxY1 = rect.bottom;
+} else {
+origPxX0 = rect.top;
+origPxY0 = outH - rect.right;
+origPxX1 = rect.bottom;
+origPxY1 = outH - rect.left;
+}
+final double x0 = leftPt + (min(origPxX0, origPxX1) / renderScale);
+final double y0 = topPt + (min(origPxY0, origPxY1) / renderScale);
+final double x1 = leftPt + (max(origPxX0, origPxX1) / renderScale);
+final double y1 = topPt + (max(origPxY0, origPxY1) / renderScale);
+final double boxW = (x1 - x0).abs();
+final double boxH = (y1 - y0).abs();
+if (!rotate90 && boxW < boxH * 1.2) continue;
+if (rotate90 && boxH < boxW * 1.2) continue;
+final double ocrCx = (x0 + x1) / 2.0;
+final double ocrCy = (y0 + y1) / 2.0;
+final bool spotAlreadyClaimed = claimedOcrSpots.any((s) =>
+s.page == pageIdx &&
+sqrt(pow(s.x - ocrCx, 2) + pow(s.y - ocrCy, 2)) <= 24.0);
+if (spotAlreadyClaimed) continue;
+// Celownik: szukamy wyłącznie w bliskim sąsiedztwie (<= 45 pt) pinu wektorowego o 100% zgodnej końcówce
+int bestIdx = -1;
+double bestScore = double.infinity;
+for (int i = 0; i < workingPins.length; i++) {
+if (calibratedPinIndices.contains(i)) continue;
+final wp = workingPins[i];
+if (wp.pageIndex != pageIdx) continue;
+final dist = sqrt(pow(wp.centerX - ocrCx, 2) + pow(wp.centerY - ocrCy, 2));
+if (dist > 45.0) continue;
+final fuzzyPin = _normalizeForFuzzy(wp.rawId);
+if (fuzzyPin.length < 4 || fuzzyOcr.length < 4) continue;
+if (fuzzyPin.substring(fuzzyPin.length - 4) != fuzzyOcr.substring(fuzzyOcr.length - 4)) {
+continue;
+}
+final bool exactOrContains =
+fuzzyPin == fuzzyOcr ||
+(fuzzyOcr.length >= fuzzyPin.length && fuzzyOcr.contains(fuzzyPin));
+final int diff = _charDiffCount(fuzzyPin, fuzzyOcr);
+if (!exactOrContains && diff > 1) continue;
+final double score = dist + (exactOrContains ? 0.0 : diff * 20.0);
+if (score < bestScore) {
+bestScore = score;
+bestIdx = i;
+}
+}
+if (bestIdx != -1) {
+final oldPin = workingPins[bestIdx];
+workingPins[bestIdx] = LampPin(
+pdfName: oldPin.pdfName,
+pageIndex: oldPin.pageIndex,
+rawId: oldPin.rawId,
+currentId: oldPin.currentId,
+detectedModel: oldPin.detectedModel,
+x0: x0 - 2.0,
+y0: y0 - 2.0,
+x1: x1 + 2.0,
+y1: y1 + 2.0,
+pageWidth: pW,
+pageHeight: pH,
+isManualPin: false,
+);
+calibratedPinIndices.add(bestIdx);
+claimedOcrSpots.add((page: pageIdx, x: ocrCx, y: ocrCy));
+hitsInTile++;
+continue;
+}
+// Uzupełnienie brakujących w wektorze opraw z bazy (np. 00-15-1ec2-0011)
+final bool hasAnyNearbyPin = workingPins.any((p) =>
+p.pageIndex == pageIdx &&
+sqrt(pow(p.centerX - ocrCx, 2) + pow(p.centerY - ocrCy, 2)) <= 45.0);
+if (!hasAnyNearbyPin) {
+String? matchedMissingCanonical;
+int bestDiff = 2;
+for (final entry in missingOnPlanFuzzyToCanonical.entries) {
+if (entry.key.length != fuzzyOcr.length) continue;
+if (entry.key.substring(entry.key.length - 4) !=
+fuzzyOcr.substring(fuzzyOcr.length - 4)) {
+continue;
+}
+final diff = _charDiffCount(entry.key, fuzzyOcr);
+if (diff < bestDiff) {
+bestDiff = diff;
+matchedMissingCanonical = entry.value;
+}
+}
+if (matchedMissingCanonical != null) {
+final normMatched = IdUtils.normalizeRaw(matchedMissingCanonical).toLowerCase();
+final alreadyOnPlan = workingPins.any((p) =>
+p.pageIndex == pageIdx &&
+IdUtils.normalizeRaw(p.rawId).toLowerCase() == normMatched);
+if (!alreadyOnPlan) {
+workingPins.add(
+LampPin(
+pdfName: pdfName,
+pageIndex: pageIdx,
+rawId: matchedMissingCanonical,
+currentId: '',
+x0: x0 - 2.0,
+y0: y0 - 2.0,
+x1: x1 + 2.0,
+y1: y1 + 2.0,
+pageWidth: pW,
+pageHeight: pH,
+isManualPin: false,
+),
+);
+calibratedPinIndices.add(workingPins.length - 1);
+claimedOcrSpots.add((page: pageIdx, x: ocrCx, y: ocrCy));
+hitsInTile++;
+}
+}
+}
 }
 }
 }
@@ -419,7 +395,7 @@ currentPlanName: pdfName,
 currentTile: doneTiles,
 totalTiles: totalTiles,
 logLine:
-'[$pdfName] Kafelek $doneTiles/$totalTiles: skalibrowano +$hitsInTile (łącznie: ${calibratedPinIndices.length}/${workingPins.length})${sampleRaw.isNotEmpty ? " [OCR: $sampleRaw]" : ""}',
+'[$pdfName] Kafelek $doneTiles/$totalTiles: docelowano +$hitsInTile (łącznie: ${calibratedPinIndices.length}/${workingPins.length})',
 ),
 );
 }
@@ -429,8 +405,24 @@ logLine:
 await doc.dispose();
 }
 if (isCancelled?.call() != true) {
-await LocalDb.instance.replacePinsForPdf(pdfName, workingPins);
-resultByPdf[pdfName] = workingPins;
+// Deduplikacja pozornych nakładek tego samego numeru w tym samym punkcie (<= 30 pt)
+final List deduplicatedPins = [];
+for (int i = 0; i < workingPins.length; i++) {
+final p = workingPins[i];
+final normP = IdUtils.normalizeRaw(p.rawId).toLowerCase();
+final bool isCalibrated = calibratedPinIndices.contains(i);
+final int dupIdx = deduplicatedPins.indexWhere((existing) =>
+existing.pageIndex == p.pageIndex &&
+IdUtils.normalizeRaw(existing.rawId).toLowerCase() == normP &&
+sqrt(pow(existing.centerX - p.centerX, 2) + pow(existing.centerY - p.centerY, 2)) <= 30.0);
+if (dupIdx == -1) {
+deduplicatedPins.add(p);
+} else if (isCalibrated) {
+deduplicatedPins[dupIdx] = p;
+}
+}
+await LocalDb.instance.replacePinsForPdf(pdfName, deduplicatedPins);
+resultByPdf[pdfName] = deduplicatedPins;
 totalCalibratedOrAdded += calibratedPinIndices.length;
 processedPlans++;
 }
@@ -450,17 +442,15 @@ pinsByPdf: resultByPdf,
 );
 }
 }
-
 class _IsolateTilePayload {
-  final int width;
-  final int height;
-  final Uint8List rgbaBytes;
-  final bool rotateClockwise90;
-
-  const _IsolateTilePayload({
-    required this.width,
-    required this.height,
-    required this.rgbaBytes,
-    required this.rotateClockwise90,
-  });
+final int width;
+final int height;
+final Uint8List rgbaBytes;
+final bool rotateClockwise90;
+const _IsolateTilePayload({
+required this.width,
+required this.height,
+required this.rgbaBytes,
+required this.rotateClockwise90,
+});
 }
