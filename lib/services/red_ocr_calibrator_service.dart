@@ -157,14 +157,17 @@ class RedOcrCalibratorService {
         );
 
         // Krok 1: Zawsze świeży, pełny odczyt wektorowy z PDF (offset=0, zachowuje wszystkie duplikaty i klatki schodowe!)
-        final vectorResult = await PdfIndexerService.indexPdfFile(
+        await PdfIndexerService.indexPdfFile(
           plan.filePath,
+          pdfName,
           knownIds: knownIds,
           lampMask: lampMask,
           offsetX: 0.0,
           offsetY: 0.0,
         );
-        final List<LampPin> workingPins = List<LampPin>.from(vectorResult.pins);
+        final List<LampPin> workingPins = (await LocalDb.instance.getAllPins())
+            .where((pin) => pin.pdfName == pdfName && !pin.isManualPin)
+            .toList();
 
         // Zbiór wszystkich numerów już obecnych w wektorze na tym planie
         final Set<String> vectorNormIdsOnPlan = {
@@ -406,7 +409,7 @@ await doc.dispose();
 }
 if (isCancelled?.call() != true) {
 // Deduplikacja pozornych nakładek tego samego numeru w tym samym punkcie (<= 30 pt)
-final List deduplicatedPins = [];
+final List<LampPin> deduplicatedPins = [];
 for (int i = 0; i < workingPins.length; i++) {
 final p = workingPins[i];
 final normP = IdUtils.normalizeRaw(p.rawId).toLowerCase();
