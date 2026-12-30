@@ -476,6 +476,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       base = base.substring(0, base.length - 4);
     }
     base = base.replaceAll(RegExp(r'\s*\(\d+\)\s*$'), '');
+    base = base.replaceAll(RegExp(r'[\+\-]\s*wszystkie\s+zmiany.*$'), '');
     base = base.replaceAll(RegExp(r'\.+'), '.');
     base = base.replaceAll(RegExp(r'\s+'), ' ').trim();
     while (base.endsWith('.')) {
@@ -546,7 +547,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
     final chosenByKey = <String, String>{};
     void considerName(String name, {required bool fromDisk}) {
-      if (name.isEmpty || !name.toLowerCase().endsWith('.pdf')) return;
+      if (name.isEmpty || !name.toLowerCase().endsWith('.pdf') || name.toLowerCase().contains('wydrukowane')) return;
       final key = _normalizePdfKey(name);
       final current = chosenByKey[key];
       if (current == null) {
@@ -571,14 +572,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         considerName(n, fromDisk: false);
       }
     }
-    for (final entry in pinCountsByName.entries) {
-      if (entry.value > 0) {
-        final key = _normalizePdfKey(entry.key);
-        if (!diskFiles.containsKey(key)) {
-          considerName(entry.key, fromDisk: false);
-        }
-      }
-    }
+    
 
     final pdfs = chosenByKey.values.toList()..sort();
     await prefs.setStringList('loaded_pdfs', pdfs);

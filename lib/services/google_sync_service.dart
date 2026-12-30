@@ -2515,4 +2515,24 @@ class GoogleSyncService {
 
   return 'Wysłano współrzędne OCR: dla $updatedCount opraw do arkusza (pominięto ręczne wpisy: $skippedManualCount).';
 }
+
+  static Future<String> uploadDiagnosticLogToDrive(File logFile) async {
+    if (!logFile.existsSync()) throw Exception('Brak pliku logu.');
+    final prefs = await SharedPreferences.getInstance();
+    final folderId = (prefs.getString('drive_folder_id') ?? '').trim();
+    if (folderId.isEmpty) throw Exception('Brak folderu roboczego Drive.');
+    final driveApi = await GoogleSyncService.instance._getDriveApi();
+    try {
+      const fileName = 'audyt_diagnostyka.log';
+      final existing = await driveApi.files.list(q: "name = '$fileName' and '$folderId' in parents and trashed = false", spaces: 'drive', $fields: 'files(id, name)');
+      final bytes = await logFile.readAsBytes();
+      final media = drive.Media(Stream.value(bytes), bytes.length, contentType: 'text/plain; charset=utf-8');
+      if (existing.files != null && existing.files!.isNotEmpty && existing.files!.first.id != null) {
+        await driveApi.files.update(drive.File()..name = fileName, existing.files!.first.id!, uploadMedia: media);
+      } else {
+        await driveApi.files.create(drive.File()..name = fileName..parents = [folderId], uploadMedia: media);
+      }
+      return 'Wysłano audyt_diagnostyka.log (${bytes.length} B) na Dysk Google.';
+    } finally {}
+  }
 }

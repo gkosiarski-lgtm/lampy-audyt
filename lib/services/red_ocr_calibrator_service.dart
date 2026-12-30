@@ -1,3 +1,4 @@
+import 'google_sync_service.dart';
 import 'dart:ui';
 import 'dart:io';
 import 'dart:math';
@@ -456,7 +457,45 @@ await tileFile.delete();
 } catch (_) {}
 }
 }
-return OcrCalibrationSummary(
+final StringBuffer reportBuf = StringBuffer();
+    reportBuf.writeln('=== RAPORT ZGODNOSCI: GOOGLE SHEETS <-> PLANY PDF (${DateTime.now().toIso8601String()}) ===');
+    final allFinalPins = await LocalDb.instance.getAllPins();
+    final allStatuses = await LocalDb.instance.getAllStatusesMap();
+    final Set<String> pinNormIds = {};
+    final Map<String, int> pinCountByPdf = {};
+    for (final pin in allFinalPins) {
+      pinCountByPdf[pin.pdfName] = (pinCountByPdf[pin.pdfName] ?? 0) + 1;
+      final r = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
+      final c = IdUtils.normalizeRaw(pin.currentId).toLowerCase();
+      if (r.isNotEmpty) pinNormIds.add(r);
+      if (c.isNotEmpty) pinNormIds.add(c);
+    }
+    for (final entry in pinCountByPdf.entries) { reportBuf.writeln('[PLAN PDF] ${entry.key} -> pinow w bazie: ${entry.value}'); }
+    final Set<String> sheetNormIds = {};
+    int missingOnPdfCount = 0;
+    for (final st in allStatuses.values) {
+      final b = IdUtils.normalizeRaw(st.baseId).toLowerCase();
+      final a = IdUtils.normalizeRaw(st.actualId).toLowerCase();
+      if (b.isNotEmpty) sheetNormIds.add(b);
+      if (a.isNotEmpty) sheetNormIds.add(a);
+      if (!((b.isNotEmpty && pinNormIds.contains(b)) || (a.isNotEmpty && pinNormIds.contains(a))) && (b.isNotEmpty || a.isNotEmpty)) {
+        missingOnPdfCount++;
+        reportBuf.writeln('[BRAK NA PDF] IDL=${st.idl} | Stary=${st.baseId} | Aktualny=${st.actualId} | Rysunek=${st.pdfName}');
+      }
+    }
+    int extraOnPdfCount = 0;
+    for (final pin in allFinalPins) {
+      final r = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
+      final c = IdUtils.normalizeRaw(pin.currentId).toLowerCase();
+      if (!((r.isNotEmpty && sheetNormIds.contains(r)) || (c.isNotEmpty && sheetNormIds.contains(c)))) {
+        extraOnPdfCount++;
+        reportBuf.writeln('[NADMIAR NA PDF - BRAK W ARKUSZU] Plan=${pin.pdfName} | Numer=${pin.rawId} | Pos=(${pin.centerX.round()},${pin.centerY.round()})');
+      }
+    }
+    reportBuf.writeln('=== PODSUMOWANIE: Wierszy w bazie=${allStatuses.length} | Pinow na planach=${allFinalPins.length} | Brak na PDF=$missingOnPdfCount | Nadmiar na PDF=$extraOnPdfCount ===');
+    try { await diagLogFile.writeAsString(reportBuf.toString(), flush: true); await GoogleSyncService.uploadDiagnosticLogToDrive(diagLogFile); } catch (_) {}
+
+    return OcrCalibrationSummary(
 totalPinsCreated: totalCalibratedOrAdded,
 plansProcessed: processedPlans,
 pinsByPdf: resultByPdf,
