@@ -133,7 +133,25 @@ class RedOcrCalibratorService {
   }) async {
     final recognizer = TextRecognizer(script: TextRecognitionScript.latin);
     final tempDir = await getTemporaryDirectory();
+    final docsDir = await getApplicationDocumentsDirectory();
     final tileFile = File(p.join(tempDir.path, 'ocr_tile_scratch.png'));
+    final diagLogFile = File(p.join(docsDir.path, 'audyt_diagnostyka.log'));
+    final StringBuffer fullLogBuffer = StringBuffer();
+
+    void emitLog(
+      int planIdx,
+      int totalPlans,
+      String planName,
+      int curTile,
+      int totTiles,
+      String msg,
+    ) {
+      fullLogBuffer.writeln(msg);
+      emitLog(planIdx, totalPlans, planName, curTile, totTiles, msg,
+        );
+    }
+
+    emitLog(0, plans.length, '', 0, 1, '=== START DIAGNOSTYKI I KALIBRACJI OCR (${DateTime.now().toIso8601String()}) ===');
 
     int totalCalibratedOrAdded = 0;
     int processedPlans = 0;
@@ -145,16 +163,8 @@ class RedOcrCalibratorService {
         final plan = plans[pIdx];
         final pdfName = p.basename(plan.pdfName);
 
-        onProgress(
-          OcrCalibrationProgress(
-            currentPlanIndex: pIdx + 1,
-            totalPlans: plans.length,
-            currentPlanName: pdfName,
-            currentTile: 0,
-            totalTiles: 1,
-            logLine: 'Krok 1/2: Indeksowanie wektorowe planu $pdfName…',
-          ),
-        );
+        emitLog(pIdx + 1, plans.length, pdfName, 0, 1, 'Krok 1/2: Indeksowanie wektorowe planu $pdfName…',
+          );
 
         // Krok 1: Zawsze świeży, pełny odczyt wektorowy z PDF (offset=0, zachowuje wszystkie duplikaty i klatki schodowe!)
         await PdfIndexerService.indexPdfFile(

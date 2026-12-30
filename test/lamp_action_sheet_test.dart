@@ -201,7 +201,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(env.imagePicker.calls, 1);
       expect(env.imagePicker.lastSource, ImageSource.camera);
-      expect(find.text('Zrób nowe zdjęcie'), findsOneWidget);
+      expect(find.textContaining('Nowe zdjęcie:'), findsOneWidget);
 
       // Zapisz formularz
       await tester.ensureVisible(find.text('ZAPISZ DO KOLEJKI / SYNC'));
