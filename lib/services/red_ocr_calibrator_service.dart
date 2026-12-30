@@ -1,4 +1,4 @@
-﻿import 'dart:ui';
+import 'dart:ui';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -356,42 +356,46 @@ class RedOcrCalibratorService {
 
                       // 2. Jeśli brak w pinach wektorowych — sprawdzamy brakujące numery z bazy (np. 00-15-1ec2-0011)
                       if (fuzzyOcr.length >= 10) {
-                        String? matchedMissingCanonical;
-                        int bestDiff = 3;
-for (final entry in missingFromDbFuzzyToCanonical.entries) {
-final diff = _charDiffCount(entry.key, fuzzyOcr);
-if (diff < bestDiff) {
-bestDiff = diff;
-matchedMissingCanonical = entry.value;
-}
-}
-if (matchedMissingCanonical != null) {
-final normMatched = IdUtils.normalizeRaw(matchedMissingCanonical).toLowerCase();
-final alreadyAdded = workingPins.any((p) =>
-p.pageIndex == pageIdx &&
-IdUtils.normalizeRaw(p.rawId).toLowerCase() == normMatched &&
-sqrt(pow(p.centerX - ocrCx, 2) + pow(p.centerY - ocrCy, 2)) <= 50.0);
-if (!alreadyAdded) {
-workingPins.add(
-LampPin(
-pdfName: pdfName,
-pageIndex: pageIdx,
-rawId: matchedMissingCanonical,
-currentId: '',
-x0: x0 - 2.0,
-y0: y0 - 2.0,
-x1: x1 + 2.0,
-y1: y1 + 2.0,
-pageWidth: pW,
-pageHeight: pH,
-isManualPin: false,
-),
-);
-calibratedPinIndices.add(workingPins.length - 1);
-hitsInTile++;
-}
-}
-}
+                        final bool hasAnyNearbyPin = workingPins.any((p) =>
+                            p.pageIndex == pageIdx &&
+                            sqrt(pow(p.centerX - ocrCx, 2) + pow(p.centerY - ocrCy, 2)) <= 45.0);
+                        if (!hasAnyNearbyPin) {
+                          String? matchedMissingCanonical;
+                          int bestDiff = 2;
+                          for (final entry in missingFromDbFuzzyToCanonical.entries) {
+                            if (entry.key.length != fuzzyOcr.length) continue;
+                            final diff = _charDiffCount(entry.key, fuzzyOcr);
+                            if (diff < bestDiff) {
+                              bestDiff = diff;
+                              matchedMissingCanonical = entry.value;
+                            }
+                          }
+                          if (matchedMissingCanonical != null) {
+                            final normMatched = IdUtils.normalizeRaw(matchedMissingCanonical).toLowerCase();
+                            final alreadyAdded = workingPins.any((p) =>
+                                IdUtils.normalizeRaw(p.rawId).toLowerCase() == normMatched);
+                            if (!alreadyAdded) {
+                              workingPins.add(
+                                LampPin(
+                                  pdfName: pdfName,
+                                  pageIndex: pageIdx,
+                                  rawId: matchedMissingCanonical,
+                                  currentId: '',
+                                  x0: x0 - 2.0,
+                                  y0: y0 - 2.0,
+                                  x1: x1 + 2.0,
+                                  y1: y1 + 2.0,
+                                  pageWidth: pW,
+                                  pageHeight: pH,
+                                  isManualPin: false,
+                                ),
+                              );
+                              calibratedPinIndices.add(workingPins.length - 1);
+                              hitsInTile++;
+                            }
+                          }
+                        }
+                      }
 }
 }
 }
