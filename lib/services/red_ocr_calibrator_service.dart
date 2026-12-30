@@ -176,14 +176,19 @@ class RedOcrCalibratorService {
         if (IdUtils.normalizeRaw(pin.rawId).isNotEmpty) IdUtils.normalizeRaw(pin.rawId).toLowerCase(),
     };
 
-    // Tylko te numery z bazy, których w ogóle nie ma jeszcze na żadnym planie (np. 00-15-1ec2-0011)
-    final Map<String, String> missingFromDbFuzzyToCanonical = {};
+    // Zliczamy ile razy dany numer występuje w bazie (arkuszu) vs na planach PDF,
+    // aby dopuszczać również brakujące drugie wystąpienia prawdziwych duplikatów (np. klatka K-1).
+    final Map<String, int> dbCountByNorm = {};
+    final Map<String, String> canonicalByFuzzy = {};
     for (final k in knownIds) {
       final normLower = IdUtils.normalizeRaw(k).toLowerCase();
-      if (normLower.length >= 8 && !alreadyIndexedNormIds.contains(normLower)) {
-        missingFromDbFuzzyToCanonical[_normalizeForFuzzy(k)] = k.trim().toUpperCase();
+      if (normLower.length >= 8) {
+        dbCountByNorm[normLower] = (dbCountByNorm[normLower] ?? 0) + 1;
+        canonicalByFuzzy[_normalizeForFuzzy(k)] = k.trim().toUpperCase();
       }
     }
+    // Słownik wszystkich numerów z bazy (100% zgodna końcówka), aby uzupełnić również drugi rzut na innym planie
+    final Map<String, String> missingFromDbFuzzyToCanonical = Map<String, String>.from(canonicalByFuzzy);
     int totalCalibratedOrAdded = 0;
     int processedPlans = 0;
     final Map<String, List<LampPin>> resultByPdf = {};
@@ -372,9 +377,16 @@ class RedOcrCalibratorService {
                           }
                           if (matchedMissingCanonical != null) {
                             final normMatched = IdUtils.normalizeRaw(matchedMissingCanonical).toLowerCase();
-                            final alreadyAdded = workingPins.any((p) =>
-                                IdUtils.normalizeRaw(p.rawId).toLowerCase() == normMatched);
-                            if (!alreadyAdded) {
+                            // Prawdziwy duplikat (np. klatka K-1) stoi w innym miejscu (> 120 pt) i ma wolny limit w bazie
+                            final currentCount = workingPins
+                                .where((p) => IdUtils.normalizeRaw(p.rawId).toLowerCase() == normMatched)
+                                .length;
+                            final allowedCount = max(1, dbCountByNorm[normMatched] ?? 1);
+                            final tooCloseToSameId = workingPins.any((p) =>
+                                p.pageIndex == pageIdx &&
+                                IdUtils.normalizeRaw(p.rawId).toLowerCase() == normMatched &&
+                                sqrt(pow(p.centerX - ocrCx, 2) + pow(p.centerY - ocrCy, 2)) <= 120.0);
+                            if (currentCount < allowedCount && !tooCloseToSameId) {
                               workingPins.add(
                                 LampPin(
                                   pdfName: pdfName,

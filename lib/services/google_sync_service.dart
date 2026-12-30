@@ -2481,10 +2481,12 @@ class GoogleSyncService {
       final rowPlanPrefix = rowPlanRaw.isNotEmpty
           ? IdUtils.extractPlanPrefix(rowPlanRaw).toUpperCase()
           : '';
-      final chosenCoord = rowPlanPrefix.isNotEmpty
-          ? (matchedCoords.where((c) => c.toUpperCase().startsWith('$rowPlanPrefix:')).firstOrNull ??
-              matchedCoords.first)
-          : matchedCoords.first;
+      final matchingForPlan = rowPlanPrefix.isNotEmpty
+          ? matchedCoords.where((c) => c.toUpperCase().startsWith('$rowPlanPrefix:')).toList()
+          : matchedCoords;
+      final chosenCoord = matchingForPlan.isNotEmpty
+          ? matchingForPlan.removeAt(0)
+          : matchedCoords.removeAt(0);
 
       final existingCell = _cellStr(row, cols.pdfCoords);
       final bool isSafeToOverwrite =
