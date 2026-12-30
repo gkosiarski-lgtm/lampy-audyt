@@ -2473,19 +2473,28 @@ class GoogleSyncService {
     final normAct = _isValidNewActualId(actVal) ? IdUtils.normalizeRaw(actVal).toLowerCase() : '';
     final normOld = oldVal.isNotEmpty ? IdUtils.normalizeRaw(oldVal).toLowerCase() : '';
 
-    final matchedCoords = (normAct.isNotEmpty ? ocrCoordsByNormId[normAct] : null) ??
-        (normOld.isNotEmpty ? ocrCoordsByNormId[normOld] : null);
-    if (matchedCoords == null || matchedCoords.isEmpty) continue;
+    final matchedCoords = (normOld.isNotEmpty ? ocrCoordsByNormId[normOld] : null) ??
+          (normAct.isNotEmpty ? ocrCoordsByNormId[normAct] : null);
+      if (matchedCoords == null || matchedCoords.isEmpty) continue;
 
-    final existingCell = _cellStr(row, cols.pdfCoords);
-    final bool isSafeToOverwrite =
-        existingCell.isEmpty || existingCell.toUpperCase().startsWith('OCR:');
-    if (!isSafeToOverwrite) {
-      skippedManualCount++;
-      continue;
-    }
+      final rowPlanRaw = cols.drawingName != -1 ? _cellStr(row, cols.drawingName) : '';
+      final rowPlanPrefix = rowPlanRaw.isNotEmpty
+          ? IdUtils.extractPlanPrefix(rowPlanRaw).toUpperCase()
+          : '';
+      final chosenCoord = rowPlanPrefix.isNotEmpty
+          ? (matchedCoords.where((c) => c.toUpperCase().startsWith('$rowPlanPrefix:')).firstOrNull ??
+              matchedCoords.first)
+          : matchedCoords.first;
 
-    final newCellValue = 'OCR:${matchedCoords.join(';')}';
+      final existingCell = _cellStr(row, cols.pdfCoords);
+      final bool isSafeToOverwrite =
+          existingCell.isEmpty || existingCell.toUpperCase().startsWith('OCR:');
+      if (!isSafeToOverwrite) {
+        skippedManualCount++;
+        continue;
+      }
+
+      final newCellValue = 'OCR:$chosenCoord';
     if (existingCell != newCellValue) {
       _queueCellUpdate(updates, sheetTitle, cols.pdfCoords, r, newCellValue);
       updatedCount++;

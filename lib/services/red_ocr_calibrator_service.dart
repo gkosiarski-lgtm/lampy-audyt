@@ -318,13 +318,13 @@ class RedOcrCalibratorService {
                         final wp = workingPins[i];
                         if (wp.pageIndex != pageIdx) continue;
                         final dist = sqrt(pow(wp.centerX - ocrCx, 2) + pow(wp.centerY - ocrCy, 2));
-                        if (dist > 140.0) continue;
+                        if (dist > 85.0) continue;
 
                         final fuzzyPin = _normalizeForFuzzy(wp.rawId);
                         final bool exactOrContains =
                             fuzzyPin == fuzzyOcr || fuzzyPin.contains(fuzzyOcr) || fuzzyOcr.contains(fuzzyPin);
                         final int diff = _charDiffCount(fuzzyPin, fuzzyOcr);
-                        if (!exactOrContains && diff > 3) continue;
+                        if (!exactOrContains && diff > 1) continue;
 
                         final double score = dist + (exactOrContains ? 0.0 : diff * 25.0);
                         if (score < bestScore) {
@@ -361,7 +361,7 @@ class RedOcrCalibratorService {
                             sqrt(pow(p.centerX - ocrCx, 2) + pow(p.centerY - ocrCy, 2)) <= 45.0);
                         if (!hasAnyNearbyPin) {
                           String? matchedMissingCanonical;
-                          int bestDiff = 2;
+                          int bestDiff = 1;
                           for (final entry in missingFromDbFuzzyToCanonical.entries) {
                             if (entry.key.length != fuzzyOcr.length) continue;
                             final diff = _charDiffCount(entry.key, fuzzyOcr);
