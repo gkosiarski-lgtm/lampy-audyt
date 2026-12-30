@@ -1075,6 +1075,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           label: const Text('Kopiuj pełny log z pliku (Raport Sheets ↔ PDF)'),
                         ),
                       ),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: () async {
+                            final docsDir = await getApplicationDocumentsDirectory();
+                            final logFile = File(p.join(docsDir.path, 'audyt_diagnostyka.log'));
+                            final String txt;
+                            if (logFile.existsSync()) {
+                              txt = await logFile.readAsString();
+                            } else if (_ocrLiveLogs.isNotEmpty) {
+                              txt = _ocrLiveLogs.join('\n');
+                            } else {
+                              txt = '';
+                            }
+                            if (txt.isEmpty) {
+                              if (!mounted) return;
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('Brak zapisanego logu diagnostycznego. Uruchom najpierw skanowanie OCR.')),
+                              );
+                              return;
+                            }
+                            await Clipboard.setData(ClipboardData(text: txt));
+                            if (!mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Skopiowano pełny log diagnostyczny (${txt.length} znaków) do schowka!')),
+                            );
+                          },
+                          icon: const Icon(Icons.copy_all),
+                          label: const Text('Kopiuj pełny log z pliku (Raport Sheets ↔ PDF)'),
+                        ),
+                      ),
 
                       SwitchListTile(
                         contentPadding: EdgeInsets.zero,
