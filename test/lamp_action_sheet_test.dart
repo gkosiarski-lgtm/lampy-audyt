@@ -192,7 +192,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Zrób zdjęcie (zamockowany ImagePicker; rzeczywiste File.copy wymaga runAsync w FakeAsync)
+      // Nowe zdjęcie baterii (zamockowany ImagePicker; rzeczywiste File.copy wymaga runAsync w FakeAsync)
       await tester.ensureVisible(find.text('Zrób zdjęcie'));
       await tester.tap(find.text('Zrób zdjęcie'));
       await tester.runAsync(() async {
