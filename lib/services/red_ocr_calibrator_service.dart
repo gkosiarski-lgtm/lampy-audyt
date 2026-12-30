@@ -147,8 +147,16 @@ class RedOcrCalibratorService {
       String msg,
     ) {
       fullLogBuffer.writeln(msg);
-      emitLog(planIdx, totalPlans, planName, curTile, totTiles, msg,
-        );
+      onProgress(
+        OcrCalibrationProgress(
+          currentPlanIndex: planIdx,
+          totalPlans: totalPlans,
+          currentPlanName: planName,
+          currentTile: curTile,
+          totalTiles: totTiles,
+          logLine: msg,
+        ),
+      );
     }
 
     emitLog(0, plans.length, '', 0, 1, '=== START DIAGNOSTYKI I KALIBRACJI OCR (${DateTime.now().toIso8601String()}) ===');
