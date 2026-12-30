@@ -436,7 +436,7 @@ final bool isCalibrated = calibratedPinIndices.contains(i);
 final int dupIdx = deduplicatedPins.indexWhere((existing) =>
 existing.pageIndex == p.pageIndex &&
 IdUtils.normalizeRaw(existing.rawId).toLowerCase() == normP &&
-sqrt(pow(existing.centerX - p.centerX, 2) + pow(existing.centerY - p.centerY, 2)) <= 30.0);
+sqrt(pow(existing.centerX - p.centerX, 2) + pow(existing.centerY - p.centerY, 2)) <= 45.0);
 if (dupIdx == -1) {
 deduplicatedPins.add(p);
 } else if (isCalibrated) {

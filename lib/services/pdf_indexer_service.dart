@@ -428,6 +428,7 @@ class PdfIndexerService {
         }
 
         if (matchedCanonical == null) {
+          if (knownNormSet.isNotEmpty) continue;
           if (rawTxt.toUpperCase().contains('HUB')) continue;
           final match = maskRegex.firstMatch(rawTxt);
           if (match == null) continue;
@@ -815,7 +816,16 @@ class PdfIndexerService {
         }
       }
     }
-        final mergedExtracted = <LampPin>[...extractedPins, ...synthesizedVerticalPins];
+        final knownSetLower = {
+      for (final k in knownIds)
+        if (IdUtils.normalizeRaw(k).isNotEmpty) IdUtils.normalizeRaw(k).toLowerCase(),
+    };
+    final validSynthesized = synthesizedVerticalPins.where((p) {
+      final norm = IdUtils.normalizeRaw(p.rawId).toLowerCase();
+      if (norm.length > 14) return false;
+      return knownSetLower.isEmpty || knownSetLower.contains(norm);
+    }).toList();
+    final mergedExtracted = <LampPin>[...extractedPins, ...validSynthesized];
     final counts = <String, int>{};
     for (final pin in mergedExtracted) {
       final key = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
@@ -831,6 +841,7 @@ class PdfIndexerService {
       final count = counts[key] ?? 0;
       if (count > 10 && key.contains('y3')) return false;
       if (count > 20) return false;
+      if (knownSetLower.isNotEmpty && !knownSetLower.contains(key)) return false;
       return true;
     }).toList();
 
