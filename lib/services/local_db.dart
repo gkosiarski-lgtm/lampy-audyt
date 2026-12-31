@@ -335,12 +335,26 @@ class LocalDb {
     }
     for (final s in (await getAllStatusesMap()).values) {
       for (final pt in GoogleSyncService.parseAllPdfCoords(s.coordsRaw)) {
-        final exists = manual.any((p) =>
+        final normBase = IdUtils.normalizeRaw(s.baseId).toLowerCase();
+        final normAct = IdUtils.normalizeRaw(s.actualId).toLowerCase();
+        final existsInManual = manual.any((p) =>
             p.idl.trim() == s.idl.trim() &&
-            (s.idl.trim().isNotEmpty || IdUtils.normalizeRaw(p.rawId) == IdUtils.normalizeRaw(s.baseId)) &&
-            sqrt(pow(p.centerX - pt.x, 2) + pow(p.centerY - pt.y, 2)) < 10.0 &&
+            (s.idl.trim().isNotEmpty || IdUtils.normalizeRaw(p.rawId).toLowerCase() == normBase) &&
+            sqrt(pow(p.centerX - pt.x, 2) + pow(p.centerY - pt.y, 2)) <= 25.0 &&
             plans.values.any((q) => q.pdfName == p.pdfName));
-        if (exists) continue;
+        if (existsInManual) continue;
+        final existsInAuto = autoPins.any((a) {
+          if (pt.planPrefix.isNotEmpty && IdUtils.extractPlanPrefix(a.pdfName) != pt.planPrefix) {
+            return false;
+          }
+          if (sqrt(pow(a.centerX - pt.x, 2) + pow(a.centerY - pt.y, 2)) > 25.0) return false;
+          if (s.idl.trim().isNotEmpty && a.idl.trim() == s.idl.trim()) return true;
+          final aRaw = IdUtils.normalizeRaw(a.rawId).toLowerCase();
+          final aCur = IdUtils.normalizeRaw(a.currentId).toLowerCase();
+          return (normBase.isNotEmpty && (aRaw == normBase || aCur == normBase)) ||
+              (normAct.isNotEmpty && (aRaw == normAct || aCur == normAct));
+        });
+        if (existsInAuto) continue;
         bool fits(LampPin q) =>
             pt.planPrefix.isEmpty || IdUtils.extractPlanPrefix(q.pdfName) == pt.planPrefix;
         final candidates = plans.values.where(fits).toList();

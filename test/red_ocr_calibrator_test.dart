@@ -1,10 +1,18 @@
 import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:lampy_audyt/models/lamp_record.dart';
 import 'package:lampy_audyt/services/id_utils.dart';
+import 'package:lampy_audyt/services/local_db.dart';
 import 'package:lampy_audyt/services/red_ocr_calibrator_service.dart';
+import 'test_mocks.dart';
 
 void main() {
+  final env = AuditTestEnv();
+
+  setUp(() async => await env.setUp());
+  tearDown(() async => await env.tearDown());
+
   test('matchOcrTextToLampId poprawia pomylki OCR (O->0, I->1, S->5, B->8)', () {
     final known = ['00-15-1808-0247', '00-15-1EC2-0011', '00-15-5800-1234'];
     final normMap = {for (final k in known) IdUtils.normalizeRaw(k): k};
@@ -48,5 +56,35 @@ void main() {
     expect(RedOcrCalibratorService.charDiffCountForTest('001518080247', '001518080247'), 0);
     expect(RedOcrCalibratorService.charDiffCountForTest('001518080247', '001518080248'), 1);
     expect(RedOcrCalibratorService.charDiffCountForTest('001518080247', '0015'), 99);
+  });
+
+  test('ensurePinsFromStatuses nie dubluje istniejacych pinow OCR/wektorowych', () async {
+    final db = LocalDb.instance;
+    await db.replacePinsForPdf('E-01.pdf', [
+      LampPin(
+        pdfName: 'E-01.pdf',
+        pageIndex: 0,
+        rawId: '00-15-17CB-0062',
+        currentId: '',
+        x0: 430,
+        y0: 150,
+        x1: 458,
+        y1: 160,
+        pageWidth: 2000,
+        pageHeight: 1500,
+        isManualPin: false,
+      ),
+    ]);
+    await db.upsertStatus(
+      LampStatus(
+        idl: '00062',
+        baseId: '00-15-17CB-0062',
+        coordsRaw: 'OCR:E01:444,155',
+        pdfName: 'E-01.pdf',
+      ),
+    );
+    await db.ensurePinsFromStatuses();
+    final pins = (await db.getAllPins()).where((p) => p.rawId == '00-15-17CB-0062').toList();
+    expect(pins.length, 1);
   });
 }
