@@ -2465,6 +2465,20 @@ class GoogleSyncService {
   int updatedCount = 0;
   int skippedManualCount = 0;
 
+  // Liczymy ile wierszy w arkuszu przypada na dany znormalizowany numer ID
+  final Map<String, int> remainingSheetRowsByNormId = {};
+  for (int r = 1; r < rows.length; r++) {
+    final row = rows[r];
+    final oldVal = cols.oldNumber != -1 ? _cellStr(row, cols.oldNumber) : '';
+    final actVal = cols.actualNumber != -1 ? _cellStr(row, cols.actualNumber) : '';
+    final normAct = _isValidNewActualId(actVal) ? IdUtils.normalizeRaw(actVal).toLowerCase() : '';
+    final normOld = oldVal.isNotEmpty ? IdUtils.normalizeRaw(oldVal).toLowerCase() : '';
+    final key = normOld.isNotEmpty ? normOld : normAct;
+    if (key.isNotEmpty) {
+      remainingSheetRowsByNormId[key] = (remainingSheetRowsByNormId[key] ?? 0) + 1;
+    }
+  }
+
   for (int r = 1; r < rows.length; r++) {
     final row = rows[r];
     final oldVal = cols.oldNumber != -1 ? _cellStr(row, cols.oldNumber) : '';
@@ -2472,11 +2486,26 @@ class GoogleSyncService {
 
     final normAct = _isValidNewActualId(actVal) ? IdUtils.normalizeRaw(actVal).toLowerCase() : '';
     final normOld = oldVal.isNotEmpty ? IdUtils.normalizeRaw(oldVal).toLowerCase() : '';
+    final idKey = normOld.isNotEmpty ? normOld : normAct;
+    final int remRows = idKey.isNotEmpty ? (remainingSheetRowsByNormId[idKey] ?? 1) : 1;
+    if (idKey.isNotEmpty && remRows > 0) {
+      remainingSheetRowsByNormId[idKey] = remRows - 1;
+    }
 
     final matchedCoords = (normOld.isNotEmpty ? ocrCoordsByNormId[normOld] : null) ??
-          (normAct.isNotEmpty ? ocrCoordsByNormId[normAct] : null);
-      if (matchedCoords == null || matchedCoords.isEmpty) continue;
+        (normAct.isNotEmpty ? ocrCoordsByNormId[normAct] : null);
+    if (matchedCoords == null || matchedCoords.isEmpty) continue;
 
+    final String chosenCoordStr;
+    if (remRows <= 1 && matchedCoords.length > 1) {
+      // 1 wiersz w arkuszu, ale wiele punktow na planach (duplikat rzutu, np. klatka K-1) -> spinamy srednikiem
+      final uniqueOrdered = <String>[];
+      for (final c in matchedCoords) {
+        if (!uniqueOrdered.contains(c)) uniqueOrdered.add(c);
+      }
+      chosenCoordStr = uniqueOrdered.join(';');
+      matchedCoords.clear();
+    } else {
       final rowPlanRaw = cols.drawingName != -1 ? _cellStr(row, cols.drawingName) : '';
       final rowPlanPrefix = rowPlanRaw.isNotEmpty
           ? IdUtils.extractPlanPrefix(rowPlanRaw).toUpperCase()
@@ -2484,19 +2513,22 @@ class GoogleSyncService {
       final matchingForPlan = rowPlanPrefix.isNotEmpty
           ? matchedCoords.where((c) => c.toUpperCase().startsWith('$rowPlanPrefix:')).toList()
           : matchedCoords;
-      final chosenCoord = matchingForPlan.isNotEmpty
+      final single = matchingForPlan.isNotEmpty
           ? matchingForPlan.removeAt(0)
           : matchedCoords.removeAt(0);
+      matchedCoords.remove(single);
+      chosenCoordStr = single;
+    }
 
-      final existingCell = _cellStr(row, cols.pdfCoords);
-      final bool isSafeToOverwrite =
-          existingCell.isEmpty || existingCell.toUpperCase().startsWith('OCR:');
-      if (!isSafeToOverwrite) {
-        skippedManualCount++;
-        continue;
-      }
+    final existingCell = _cellStr(row, cols.pdfCoords);
+    final bool isSafeToOverwrite =
+        existingCell.isEmpty || existingCell.toUpperCase().startsWith('OCR:');
+    if (!isSafeToOverwrite) {
+      skippedManualCount++;
+      continue;
+    }
 
-      final newCellValue = 'OCR:$chosenCoord';
+    final newCellValue = 'OCR:$chosenCoordStr';
     if (existingCell != newCellValue) {
       _queueCellUpdate(updates, sheetTitle, cols.pdfCoords, r, newCellValue);
       updatedCount++;

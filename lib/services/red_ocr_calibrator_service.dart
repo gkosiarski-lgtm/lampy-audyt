@@ -436,7 +436,7 @@ final bool isCalibrated = calibratedPinIndices.contains(i);
 final int dupIdx = deduplicatedPins.indexWhere((existing) =>
 existing.pageIndex == p.pageIndex &&
 IdUtils.normalizeRaw(existing.rawId).toLowerCase() == normP &&
-sqrt(pow(existing.centerX - p.centerX, 2) + pow(existing.centerY - p.centerY, 2)) <= 45.0);
+sqrt(pow(existing.centerX - p.centerX, 2) + pow(existing.centerY - p.centerY, 2)) <= 115.0);
 if (dupIdx == -1) {
 deduplicatedPins.add(p);
 } else if (isCalibrated) {
@@ -492,6 +492,45 @@ final StringBuffer reportBuf = StringBuffer();
         reportBuf.writeln('[NADMIAR NA PDF - BRAK W ARKUSZU] Plan=${pin.pdfName} | Numer=${pin.rawId} | Pos=(${pin.centerX.round()},${pin.centerY.round()})');
       }
     }
+    // Sekcja diagnostyczna duplikatow (1 wiersz w arkuszu vs wiele wierszy w arkuszu)
+    reportBuf.writeln('\n=== RAPORT DUPLIKATOW (KLATKI SCHODOWE I WIELE WYSTAPIEN) ===');
+    final Map<String, List<LampPin>> pinsByNormId = {};
+    for (final pin in allFinalPins) {
+      final r = IdUtils.normalizeRaw(pin.rawId).toLowerCase();
+      final c = IdUtils.normalizeRaw(pin.currentId).toLowerCase();
+      final key = r.isNotEmpty ? r : c;
+      if (key.isNotEmpty) {
+        pinsByNormId.putIfAbsent(key, () => []).add(pin);
+      }
+    }
+    final Map<String, int> sheetRowCountByNormId = {};
+    for (final st in allStatuses.values) {
+      final b = IdUtils.normalizeRaw(st.baseId).toLowerCase();
+      final a = IdUtils.normalizeRaw(st.actualId).toLowerCase();
+      final key = b.isNotEmpty ? b : a;
+      if (key.isNotEmpty) {
+        sheetRowCountByNormId[key] = (sheetRowCountByNormId[key] ?? 0) + 1;
+      }
+    }
+    int duplikatyRzutuCount = 0;
+    int osobneOprawyDupCount = 0;
+    for (final entry in pinsByNormId.entries) {
+      if (entry.value.length <= 1) continue;
+      final sheetRows = sheetRowCountByNormId[entry.key] ?? 0;
+      final coordsList = entry.value
+          .map((p) => '${IdUtils.extractPlanPrefix(p.pdfName)}:${p.centerX.round()},${p.centerY.round()}')
+          .join(';');
+      final sampleId = entry.value.first.rawId;
+      if (sheetRows <= 1) {
+        duplikatyRzutuCount++;
+        reportBuf.writeln('[DUPLIKAT RZUTU (1 wiersz w arkuszu -> ${entry.value.length} pkt)] ID=$sampleId | Punkty=$coordsList');
+      } else {
+        osobneOprawyDupCount++;
+        reportBuf.writeln('[OSOBNE OPRAWY ($sheetRows wierszy w arkuszu -> ${entry.value.length} pkt)] ID=$sampleId | Punkty=$coordsList');
+      }
+    }
+    reportBuf.writeln('=== PODSUMOWANIE DUPLIKATOW: Duplikaty rzutu (klatki)=$duplikatyRzutuCount | Osobne oprawy o tym samym ID=$osobneOprawyDupCount ===');
+
     reportBuf.writeln('=== PODSUMOWANIE: Wierszy w bazie=${allStatuses.length} | Pinow na planach=${allFinalPins.length} | Brak na PDF=$missingOnPdfCount | Nadmiar na PDF=$extraOnPdfCount ===');
     try { await diagLogFile.writeAsString(reportBuf.toString(), flush: true); await GoogleSyncService.uploadDiagnosticLogToDrive(diagLogFile); } catch (_) {}
 
