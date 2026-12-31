@@ -1961,7 +1961,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
         _buildPinnedHeader(topInset),
         Flexible(
           child: SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(16, 10, 16, 16 + bottomInset),
+            padding: EdgeInsets.fromLTRB(16, 10, 16, 16 + bottomInset + mediaQuery.viewPadding.bottom + 64),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,

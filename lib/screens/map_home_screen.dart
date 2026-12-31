@@ -689,6 +689,33 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         : formattedId;
 
     allMatches = _dedupPinsForConflict(allMatches);
+    if (allMatches.length == 1) {
+      final onlyPin = allMatches.first;
+      final fullPinId = onlyPin.currentId.trim().isNotEmpty && onlyPin.currentId.trim().toLowerCase() != 'brak'
+          ? onlyPin.currentId.trim()
+          : onlyPin.rawId.trim();
+      if (_selectedPdf != onlyPin.pdfName || _selectedPage != onlyPin.pageIndex) {
+        setState(() {
+          _selectedPdf = onlyPin.pdfName;
+          _selectedPage = onlyPin.pageIndex;
+        });
+        await _loadPdfPageData(onlyPin.pdfName, onlyPin.pageIndex);
+      }
+      if (!mounted) return;
+      setState(() {
+        _lastHighlightedPinId = onlyPin.id;
+        _lastHighlightedId = fullPinId;
+        _pendingVerifyPin = openSheetAfter ? null : onlyPin;
+        _pendingVerifyScannedId = fullPinId;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _zoomToPin(onlyPin);
+      });
+      if (openSheetAfter) {
+        await _openLampSheet(onlyPin, scannedIdOverride: fullPinId);
+      }
+      return;
+    }
     if (!openSheetAfter && allMatches.length > 1) {
       final sheetCount = normClean.length >= 10
           ? await GoogleSyncService.getSheetRowCountForId(formattedId)
@@ -1872,6 +1899,15 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
               (p.currentId.trim().isNotEmpty && IdUtils.normalizeRaw(p.currentId) == number))
           .toList();
     }
+    final List<LampPin> uniqueSpots = [];
+    for (final f in fields) {
+      final bool sameSpot = uniqueSpots.any((u) =>
+          u.pdfName.toLowerCase() == f.pdfName.toLowerCase() &&
+          u.pageIndex == f.pageIndex &&
+          pinDistance(u, f) <= 25.0);
+      if (!sameSpot) uniqueSpots.add(f);
+    }
+    fields = uniqueSpots;
     if (fields.length < 2 || !mounted) return false;
 
     final allStatuses = (await LocalDb.instance.getAllStatusesMap()).values;

@@ -990,11 +990,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           spacing: 8,
                           runSpacing: 8,
                           children: [
-                            FilledButton.icon(
-                              onPressed: _busy ? null : () => _runRedOcrCalibration(),
-                              icon: const Icon(Icons.document_scanner_outlined, size: 18),
-                              label: const Text('Skanuj wszystkie plany (OCR)'),
-                            ),
+                            if ((userEmail ?? '').trim().toLowerCase() == 'gkosiarski@gmail.com')
+                              FilledButton.icon(
+                                onPressed: _busy ? null : () => _runRedOcrCalibration(),
+                                icon: const Icon(Icons.document_scanner_outlined, size: 18),
+                                label: const Text('Skanuj wszystkie plany (OCR)'),
+                              ),
                             if (_ocrRunning)
                               OutlinedButton.icon(
                                 onPressed: () => setState(() => _ocrCancelRequested = true),
