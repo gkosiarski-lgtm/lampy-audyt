@@ -443,8 +443,20 @@ deduplicatedPins.add(p);
 deduplicatedPins[dupIdx] = p;
 }
 }
-await LocalDb.instance.replacePinsForPdf(pdfName, deduplicatedPins);
-resultByPdf[pdfName] = deduplicatedPins;
+// Odsiewamy punkty-widma blokow CAD (np. E02:1430,300, E03:1389,1581, E01:549,951), gdzie >2 rozne oprawy leza w promieniu <=18pt
+        final Map<String, Set<String>> idsPerSpot = {};
+        for (final dp in deduplicatedPins) {
+          final normDp = IdUtils.normalizeRaw(dp.rawId).toLowerCase();
+          if (normDp.isEmpty) continue;
+          final sKey = '${dp.pageIndex}|${(dp.centerX / 18.0).round()}|${(dp.centerY / 18.0).round()}';
+          idsPerSpot.putIfAbsent(sKey, () => <String>{}).add(normDp);
+        }
+        final cleanFinalPins = deduplicatedPins.where((dp) {
+          final sKey = '${dp.pageIndex}|${(dp.centerX / 18.0).round()}|${(dp.centerY / 18.0).round()}';
+          return (idsPerSpot[sKey]?.length ?? 0) <= 2;
+        }).toList();
+        await LocalDb.instance.replacePinsForPdf(pdfName, cleanFinalPins);
+        resultByPdf[pdfName] = cleanFinalPins;
 totalCalibratedOrAdded += calibratedPinIndices.length;
 processedPlans++;
 }
