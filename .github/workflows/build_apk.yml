@@ -141,6 +141,10 @@ jobs:
               if "signingConfigs.fixedRelease" not in txt and "release {" in txt:
                   txt = txt.replace("release {", "release {\n            signingConfig = signingConfigs.fixedRelease", 1)
 
+          if is_kts:
+              txt += '\nandroid.buildTypes.getByName("release") {\n    signingConfig = android.signingConfigs.getByName("fixedRelease")\n}\n'
+          else:
+              txt += '\nandroid.buildTypes.release.signingConfig = android.signingConfigs.fixedRelease\n'
           p.write_text(txt, encoding="utf-8")
           EOF
               if ! grep -q "fixedRelease" "$GRADLE_FILE"; then
