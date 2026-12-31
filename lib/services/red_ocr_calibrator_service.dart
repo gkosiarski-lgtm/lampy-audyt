@@ -471,6 +471,7 @@ await tileFile.delete();
 }
 final StringBuffer reportBuf = StringBuffer();
     reportBuf.writeln('=== RAPORT ZGODNOSCI: GOOGLE SHEETS <-> PLANY PDF (${DateTime.now().toIso8601String()}) ===');
+    await LocalDb.instance.ensurePinsFromStatuses();
     final allFinalPins = await LocalDb.instance.getAllPins();
     final allStatuses = await LocalDb.instance.getAllStatusesMap();
     final Set<String> pinNormIds = {};
