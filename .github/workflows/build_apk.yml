@@ -137,6 +137,7 @@ jobs:
                   r'\1signingConfigs.fixedRelease',
                   txt,
               )
+              txt = re.sub(r"signingConfig\s*=\s*signingConfigs\.[^\s\n]+", "signingConfig = signingConfigs.getByName(\"fixedRelease\")", txt) if is_kts else re.sub(r"signingConfig\s*=?\s*signingConfigs\.[^\s\n]+", "signingConfig signingConfigs.fixedRelease", txt)
               if "signingConfigs.fixedRelease" not in txt and "release {" in txt:
                   txt = txt.replace("release {", "release {\n            signingConfig = signingConfigs.fixedRelease", 1)
 
@@ -181,7 +182,14 @@ jobs:
       - name: Verify APK signature SHA1
         run: |
           echo "=== ODCISK ZBUDOWANEGO APK (ten SHA1 musi być w Google Cloud OAuth) ==="
-          keytool -printcert -jarfile build/app/outputs/flutter-apk/app-arm64-v8a-release.apk | grep -i -E "Owner:|SHA1:|SHA256:" || true
+          EXPECTED_SHA1=$(keytool -list -v -keystore android/app/signing.keystore -storepass android | grep -m1 "SHA1:" | sed 's/.*SHA1:[[:space:]]*//')
+          ACTUAL_SHA1=$(keytool -printcert -jarfile build/app/outputs/flutter-apk/app-arm64-v8a-release.apk | grep -m1 "SHA1:" | sed 's/.*SHA1:[[:space:]]*//')
+          echo "Oczekiwany SHA1 (z sekretu): $EXPECTED_SHA1"
+          echo "Faktyczny SHA1 (z APK):     $ACTUAL_SHA1"
+          if [ "$EXPECTED_SHA1" != "$ACTUAL_SHA1" ]; then
+            echo "BŁĄD KRYTYCZNY: APK nie został podpisany stałym kluczem z sekretu!"
+            exit 1
+          fi
 
       - name: Package versioned APK filename
         run: |
