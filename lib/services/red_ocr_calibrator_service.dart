@@ -49,6 +49,29 @@ class OcrCalibrationSummary {
 class RedOcrCalibratorService {
   RedOcrCalibratorService._();
 
+  @visibleForTesting
+  static Uint8List buildRedMaskPngBytes({
+    required int width,
+    required int height,
+    required Uint8List rgbaBytes,
+    required bool rotateClockwise90,
+  }) {
+    return _buildRedMaskPngInIsolate(
+      _IsolateTilePayload(
+        width: width,
+        height: height,
+        rgbaBytes: rgbaBytes,
+        rotateClockwise90: rotateClockwise90,
+      ),
+    );
+  }
+
+  @visibleForTesting
+  static String normalizeForFuzzyForTest(String raw) => _normalizeForFuzzy(raw);
+
+  @visibleForTesting
+  static int charDiffCountForTest(String a, String b) => _charDiffCount(a, b);
+
   static Uint8List _buildRedMaskPngInIsolate(_IsolateTilePayload payload) {
     final raw = img.Image.fromBytes(
       width: payload.width,
