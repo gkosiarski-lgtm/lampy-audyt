@@ -694,8 +694,18 @@ class PdfIndexerService {
 
       if (uniqueSearchIds.isNotEmpty) {
         final matchedItems = extractor.findText(uniqueSearchIds);
+        // Odsiewamy punkty-widma blokow CAD (np. 1430,300), gdzie findText wrzuca >2 rozne oprawy w ten sam punkt (<=15pt)
+        final Map<String, Set<String>> distinctIdsAtSpot = {};
+        for (final it in matchedItems) {
+          final normIt = IdUtils.normalizeRaw(it.text);
+          if (normIt.isEmpty) continue;
+          final spotKey = '${it.pageIndex}|${(it.bounds.center.dx / 15.0).round()}|${(it.bounds.center.dy / 15.0).round()}';
+          distinctIdsAtSpot.putIfAbsent(spotKey, () => <String>{}).add(normIt);
+        }
         for (final item in matchedItems) {
           final normMatched = IdUtils.normalizeRaw(item.text);
+          final spotKey = '${item.pageIndex}|${(item.bounds.center.dx / 15.0).round()}|${(item.bounds.center.dy / 15.0).round()}';
+          if ((distinctIdsAtSpot[spotKey]?.length ?? 0) > 2) continue;
           final canonical = normToCanonical[normMatched] ?? item.text.trim().toUpperCase();
           if (canonical.isEmpty) continue;
 
