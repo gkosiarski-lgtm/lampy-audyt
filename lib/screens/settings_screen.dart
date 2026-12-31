@@ -620,8 +620,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final count = await PdfIndexerService.indexPdfFile(
           storedFile.path,
           pdfName,
-          offsetX: ox,
-          offsetY: oy,
+          offsetX: 0.0,
+          offsetY: 0.0,
           lampMask: maskVal,
           knownIds: knownIds,
         );
@@ -687,8 +687,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final count = await PdfIndexerService.indexPdfFile(
           localPath,
           p.basename(pdfName),
-          offsetX: ox,
-          offsetY: oy,
+          offsetX: 0.0,
+          offsetY: 0.0,
           lampMask: maskVal,
           knownIds: knownIds,
         );
@@ -1129,7 +1129,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               keyboardType: const TextInputType.numberWithOptions(signed: true, decimal: true),
                               decoration: const InputDecoration(
                                 labelText: 'X =',
-                                hintText: '7',
+                                hintText: '0',
                                 isDense: true,
                                 border: OutlineInputBorder(),
                               ),
@@ -1142,7 +1142,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               keyboardType: const TextInputType.numberWithOptions(signed: true, decimal: true),
                               decoration: const InputDecoration(
                                 labelText: 'Y =',
-                                hintText: '-13',
+                                hintText: '5',
                                 isDense: true,
                                 border: OutlineInputBorder(),
                               ),

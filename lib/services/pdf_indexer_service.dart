@@ -139,8 +139,8 @@ List<_StreamTextHit> _extractPdfStreamHits(List<int> pdfBytes) {
 }
 
 class PdfIndexerService {
-  static const double defaultOffsetX = 7.0;
-  static const double defaultOffsetY = -13.0;
+  static const double defaultOffsetX = 0.0;
+  static const double defaultOffsetY = 5.0;
 
   static double _median(List<double> values) {
     if (values.isEmpty) return 0.0;
