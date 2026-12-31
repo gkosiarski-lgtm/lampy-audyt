@@ -748,12 +748,34 @@ class LocalDb {
 
   Future<List<LampPin>> getPinsForPage(String pdfName, int pageIndex) async {
     final db = await database;
+    final cleanTarget = pdfName.trim();
     final rows = await db.query(
       'lamp_pins',
-      where: 'pdf_name = ? AND page_index = ?',
-      whereArgs: [pdfName, pageIndex],
+      where: 'LOWER(pdf_name) = ? AND page_index = ?',
+      whereArgs: [cleanTarget.toLowerCase(), pageIndex],
     );
-    return rows.map((r) => LampPin.fromMap(r)).toList();
+    if (rows.isNotEmpty) {
+      return rows.map((r) => LampPin.fromMap(r)).toList();
+    }
+
+    final targetPrefix = IdUtils.extractPlanPrefix(cleanTarget);
+    if (targetPrefix.isEmpty) return const [];
+
+    final pageRows = await db.query(
+      'lamp_pins',
+      where: 'page_index = ?',
+      whereArgs: [pageIndex],
+    );
+    final byPdfName = <String, List<LampPin>>{};
+    for (final r in pageRows) {
+      final pin = LampPin.fromMap(r);
+      if (IdUtils.extractPlanPrefix(pin.pdfName) == targetPrefix) {
+        byPdfName.putIfAbsent(pin.pdfName, () => []).add(pin);
+      }
+    }
+    if (byPdfName.isEmpty) return const [];
+    final bestEntry = byPdfName.entries.reduce((a, b) => a.value.length >= b.value.length ? a : b);
+    return bestEntry.value;
   }
 
   Future<List<LampPin>> getAllPins() async {

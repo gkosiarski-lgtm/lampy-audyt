@@ -87,4 +87,24 @@ void main() {
     final pins = (await db.getAllPins()).where((p) => p.rawId == '00-15-17CB-0062').toList();
     expect(pins.length, 1);
   });
+  test('getPinsForPage zwraca piny po prefiksie planu E-01 nawet przy innej nazwie pliku PDF (np. z dopiskiem (2))', () async {
+    final db = LocalDb.instance;
+    await db.replacePinsForPdf('E-01_Instalacja - WSZYSTKIE ZMIANY (2).pdf', [
+      LampPin(
+        pdfName: 'E-01_Instalacja - WSZYSTKIE ZMIANY (2).pdf',
+        pageIndex: 0,
+        rawId: '00-15-17CB-0062',
+        currentId: '',
+        x0: 430,
+        y0: 150,
+        x1: 458,
+        y1: 160,
+        pageWidth: 2000,
+        pageHeight: 1500,
+      ),
+    ]);
+    final found = await db.getPinsForPage('E-01_Instalacja - WSZYSTKIE ZMIANY.pdf', 0);
+    expect(found.length, 1);
+    expect(found.first.rawId, '00-15-17CB-0062');
+  });
 }
