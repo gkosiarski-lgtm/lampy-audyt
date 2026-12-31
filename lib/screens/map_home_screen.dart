@@ -712,7 +712,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         if (mounted) _zoomToPin(onlyPin);
       });
       if (openSheetAfter) {
-        await _openLampSheet(onlyPin, scannedIdOverride: fullPinId);
+        await _openLampActionSheet(onlyPin, prefilledScannedId: fullPinId);
       }
       return;
     }
