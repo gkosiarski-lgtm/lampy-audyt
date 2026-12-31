@@ -195,23 +195,29 @@ class RedOcrCalibratorService {
         final plan = plans[pIdx];
         final pdfName = p.basename(plan.pdfName);
 
-        emitLog(pIdx + 1, plans.length, pdfName, 0, 1, 'Krok 1/2: Indeksowanie wektorowe planu $pdfName…',
+        final targetPrefix = IdUtils.extractPlanPrefix(pdfName);
+        List<LampPin> workingPins = (await LocalDb.instance.getAllPins()).where((pin) {
+          if (pin.isManualPin) return false;
+          if (pin.pdfName == pdfName) return true;
+          return targetPrefix.isNotEmpty && IdUtils.extractPlanPrefix(pin.pdfName) == targetPrefix;
+        }).toList();
+
+        if (workingPins.isEmpty) {
+          emitLog(pIdx + 1, plans.length, pdfName, 0, 1, 'Krok 1/2: Indeksowanie wektorowe planu $pdfName...');
+          await PdfIndexerService.indexPdfFile(
+            plan.filePath,
+            pdfName,
+            knownIds: knownIds,
+            lampMask: lampMask,
+            offsetX: 0.0,
+            offsetY: 0.0,
           );
-
-        // Krok 1: Zawsze świeży, pełny odczyt wektorowy z PDF (offset=0, zachowuje wszystkie duplikaty i klatki schodowe!)
-        await PdfIndexerService.indexPdfFile(
-          plan.filePath,
-          pdfName,
-          knownIds: knownIds,
-          lampMask: lampMask,
-          offsetX: 0.0,
-          offsetY: 0.0,
-        );
-        final List<LampPin> workingPins = (await LocalDb.instance.getAllPins())
-            .where((pin) => pin.pdfName == pdfName && !pin.isManualPin)
-            .toList();
-
-        // Zbiór wszystkich numerów już obecnych w wektorze na tym planie
+          workingPins = (await LocalDb.instance.getAllPins())
+              .where((pin) => pin.pdfName == pdfName && !pin.isManualPin)
+              .toList();
+        } else {
+          emitLog(pIdx + 1, plans.length, pdfName, 0, 1, 'Krok 1/2: Uzyto ${workingPins.length} juz zaindeksowanych pinow dla $pdfName (pominieto ponowna indeksacje).');
+        }
         final Set<String> vectorNormIdsOnPlan = {
           for (final pin in workingPins)
             if (IdUtils.normalizeRaw(pin.rawId).isNotEmpty) IdUtils.normalizeRaw(pin.rawId).toLowerCase(),
