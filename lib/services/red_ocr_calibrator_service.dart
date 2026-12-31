@@ -172,21 +172,28 @@ class RedOcrCalibratorService {
         final plan = plans[pIdx];
         final pdfName = p.basename(plan.pdfName);
 
-        emitLog(pIdx + 1, plans.length, pdfName, 0, 1, 'Krok 1/2: Indeksowanie wektorowe planu $pdfName…',
-          );
-
-        // Krok 1: Zawsze świeży, pełny odczyt wektorowy z PDF (offset=0, zachowuje wszystkie duplikaty i klatki schodowe!)
-        await PdfIndexerService.indexPdfFile(
-          plan.filePath,
-          pdfName,
-          knownIds: knownIds,
-          lampMask: lampMask,
-          offsetX: 0.0,
-          offsetY: 0.0,
-        );
-        final List<LampPin> workingPins = (await LocalDb.instance.getAllPins())
+        final existingAutoPins = (await LocalDb.instance.getAllPins())
             .where((pin) => pin.pdfName == pdfName && !pin.isManualPin)
             .toList();
+        final List<LampPin> workingPins;
+        if (existingAutoPins.isNotEmpty) {
+          emitLog(pIdx + 1, plans.length, pdfName, 0, 1,
+              'Krok 1/2: Pomijam ponowną indeksację planu $pdfName (w bazie: ${existingAutoPins.length} pinów)…');
+          workingPins = existingAutoPins;
+        } else {
+          emitLog(pIdx + 1, plans.length, pdfName, 0, 1, 'Krok 1/2: Indeksowanie wektorowe planu $pdfName…');
+          await PdfIndexerService.indexPdfFile(
+            plan.filePath,
+            pdfName,
+            knownIds: knownIds,
+            lampMask: lampMask,
+            offsetX: 0.0,
+            offsetY: 0.0,
+          );
+          workingPins = (await LocalDb.instance.getAllPins())
+              .where((pin) => pin.pdfName == pdfName && !pin.isManualPin)
+              .toList();
+        }
 
         // Zbiór wszystkich numerów już obecnych w wektorze na tym planie
         final Set<String> vectorNormIdsOnPlan = {

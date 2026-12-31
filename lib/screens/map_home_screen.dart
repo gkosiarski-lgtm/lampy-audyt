@@ -818,6 +818,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           _pendingVerifyPin = null;
           _deleteMode = false;
         });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Dotknij na planie miejsca oprawy $formattedId, a następnie zatwierdź na niebieskim pasku.')),
+        );
       } else if (choice == 'replace_old') {
         setState(() {
           _pendingRelocateBaseId = formattedId;
@@ -2655,6 +2658,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         highlightedPin != null ? _resolveStatusForPin(highlightedPin) : null;
 
     return Scaffold(
+      resizeToAvoidBottomInset: false,
       appBar: AppBar(
         title: Text('Audyt (${_pagePins.length})'),
         actions: [
