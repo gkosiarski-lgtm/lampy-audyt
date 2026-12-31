@@ -1831,16 +1831,24 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 ),
               ),
               const SizedBox(width: 10),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 115),
-                child: Text(
-                  widget.pin.pdfName,
-                  maxLines: 1,
-                  softWrap: false,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.end,
-                  style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
-                ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 115),
+                    child: Text(
+                      widget.pin.pdfName,
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.end,
+                      style: TextStyle(fontSize: 11, color: Colors.grey.shade700),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  _buildHeaderModelBadge(),
+                ],
               ),
             ],
           ),
@@ -2097,16 +2105,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                             visualDensity: VisualDensity.compact,
                             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
                           ),
-                          onPressed: () => _markDirty(() {
-                            _modelCtrl.text = _mapSuggestedModel;
-                            _isModelUnverified = false;
-                            if (_batCapCtrl.text.trim().isEmpty && _estimatedModelBattery.isNotEmpty) {
-                              _batCapCtrl.text = _estimatedModelBattery;
-                              if (_batTechCtrl.text.trim().isEmpty && _estimatedModelBattery == '8000mAh') {
-                                _batTechCtrl.text = 'NiMH';
-                              }
-                            }
-                          }),
+                          onPressed: _confirmSuggestedModel,
                           child: const Text('Użyj'),
                         ),
                       ],
@@ -2395,6 +2394,63 @@ class _LampActionSheetState extends State<LampActionSheet> {
     ),
     );
   }
+
+  void _confirmSuggestedModel() {
+    if (_mapSuggestedModel.trim().isEmpty) return;
+    _markDirty(() {
+      _modelCtrl.text = _mapSuggestedModel;
+      _isModelUnverified = false;
+      if (_batCapCtrl.text.trim().isEmpty && _estimatedModelBattery.isNotEmpty) {
+        _batCapCtrl.text = _estimatedModelBattery;
+        if (_batTechCtrl.text.trim().isEmpty && _estimatedModelBattery == '8000mAh') {
+          _batTechCtrl.text = 'NiMH';
+        }
+      }
+    });
+  }
+
+  ({String baseSymbol, String displayLabel}) _parseLegendSymbol(String rawText) {
+    final upper = rawText.trim().toUpperCase();
+    if (upper.isEmpty) return (baseSymbol: '', displayLabel: '');
+    final symMatch = RegExp(r'(?:^|[_\s\-\(])(Q1|Q2|Q5|Q6|R1|H1|H3|P2|P4|Y2|Y3|Y4)(?=$|[_\s\-\+\)])').firstMatch(upper);
+    final base = symMatch?.group(1) ?? '';
+    final hasU = RegExp(r'\+U\b').hasMatch(upper);
+    final hasHtr = RegExp(r'\+HTR20?\b').hasMatch(upper);
+    if (base.isEmpty) {
+      if (hasU && hasHtr) return (baseSymbol: '+U', displayLabel: '+U+HTR20');
+      if (hasU) return (baseSymbol: '+U', displayLabel: '+U');
+      if (hasHtr) return (baseSymbol: '+HTR20', displayLabel: '+HTR20');
+      return (baseSymbol: '', displayLabel: '');
+    }
+    final extras = <String>[if (hasU) '+U', if (hasHtr) '+HTR20'].join();
+    return (baseSymbol: base, displayLabel: '$base$extras');
+  }
+
+  Widget _buildHeaderModelBadge() {
+    final activeText = _modelCtrl.text.trim().isNotEmpty ? _modelCtrl.text.trim() : _mapSuggestedModel.trim();
+    final parsed = _parseLegendSymbol(activeText);
+    final bool isEmptyModel = parsed.displayLabel.isEmpty;
+    final bool showRedBorder = isEmptyModel || _isModelUnverified;
+    final bool canTapConfirm = !isEmptyModel && _isModelUnverified && _mapSuggestedModel.trim().isNotEmpty;
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: canTapConfirm ? _confirmSuggestedModel : null,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        constraints: const BoxConstraints(minWidth: 58, minHeight: 50),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: BoxDecoration(
+          color: isEmptyModel ? Colors.grey.shade100 : (showRedBorder ? Colors.red.shade50 : Colors.grey.shade100),
+          borderRadius: BorderRadius.circular(8),
+          border: showRedBorder ? Border.all(color: Colors.red.shade600, width: 1.5) : null,
+        ),
+        child: isEmptyModel
+            ? Column(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.help_outline, size: 22, color: Colors.grey.shade500), const SizedBox(height: 2), Text('?', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: Colors.grey.shade600))])
+            : Column(mainAxisSize: MainAxisSize.min, children: [SizedBox(width: 38, height: 22, child: CustomPaint(painter: _LegendSymbolPainter(parsed.baseSymbol))), const SizedBox(height: 2), Text(parsed.displayLabel, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: Colors.black87))]),
+      ),
+    );
+}
+
 }
 
 class _StrikeCrossPainter extends CustomPainter {
@@ -2424,4 +2480,34 @@ class _StrikeCrossPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _StrikeCrossPainter oldDelegate) => oldDelegate.color != color;
+
+
+}
+
+class _LegendSymbolPainter extends CustomPainter {
+  final String symbol;
+  const _LegendSymbolPainter(this.symbol);
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cx = size.width / 2; final cy = size.height / 2;
+    const magenta = Color(0xFFD900D9); const green = Color(0xFF10D850);
+    final fillMagenta = Paint()..color = magenta..style = PaintingStyle.fill;
+    final strokeMagenta = Paint()..color = magenta..style = PaintingStyle.stroke..strokeWidth = 1.6;
+    final arrowPaint = Paint()..color = Colors.black87..style = PaintingStyle.stroke..strokeWidth = 1.3..strokeCap = StrokeCap.round;
+    void drawArrowHead(Offset tip, Offset dir) { const len = 3.2; final perp = Offset(-dir.dy, dir.dx); canvas.drawLine(tip, tip - dir * len + perp * (len * 0.65), arrowPaint); canvas.drawLine(tip, tip - dir * len - perp * (len * 0.65), arrowPaint); }
+    switch (symbol) {
+      case 'Q1': case 'Q5': canvas.drawCircle(Offset(cx, cy), 6.2, fillMagenta); break;
+      case 'Q2': canvas.drawLine(Offset(cx - 15, cy), Offset(cx + 15, cy), arrowPaint); drawArrowHead(Offset(cx - 15, cy), const Offset(-1, 0)); drawArrowHead(Offset(cx + 15, cy), const Offset(1, 0)); canvas.drawCircle(Offset(cx, cy), 5.6, fillMagenta); break;
+      case 'Q6': canvas.drawLine(Offset(cx - 14, cy), Offset(cx + 14, cy), arrowPaint); canvas.drawLine(Offset(cx, cy - 10), Offset(cx, cy + 10), arrowPaint); drawArrowHead(Offset(cx - 14, cy), const Offset(-1, 0)); drawArrowHead(Offset(cx + 14, cy), const Offset(1, 0)); drawArrowHead(Offset(cx, cy - 10), const Offset(0, -1)); drawArrowHead(Offset(cx, cy + 10), const Offset(0, 1)); canvas.drawCircle(Offset(cx, cy), 5.2, fillMagenta); break;
+      case 'R1': canvas.drawArc(Rect.fromCircle(center: Offset(cx, cy), radius: 6.2), 0.55, 5.18, true, fillMagenta); break;
+      case 'H1': canvas.drawRect(Rect.fromCenter(center: Offset(cx, cy), width: 20, height: 11), strokeMagenta); canvas.drawLine(Offset(cx - 6.5, cy), Offset(cx + 6.5, cy), strokeMagenta); break;
+      case 'H3': canvas.drawRect(Rect.fromCenter(center: Offset(cx, cy), width: 20, height: 11), strokeMagenta); canvas.drawCircle(Offset(cx - 5, cy), 1.3, fillMagenta); canvas.drawCircle(Offset(cx, cy), 1.3, fillMagenta); canvas.drawCircle(Offset(cx + 5, cy), 1.3, fillMagenta); break;
+      case 'P2': canvas.drawRect(Rect.fromCenter(center: Offset(cx, cy), width: 20, height: 11), strokeMagenta); canvas.drawLine(Offset(cx - 10, cy), Offset(cx + 10, cy), strokeMagenta); break;
+      case 'P4': final path = Path()..moveTo(cx - 6.5, cy - 6)..lineTo(cx + 6.5, cy - 6)..lineTo(cx + 8.5, cy + 6)..lineTo(cx - 8.5, cy + 6)..close(); canvas.drawPath(path, strokeMagenta); canvas.drawLine(Offset(cx - 3, cy - 6), Offset(cx - 3.8, cy + 6), strokeMagenta); canvas.drawLine(Offset(cx, cy - 6), Offset(cx, cy + 6), strokeMagenta); canvas.drawLine(Offset(cx + 3, cy - 6), Offset(cx + 3.8, cy + 6), strokeMagenta); break;
+      case 'Y2': case 'Y3': case 'Y4': final fillGreen = Paint()..color = green..style = PaintingStyle.fill; final whitePaint = Paint()..color = Colors.white..style = PaintingStyle.fill; canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(cx, cy), width: 22, height: 13), const Radius.circular(1.5)), fillGreen); canvas.drawRect(Rect.fromLTWH(cx - 4, cy - 4.5, 8, 9), whitePaint); if (symbol == 'Y2' || symbol == 'Y4') { canvas.drawLine(Offset(cx - 15, cy), Offset(cx - 11.5, cy), arrowPaint); drawArrowHead(Offset(cx - 15, cy), const Offset(-1, 0)); } if (symbol == 'Y3' || symbol == 'Y4') { canvas.drawLine(Offset(cx + 11.5, cy), Offset(cx + 15, cy), arrowPaint); drawArrowHead(Offset(cx + 15, cy), const Offset(1, 0)); } break;
+      default: canvas.drawLine(Offset(cx - 5, cy), Offset(cx + 5, cy), strokeMagenta); canvas.drawLine(Offset(cx, cy - 5), Offset(cx, cy + 5), strokeMagenta); break;
+    }
+  }
+  @override
+  bool shouldRepaint(covariant _LegendSymbolPainter oldDelegate) => oldDelegate.symbol != symbol;
 }
