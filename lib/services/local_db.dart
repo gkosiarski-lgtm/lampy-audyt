@@ -319,13 +319,13 @@ class LocalDb {
       final normMCur = IdUtils.normalizeRaw(m.currentId).toLowerCase();
       final bool overlapsAuto = autoPins.any((a) {
         if (a.pdfName.toLowerCase() != m.pdfName.toLowerCase() || a.pageIndex != m.pageIndex) return false;
-        if (sqrt(pow(a.centerX - m.centerX, 2) + pow(a.centerY - m.centerY, 2)) > 25.0) return false;
+        if (sqrt(pow(a.centerX - m.centerX, 2) + pow(a.centerY - m.centerY, 2)) > 45.0) return false;
         if (m.idl.trim().isNotEmpty && a.idl.trim() == m.idl.trim()) return true;
         final aRaw = IdUtils.normalizeRaw(a.rawId).toLowerCase();
         final aCur = IdUtils.normalizeRaw(a.currentId).toLowerCase();
         return (normM.isNotEmpty && (aRaw == normM || aCur == normM)) || (normMCur.isNotEmpty && (aRaw == normMCur || aCur == normMCur));
       });
-      final bool overlapsManual = cleanManual.any((prev) => prev.pdfName.toLowerCase() == m.pdfName.toLowerCase() && prev.pageIndex == m.pageIndex && sqrt(pow(prev.centerX - m.centerX, 2) + pow(prev.centerY - m.centerY, 2)) <= 25.0 && (prev.idl.trim() == m.idl.trim() || IdUtils.normalizeRaw(prev.rawId).toLowerCase() == normM));
+      final bool overlapsManual = cleanManual.any((prev) => prev.pdfName.toLowerCase() == m.pdfName.toLowerCase() && prev.pageIndex == m.pageIndex && sqrt(pow(prev.centerX - m.centerX, 2) + pow(prev.centerY - m.centerY, 2)) <= 45.0 && (prev.idl.trim() == m.idl.trim() || IdUtils.normalizeRaw(prev.rawId).toLowerCase() == normM));
       if ((overlapsAuto || overlapsManual) && m.id != null) { await db.delete('lamp_pins', where: 'id = ?', whereArgs: [m.id]); } else { cleanManual.add(m); }
     }
     manual..clear()..addAll(cleanManual);

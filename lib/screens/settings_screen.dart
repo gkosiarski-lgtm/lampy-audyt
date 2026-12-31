@@ -252,8 +252,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _ocrModeEnabled = prefs.getBool('use_red_ocr_indexer') ?? false;
       _lampMaskCtrl.text = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
 
-      final double ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
-      final double oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
+      final double ox = prefs.getDouble('pdf_offset_x') ?? 0.0;
+      final double oy = prefs.getDouble('pdf_offset_y') ?? 5.0;
       _offsetXCtrl.text = _formatOffset(ox);
       _offsetYCtrl.text = _formatOffset(oy);
 
@@ -277,8 +277,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _saveAdvancedParamsToPrefs(SharedPreferences prefs) async {
-    final double ox = _parseOffset(_offsetXCtrl.text, PdfIndexerService.defaultOffsetX);
-    final double oy = _parseOffset(_offsetYCtrl.text, PdfIndexerService.defaultOffsetY);
+    final double ox = _parseOffset(_offsetXCtrl.text, 0.0);
+    final double oy = _parseOffset(_offsetYCtrl.text, 5.0);
     final maskVal = _resolvedMaskValue();
     _offsetXCtrl.text = _formatOffset(ox);
     _offsetYCtrl.text = _formatOffset(oy);
@@ -339,8 +339,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       final prefs = await SharedPreferences.getInstance();
       await _saveAdvancedParamsToPrefs(prefs);
-      final double ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
-      final double oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
+      final double ox = prefs.getDouble('pdf_offset_x') ?? 0.0;
+      final double oy = prefs.getDouble('pdf_offset_y') ?? 5.0;
       final maskVal = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
       if (!mounted) return;
       setState(() {
@@ -592,8 +592,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       final prefs = await SharedPreferences.getInstance();
       await _saveAdvancedParamsToPrefs(prefs);
-      final double ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
-      final double oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
+      final double ox = prefs.getDouble('pdf_offset_x') ?? 0.0;
+      final double oy = prefs.getDouble('pdf_offset_y') ?? 5.0;
       final maskVal = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
       final knownIds = await _collectKnownLampIds();
 
@@ -621,8 +621,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final count = await PdfIndexerService.indexPdfFile(
           storedFile.path,
           pdfName,
-          offsetX: ox,
-          offsetY: oy,
+          offsetX: 0.0,
+          offsetY: 0.0,
           lampMask: maskVal,
           knownIds: knownIds,
         );
@@ -669,8 +669,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       final prefs = await SharedPreferences.getInstance();
       await _saveAdvancedParamsToPrefs(prefs);
-      final double ox = prefs.getDouble('pdf_offset_x') ?? PdfIndexerService.defaultOffsetX;
-      final double oy = prefs.getDouble('pdf_offset_y') ?? PdfIndexerService.defaultOffsetY;
+      final double ox = prefs.getDouble('pdf_offset_x') ?? 0.0;
+      final double oy = prefs.getDouble('pdf_offset_y') ?? 5.0;
       final maskVal = prefs.getString('lamp_number_mask') ?? IdUtils.defaultLampMask;
       final knownIds = await _collectKnownLampIds();
 
@@ -688,8 +688,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final count = await PdfIndexerService.indexPdfFile(
           localPath,
           p.basename(pdfName),
-          offsetX: ox,
-          offsetY: oy,
+          offsetX: 0.0,
+          offsetY: 0.0,
           lampMask: maskVal,
           knownIds: knownIds,
         );
