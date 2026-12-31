@@ -1,3 +1,4 @@
+import 'statistics_screen.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
@@ -2662,6 +2663,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       appBar: AppBar(
         title: Text('Audyt (${_pagePins.length})'),
         actions: [
+          IconButton(
+            tooltip: 'Dzienne zestawienie wymiany',
+            icon: const Icon(Icons.today_outlined),
+            onPressed: () => StatisticsScreen.showDailySummaryDialog(context),
+          ),
           IconButton(
             tooltip: 'Przybliż',
             icon: const Icon(Icons.zoom_in),

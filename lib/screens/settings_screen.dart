@@ -1,3 +1,4 @@
+import 'statistics_screen.dart';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -826,6 +827,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          SizedBox(width: double.infinity, child: FilledButton.icon(style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), backgroundColor: Colors.indigo.shade700), onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const StatisticsScreen())), icon: const Icon(Icons.bar_chart_rounded), label: const Text('STATYSTYKA (postęp wymiany i baterie)', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)))),
+          const SizedBox(height: 12),
           Card(
             child: Padding(
               padding: const EdgeInsets.all(12),
