@@ -2440,10 +2440,16 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
   Future<void> _triggerManualSync() async {
     if (_isSyncing) return;
+    final Matrix4? syncMatrix = _pdfController.isReady ? _pdfController.value.clone() : null;
     setState(() => _isSyncing = true);
     try {
       final msg = await GoogleSyncService.instance.flushOfflineQueue();
       await _reloadAll();
+      if (syncMatrix != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _pdfController.isReady) _pdfController.value = syncMatrix;
+        });
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
       }
@@ -2463,7 +2469,14 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         );
       }
     } finally {
-      if (mounted) setState(() => _isSyncing = false);
+      if (mounted) {
+        setState(() => _isSyncing = false);
+        if (syncMatrix != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _pdfController.isReady) _pdfController.value = syncMatrix;
+          });
+        }
+      }
     }
   }
 
