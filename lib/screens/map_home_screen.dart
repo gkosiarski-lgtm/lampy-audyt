@@ -49,6 +49,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
   int? _lastHighlightedPinId;
   String? _lastHighlightedId;
   List<LampPin> _conflictPins = const [];
+  bool _isBatchReviewMode = false;
   String? _conflictQueryId;
   int _conflictIndex = 0;
   int? _conflictSheetCount;
@@ -779,6 +780,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         _conflictQueryId = null;
         _conflictIndex = 0;
         _conflictSheetCount = null;
+          _isBatchReviewMode = false;
         _lastHighlightedPinId = foundPin.id;
         _lastHighlightedId = foundPin.rawId;
         _pendingVerifyPin = openSheetAfter ? null : foundPin;
@@ -1695,6 +1697,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           _conflictQueryId = null;
           _conflictIndex = 0;
           _conflictSheetCount = null;
+          _isBatchReviewMode = false;
         }
         _lastHighlightedPinId = closestPin.id;
         _lastHighlightedId = closestPin.rawId;
@@ -1702,6 +1705,48 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         _diagInfo = _diagEnabled ? _buildDiagText(closestPin) : null;
       });
       await _openLampActionSheet(closestPin);
+      if (!mounted) return;
+      if (_isBatchReviewMode && _conflictPins.isNotEmpty) {
+        final updatedSt = _resolveStatusForPin(closestPin);
+        final isFixedNow = updatedSt != null &&
+            (!StatisticsScreen.analyzeModelBatteryConsistency(_statuses.values)
+                .allMismatchIds
+                .contains(IdUtils.normalizeRaw(updatedSt.actualId.trim().isNotEmpty && updatedSt.actualId.trim().toLowerCase() != 'brak' ? updatedSt.actualId : updatedSt.baseId)));
+        if (isFixedNow) {
+          final remainingPins = _conflictPins.where((p) => !_isSamePin(p, closestPin)).toList();
+          if (remainingPins.isEmpty) {
+            setState(() {
+              _conflictPins = const [];
+              _conflictQueryId = null;
+              _conflictIndex = 0;
+              _conflictSheetCount = null;
+          _isBatchReviewMode = false;
+              _isBatchReviewMode = false;
+            });
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Zakończono weryfikację wszystkich opraw z listy!')),
+            );
+          } else {
+            final nextIdx = _conflictIndex.clamp(0, remainingPins.length - 1);
+            final nextPin = remainingPins[nextIdx];
+            if (_selectedPdf != nextPin.pdfName || _selectedPage != nextPin.pageIndex) {
+              setState(() { _selectedPdf = nextPin.pdfName; _selectedPage = nextPin.pageIndex; });
+              await _loadPdfPageData(nextPin.pdfName, nextPin.pageIndex);
+            }
+            if (!mounted) return;
+            setState(() {
+              _conflictPins = remainingPins;
+              _conflictIndex = nextIdx;
+              _conflictSheetCount = remainingPins.length;
+              _lastHighlightedPinId = nextPin.id;
+              _lastHighlightedId = nextPin.rawId;
+            });
+            Future.delayed(const Duration(milliseconds: 160), () {
+              if (mounted) _zoomToPin(nextPin);
+            });
+          }
+        }
+      }
     } else if (_diagEnabled) {
       setState(() {
         _diagInfo = 'Punkt mapy (${tapX.toStringAsFixed(1)}, ${tapY.toStringAsFixed(1)}) pt | '
@@ -1797,6 +1842,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         _conflictQueryId = formattedId;
         _conflictIndex = 0;
         _conflictSheetCount = null;
+          _isBatchReviewMode = false;
         _lastHighlightedPinId = first.id;
         _lastHighlightedId = first.rawId;
       });
@@ -2651,6 +2697,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
             _conflictQueryId = formattedId;
             _conflictIndex = 0;
             _conflictSheetCount = null;
+          _isBatchReviewMode = false;
             _lastHighlightedPinId = matches.first.id;
             _lastHighlightedId = matches.first.rawId;
           });
@@ -3002,6 +3049,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
                 _conflictQueryId = null;
                 _conflictIndex = 0;
                 _conflictSheetCount = null;
+          _isBatchReviewMode = false;
               });
               await _continuePendingAddSpot(
                 tapX: pending.x,
@@ -3030,6 +3078,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
               _conflictQueryId = null;
               _conflictIndex = 0;
               _conflictSheetCount = null;
+          _isBatchReviewMode = false;
             });
             if (shouldResumeDuplicate) {
               unawaited(_resumePendingDuplicateChoiceIfAny());
@@ -3505,6 +3554,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     if (!mounted) return;
     setState(() {
       _conflictPins = matchedPins;
+      _isBatchReviewMode = true;
       _conflictQueryId = statFilter.title;
       _conflictIndex = 0;
       _conflictSheetCount = matchedPins.length;
