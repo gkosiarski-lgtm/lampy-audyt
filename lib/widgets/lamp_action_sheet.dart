@@ -1389,20 +1389,40 @@ class _LampActionSheetState extends State<LampActionSheet> {
     super.dispose();
   }
 
+  String _extractPhotoExchangeDateTime({required bool isModule}) {
+    final directTs = (isModule ? _modulePhotoTimestamp : _photoTimestamp).trim();
+    if (directTs.isNotEmpty) return directTs;
+
+    final savedTs = _savedUpdatedAt.trim();
+    if (savedTs.isNotEmpty) {
+      // Usuwamy sekundy jesli jest pelny format ISO YYYY-MM-DD HH:MM:SS -> YYYY-MM-DD HH:MM
+      final isoMatch = RegExp(r'^(\d{4}-\d{2}-\d{2})[T\s](\d{2}:\d{2})').firstMatch(savedTs);
+      if (isoMatch != null) return '${isoMatch.group(1)} ${isoMatch.group(2)}';
+      return savedTs;
+    }
+
+    final url = (isModule ? (_existingModulePhotoUrl ?? '') : (_existingPhotoUrl ?? '')).trim();
+    final fnMatch = RegExp(r'(20\d{2})(\d{2})(\d{2})[_-](\d{2})(\d{2})').firstMatch(url);
+    if (fnMatch != null) {
+      return '${fnMatch.group(1)}-${fnMatch.group(2)}-${fnMatch.group(3)} ${fnMatch.group(4)}:${fnMatch.group(5)}';
+    }
+    return '';
+  }
+
   String _photoOverlaySummary({bool isModule = false}) {
     final activeId = _currentIdCtrl.text.trim().isNotEmpty
         ? _currentIdCtrl.text.trim()
         : widget.pin.rawId;
+    final exchangeTime = _extractPhotoExchangeDateTime(isModule: isModule);
+    final timeLine = exchangeTime.isNotEmpty ? 'Wymiana: $exchangeTime' : 'Wymiana: brak daty';
+
     if (isModule) {
       final modSummary = _modSpecCtrl.text.trim();
-      final timePart = _modulePhotoTimestamp.trim().isNotEmpty
-          ? _modulePhotoTimestamp.trim()
-          : (_savedUpdatedAt.trim().isNotEmpty ? _savedUpdatedAt.trim() : '');
-      return [
-        'Moduł oprawy: $activeId',
+      final topLine = [
+        'Moduł: $activeId',
         if (modSummary.isNotEmpty) 'Moc: $modSummary',
-        if (timePart.isNotEmpty) 'Czas: $timePart',
       ].join(' | ');
+      return '$topLine\n$timeLine';
     }
     final batSummary = [
       if (_batCapCtrl.text.trim().isNotEmpty) _batCapCtrl.text.trim(),
@@ -1413,15 +1433,11 @@ class _LampActionSheetState extends State<LampActionSheet> {
       if (batSummary.isNotEmpty) 'Bat: $batSummary',
       if (modSummary.isNotEmpty) 'Mod: $modSummary',
     ].join(' • ');
-    final timePart = _photoTimestamp.trim().isNotEmpty
-        ? _photoTimestamp.trim()
-        : (_savedUpdatedAt.trim().isNotEmpty ? _savedUpdatedAt.trim() : '');
-
-    return [
+    final topLine = [
       'Oprawa: $activeId',
       if (specPart.isNotEmpty) specPart,
-      if (timePart.isNotEmpty) 'Czas: $timePart',
     ].join(' | ');
+    return '$topLine\n$timeLine';
   }
 
   Future<void> _syncFromDatabase({bool showFeedback = true}) async {
@@ -1734,7 +1750,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                           Expanded(
                             child: Text(
                               _photoOverlaySummary(isModule: isModule),
-                              maxLines: 2,
+                              maxLines: 3,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
                                 color: Colors.white,
@@ -2039,7 +2055,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                           value: m,
                           child: Text(
                             m,
-                            maxLines: 2,
+                            maxLines: 3,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(fontSize: 12),
                           ),
@@ -2062,7 +2078,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 const SizedBox(height: 8),
                 TextField(
                   controller: _modelCtrl,
-                  maxLines: 2,
+                  maxLines: 3,
                   decoration: InputDecoration(
                     labelText: 'Symbol_Pełna nazwa modelu oprawy',
                     border: const OutlineInputBorder(),
@@ -2342,7 +2358,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 const SizedBox(height: 8),
                 TextField(
                   controller: _commentCtrl,
-                  maxLines: 2,
+                  maxLines: 3,
                   decoration: const InputDecoration(
                     labelText: 'Uwagi',
                     border: OutlineInputBorder(),
