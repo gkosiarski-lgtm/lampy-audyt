@@ -1,3 +1,4 @@
+import '../models/lamp_record.dart';
 import 'statistics_screen.dart';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
@@ -618,14 +619,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
         if (srcPath != storedFile.path) {
           await File(srcPath).copy(storedFile.path);
         }
-        final count = await PdfIndexerService.indexPdfFile(
-          storedFile.path,
-          pdfName,
-          offsetX: 0.0,
-          offsetY: 0.0,
-          lampMask: maskVal,
-          knownIds: knownIds,
-        );
+        final existingStatuses = await LocalDb.instance.getAllStatusesMap();
+        final coordsCountInDb = existingStatuses.values
+            .where((s) => !s.isDeleted && GoogleSyncService.parseAllPdfCoords(s.coordsRaw).isNotEmpty)
+            .length;
+        int count = 0;
+        if (coordsCountInDb < 50) {
+          count = await PdfIndexerService.indexPdfFile(
+            storedFile.path,
+            pdfName,
+            offsetX: 0.0,
+            offsetY: 0.0,
+            lampMask: maskVal,
+            knownIds: knownIds,
+          );
+        }
         currentList.add(pdfName);
         existingNormKeys.add(normKey);
         totalIndexed += count;
@@ -835,6 +843,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onPressed: _showQueueDiagnosticsDialog,
               icon: const Icon(Icons.playlist_add_check_circle_outlined, size: 20),
               label: const Text('Podgląd kolejki wysyłania (diagnostyka)'),
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: _showDbMapAuditDialog,
+              icon: const Icon(Icons.fact_check_outlined, size: 20),
+              label: const Text('Kontrola zgodności: Baza ↔ Mapa'),
             ),
           ),
           const SizedBox(height: 12),
@@ -1385,6 +1402,69 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: const Text('Zamknij'),
           ),
         ],
+      ),
+    );
+  }
+
+
+  Future<void> _showDbMapAuditDialog() async {
+    await LocalDb.instance.ensurePinsFromStatuses();
+    final statuses = (await LocalDb.instance.getAllStatusesMap()).values.where((s) => !s.isDeleted).toList();
+    final pins = await LocalDb.instance.getAllPins();
+    final Set<String> pinNormIds = {};
+    for (final p in pins) {
+      final r = IdUtils.normalizeRaw(p.rawId).toLowerCase();
+      final c = IdUtils.normalizeRaw(p.currentId).toLowerCase();
+      if (r.isNotEmpty) pinNormIds.add(r);
+      if (c.isNotEmpty) pinNormIds.add(c);
+    }
+    final List<LampStatus> missingOnMap = statuses.where((s) {
+      final b = IdUtils.normalizeRaw(s.baseId).toLowerCase();
+      final a = IdUtils.normalizeRaw(s.actualId).toLowerCase();
+      return !((b.isNotEmpty && pinNormIds.contains(b)) || (a.isNotEmpty && a != 'brak' && pinNormIds.contains(a)));
+    }).toList();
+
+    if (!mounted) return;
+    final matchedCount = statuses.length - missingOnMap.length;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          missingOnMap.isEmpty ? 'Zgodność 100%: Baza ↔ Mapa' : 'Brakujące ramki na mapie: ${missingOnMap.length}',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: missingOnMap.isEmpty ? Colors.green.shade800 : Colors.red.shade800),
+        ),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Aktywnych opraw w bazie: ${statuses.length}'),
+              Text('Opraw widocznych na załadowanych planach: $matchedCount'),
+              Text('Ramek na planach łącznie: ${pins.length}'),
+              const SizedBox(height: 10),
+              if (missingOnMap.isEmpty)
+                const Text('Wszystkie aktywne oprawy z arkusza Google Sheets mają swoje ramki na planach PDF.')
+              else ...[
+                const Text('Lista opraw z bazy bez ramki na planie:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+                const SizedBox(height: 6),
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: missingOnMap.length,
+                    separatorBuilder: (_, __) => const Divider(height: 8),
+                    itemBuilder: (_, i) {
+                      final m = missingOnMap[i];
+                      final idLabel = m.actualId.trim().isNotEmpty && m.actualId.trim().toLowerCase() != 'brak' ? m.actualId.trim() : m.baseId.trim();
+                      return Text('• IDL ${m.idl} | $idLabel | Rysunek: ${m.pdfName.isNotEmpty ? m.pdfName : "brak"} | Wsp.: ${m.coordsRaw.isNotEmpty ? m.coordsRaw : "brak"}', style: const TextStyle(fontSize: 11));
+                    },
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [FilledButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Zamknij'))],
       ),
     );
   }

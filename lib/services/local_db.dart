@@ -1,3 +1,4 @@
+import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:io';
 import 'dart:math';
 import 'package:path/path.dart';
@@ -311,16 +312,23 @@ class LocalDb {
   Future<void> ensurePinsFromStatuses() async {
     final db = await database;
     final allStatuses = (await getAllStatusesMap()).values.toList();
-    // Jesli wiersz w Google Sheets ma juz przypisane wlasne wspolrzedne (coordsRaw),
-    // kasujemy surowe, niedocelowane piny z indeksera (is_manual_pin = 0) dla tego numeru,
-    // aby po reinstalacji lub u technika bez OCR nie zostawaly piny w pustych miejscach!
+    // Budujemy mape par (znormalizowany_numer|prefiks_planu) obecnych w coordsRaw arkusza,
+    // aby usuwac surowe piny wektorowe TYLKO na tych konkretnych rzutach, gdzie arkusz ma juz wlasne wspolrzedne
+    // (chroniac np. drugi rzut na klatce schodowej K1, jesli w arkuszu ma tylko 1 pare wspolrzednych).
+    final Set<String> normIdAndPrefixWithSheetCoords = {};
     final Set<String> normIdsWithSheetCoords = {};
     for (final s in allStatuses) {
-      if (GoogleSyncService.parseAllPdfCoords(s.coordsRaw).isNotEmpty) {
+      final parsedCoords = GoogleSyncService.parseAllPdfCoords(s.coordsRaw);
+      if (parsedCoords.isNotEmpty) {
         final b = IdUtils.normalizeRaw(s.baseId).toLowerCase();
         final a = IdUtils.normalizeRaw(s.actualId).toLowerCase();
         if (b.isNotEmpty) normIdsWithSheetCoords.add(b);
         if (a.isNotEmpty && a != 'brak') normIdsWithSheetCoords.add(a);
+        for (final pt in parsedCoords) {
+          final pref = pt.planPrefix.toLowerCase();
+          if (b.isNotEmpty) normIdAndPrefixWithSheetCoords.add('$b|$pref');
+          if (a.isNotEmpty && a != 'brak') normIdAndPrefixWithSheetCoords.add('$a|$pref');
+        }
       }
     }
     if (normIdsWithSheetCoords.isNotEmpty) {
@@ -328,9 +336,11 @@ class LocalDb {
       for (final ap in rawAuto) {
         final ar = IdUtils.normalizeRaw(ap.rawId).toLowerCase();
         final ac = IdUtils.normalizeRaw(ap.currentId).toLowerCase();
-        if ((ar.isNotEmpty && normIdsWithSheetCoords.contains(ar)) ||
-            (ac.isNotEmpty && normIdsWithSheetCoords.contains(ac))) {
-          if (ap.id != null) await db.delete('lamp_pins', where: 'id = ?', whereArgs: [ap.id]);
+        final apPref = IdUtils.extractPlanPrefix(ap.pdfName).toLowerCase();
+        final matchExactPlan = (ar.isNotEmpty && (normIdAndPrefixWithSheetCoords.contains('$ar|$apPref') || normIdAndPrefixWithSheetCoords.contains('$ar|'))) ||
+            (ac.isNotEmpty && (normIdAndPrefixWithSheetCoords.contains('$ac|$apPref') || normIdAndPrefixWithSheetCoords.contains('$ac|')));
+        if (matchExactPlan && ap.id != null) {
+          await db.delete('lamp_pins', where: 'id = ?', whereArgs: [ap.id]);
         }
       }
     }
@@ -355,8 +365,31 @@ class LocalDb {
     }
     manual..clear()..addAll(cleanManual);
     final plans = <String, LampPin>{};
-    for (final p in pins.where((p) => !p.isManualPin)) {
+    for (final p in pins) {
       plans.putIfAbsent('${p.pdfName}|${p.pageIndex}', () => p);
+    }
+    final prefs = await SharedPreferences.getInstance();
+    final loadedPdfNames = prefs.getStringList('loaded_pdfs') ?? const <String>[];
+    for (final rawName in loadedPdfNames) {
+      final cleanName = rawName.split(RegExp(r'[/\\]')).last.trim();
+      if (cleanName.isEmpty) continue;
+      final existingForPdf = plans.values.where((p) => p.pdfName == cleanName).firstOrNull;
+      plans.putIfAbsent(
+        '$cleanName|0',
+        () => LampPin(
+          pdfName: cleanName,
+          pageIndex: 0,
+          rawId: '',
+          currentId: '',
+          x0: 0,
+          y0: 0,
+          x1: 0,
+          y1: 0,
+          pageWidth: existingForPdf?.pageWidth ?? 2384.0,
+          pageHeight: existingForPdf?.pageHeight ?? 1684.0,
+          isManualPin: false,
+        ),
+      );
     }
     for (final s in (await getAllStatusesMap()).values) {
       for (final pt in GoogleSyncService.parseAllPdfCoords(s.coordsRaw)) {
