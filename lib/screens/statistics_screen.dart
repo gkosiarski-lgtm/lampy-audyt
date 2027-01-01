@@ -124,6 +124,40 @@ class StatisticsScreen extends StatefulWidget {
     );
   }
 
+
+  static ({String capMah, String tech}) extractBatteryHintFromComment(String rawComment) {
+    final c = rawComment.toLowerCase().trim();
+    if (c.isEmpty) return (capMah: '', tech: '');
+
+    String tech = '';
+    if (c.contains('lifepo') || c.contains('life po4') || c.contains('lifep04')) {
+      tech = 'LiFePO4';
+    } else if (c.contains('li-ion') || c.contains('liion') || c.contains('litow')) {
+      tech = 'Li-Ion';
+    } else if (c.contains('nicd') || c.contains('ni-cd') || c.contains('kadm')) {
+      tech = 'NiCd';
+    } else if (c.contains('nimh') || c.contains('ni-mh')) {
+      tech = 'NiMH';
+    }
+
+    if (c.contains('twix')) {
+      return (capMah: '8000p mAh', tech: tech.isNotEmpty ? tech : 'NiMH');
+    }
+
+    final capMatch = RegExp(r'(8000p?|6000|3000|2500|1600|1500)\s*(?:mah)?').firstMatch(c);
+    if (capMatch != null) {
+      final rawCap = capMatch.group(1)!;
+      final normCap = AwexModelCatalog.normalizeBatteryToMah(rawCap);
+      return (capMah: normCap, tech: tech.isNotEmpty ? tech : 'NiMH');
+    }
+
+    if (RegExp(r'\b6k\b').hasMatch(c)) {
+      return (capMah: '6000 mAh', tech: tech.isNotEmpty ? tech : 'LiFePO4');
+    }
+
+    return (capMah: '', tech: tech);
+  }
+
   static String extractBatteryTech(LampStatus s) {
     final direct = s.batteryTech.trim();
     if (direct.isNotEmpty) {
@@ -276,6 +310,11 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     String resolveBatteryLabel(LampStatus s, ParsedModelEntry parsed, String baseCode, String tech) {
       final direct = AwexModelCatalog.normalizeBatteryToMah(s.batteryCapacity);
       if (direct.isNotEmpty) return '$direct • $tech';
+      final commentHint = StatisticsScreen.extractBatteryHintFromComment(s.comment);
+      if (commentHint.capMah.isNotEmpty) {
+        final effTech = commentHint.tech.isNotEmpty ? commentHint.tech : tech;
+        return '${commentHint.capMah} • $effTech';
+      }
       final fromModel = AwexModelCatalog.normalizeBatteryToMah(parsed.batteryCapacity);
       if (fromModel.isNotEmpty) return '$fromModel • $tech';
       final freq = doneBatFreqByBaseCode[baseCode];

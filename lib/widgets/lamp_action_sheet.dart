@@ -2529,10 +2529,26 @@ class _LampActionSheetState extends State<LampActionSheet> {
                 TextField(
                   controller: _commentCtrl,
                   maxLines: 3,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: 'Uwagi',
-                    border: OutlineInputBorder(),
+                    border: const OutlineInputBorder(),
                     isDense: true,
+                    suffixIcon: PopupMenuButton<String>(
+                      tooltip: 'Wstaw gotową uwagę',
+                      icon: const Icon(Icons.playlist_add),
+                      onSelected: (val) => _markDirty(() => _appendAuditNote(val)),
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(value: 'do wymiany twix', child: Text('do wymiany twix (8000p NiMH)')),
+                        PopupMenuItem(value: 'potrzebne LiFePO4 8000 mAh', child: Text('potrzebne LiFePO4 8000 mAh')),
+                        PopupMenuItem(value: 'potrzebna bateria LiFePO4 6000 mAh', child: Text('potrzebna bateria LiFePO4 6000 mAh')),
+                        PopupMenuItem(value: 'potrzebna bateria LiFePO4 3000 mAh', child: Text('potrzebna bateria LiFePO4 3000 mAh')),
+                        PopupMenuItem(value: 'potrzebna bateria LiFePO4 1500 mAh', child: Text('potrzebna bateria LiFePO4 1500 mAh')),
+                        PopupMenuItem(value: 'potrzebna bateria LiFePO4 1500 mAh i źródło światła', child: Text('potrzebna bateria LiFePO4 1500 mAh i źródło światła')),
+                        PopupMenuItem(value: 'do wymiany 2500 mAh NiMH', child: Text('do wymiany 2500 mAh NiMH')),
+                        PopupMenuItem(value: 'do wymiany moduł', child: Text('do wymiany moduł')),
+                        PopupMenuItem(value: 'bateria niezmieniona', child: Text('bateria niezmieniona')),
+                      ],
+                    ),
                   ),
                 ),
                 const SizedBox(height: 12),
