@@ -1,3 +1,4 @@
+import '../screens/statistics_screen.dart';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -1021,6 +1022,87 @@ class _LampActionSheetState extends State<LampActionSheet> {
             ),
           );
           return;
+        }
+      }
+    }
+
+    if (!_isDeleted) {
+      final currentModelTxt = _modelCtrl.text.trim().isNotEmpty
+          ? _modelCtrl.text.trim()
+          : _mapSuggestedModel.trim();
+      if (_isModelUnverified || currentModelTxt.isEmpty) {
+        if (!mounted) return;
+        final confirmModel = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Potwierdź model oprawy'),
+            content: Text(
+              currentModelTxt.isNotEmpty
+                  ? 'Nie potwierdzono jeszcze rodzaju oprawy:\n\n$currentModelTxt\n\nCzy potwierdzasz ten model?'
+                  : 'Nie wybrano rodzaju oprawy. Wróć do karty i wybierz model z listy.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Wróć do karty'),
+              ),
+              if (currentModelTxt.isNotEmpty)
+                FilledButton(
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                  child: const Text('Potwierdź model'),
+                ),
+            ],
+          ),
+        );
+        if (confirmModel != true || !mounted) return;
+        setState(() {
+          _modelCtrl.text = currentModelTxt;
+          _isModelUnverified = false;
+          _applyTypicalBatteryForConfirmedModel(currentModelTxt);
+        });
+      }
+
+      if (_hasBattery) {
+        final chosenCap = AwexModelCatalog.normalizeBatteryToMah(_batCapCtrl.text);
+        final confirmedBase = StatisticsScreen.normalizeLegendBaseCode(_modelCtrl.text);
+        final hasExceptionNote = _commentCtrl.text.toLowerCase().contains('wyjątek rodzaju baterii');
+        if (chosenCap.isNotEmpty && confirmedBase.isNotEmpty && !hasExceptionNote) {
+          final analysis = StatisticsScreen.analyzeModelBatteryConsistency(widget.allStatuses.values);
+          final expectedCap = analysis.dominantCapByModel[confirmedBase] ?? '';
+          if (expectedCap.isNotEmpty && expectedCap != chosenCap) {
+            if (!mounted) return;
+            final acceptException = await showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: Row(
+                  children: [
+                    Icon(Icons.warning_amber_rounded, color: Colors.red.shade700),
+                    const SizedBox(width: 8),
+                    const Expanded(child: Text('Niewłaściwa bateria')),
+                  ],
+                ),
+                content: Text(
+                  'Dla oprawy $confirmedBase typowa bateria w bazie to $expectedCap, a wybrano $chosenCap.\n\nCo chcesz zrobić?',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(ctx).pop(false),
+                    child: const Text('Wróć i popraw baterię'),
+                  ),
+                  FilledButton(
+                    style: FilledButton.styleFrom(backgroundColor: Colors.deepOrange.shade700),
+                    onPressed: () => Navigator.of(ctx).pop(true),
+                    child: const Text('Zaakceptuj wyjątek baterii'),
+                  ),
+                ],
+              ),
+            );
+            if (acceptException != true || !mounted) return;
+            final curCom = _commentCtrl.text.trim();
+            _commentCtrl.text = curCom.isEmpty
+                ? 'wyjątek rodzaju baterii'
+                : '$curCom; wyjątek rodzaju baterii';
+          }
         }
       }
     }
@@ -2070,6 +2152,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                       _markDirty(() {
                         _modelCtrl.text = val;
                         _isModelUnverified = false;
+                        _applyTypicalBatteryForConfirmedModel(val);
                         final parsedVal = AwexModelCatalog.parseModelEntry(val);
                         if (parsedVal.code.isNotEmpty) {
                           _estimatedModelBattery = AwexModelCatalog.defaultBatteryForCode(parsedVal.code);
@@ -2099,6 +2182,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
                   ),
                 ),
                 const SizedBox(height: 6),
+                _buildBatteryModelMismatchBanner(),
                 if (_isModelUnverified && _mapSuggestedModel.isNotEmpty)
                   Container(
                     padding: const EdgeInsets.all(8),
@@ -2419,6 +2503,7 @@ class _LampActionSheetState extends State<LampActionSheet> {
     _markDirty(() {
       _modelCtrl.text = _mapSuggestedModel;
       _isModelUnverified = false;
+      _applyTypicalBatteryForConfirmedModel(_mapSuggestedModel);
       if (_batCapCtrl.text.trim().isEmpty && _estimatedModelBattery.isNotEmpty) {
         _batCapCtrl.text = _estimatedModelBattery;
         if (_batTechCtrl.text.trim().isEmpty && _estimatedModelBattery == '8000mAh') {
@@ -2426,6 +2511,147 @@ class _LampActionSheetState extends State<LampActionSheet> {
         }
       }
     });
+  }
+
+
+
+  void _applyTypicalBatteryForConfirmedModel(String modelText) {
+    final baseCode = StatisticsScreen.normalizeLegendBaseCode(modelText);
+    if (baseCode.isEmpty) return;
+    final analysis = StatisticsScreen.analyzeModelBatteryConsistency(widget.allStatuses.values);
+    final typicalCap = analysis.dominantCapByModel[baseCode] ?? '';
+    if (typicalCap.isNotEmpty && _batCapCtrl.text.trim().isEmpty) {
+      _batCapCtrl.text = typicalCap;
+    }
+    if (_batTechCtrl.text.trim().isEmpty) {
+      final Map<String, int> techCounts = {};
+      for (final s in widget.allStatuses.values) {
+        if (s.isDeleted || !s.hasBattery) continue;
+        if (StatisticsScreen.normalizeLegendBaseCode(s.lampModel) != baseCode) continue;
+        final t = StatisticsScreen.extractBatteryTech(s);
+        techCounts[t] = (techCounts[t] ?? 0) + 1;
+      }
+      if (techCounts.isNotEmpty) {
+        final bestTech = techCounts.entries.reduce((a, b) => a.value >= b.value ? a : b).key;
+        _batTechCtrl.text = bestTech;
+      } else {
+        _batTechCtrl.text = 'NiMH';
+      }
+    }
+  }
+
+  Widget _buildBatteryModelMismatchBanner() {
+    if (!_hasBattery) return const SizedBox.shrink();
+    final cap = AwexModelCatalog.normalizeBatteryToMah(_batCapCtrl.text);
+    final currentBase = StatisticsScreen.normalizeLegendBaseCode(_modelCtrl.text);
+    if (cap.isEmpty || currentBase.isEmpty) return const SizedBox.shrink();
+    if (_commentCtrl.text.toLowerCase().contains('wyjątek rodzaju baterii')) {
+      return const SizedBox.shrink();
+    }
+
+    final analysis = StatisticsScreen.analyzeModelBatteryConsistency(widget.allStatuses.values);
+    final matchingCodes = analysis.matchingModelsByCap[cap] ?? const <String>[];
+    if (matchingCodes.isEmpty || matchingCodes.contains(currentBase)) {
+      return const SizedBox.shrink();
+    }
+
+    final bestCode = matchingCodes.first;
+    final bestDisplay = AwexModelCatalog.toPrefixedDisplay(bestCode);
+
+    return Container(
+      margin: const EdgeInsets.only(top: 6),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.red.shade50,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.red.shade400, width: 1.4),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.warning_amber_rounded, color: Colors.red.shade800, size: 18),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Niezgodność: bateria $cap nie pasuje do modelu $currentBase (w bazie dla $cap: ${matchingCodes.join(", ")}).',
+                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: Colors.red.shade900),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          DropdownButtonFormField<String>(
+            isExpanded: true,
+            value: null,
+            decoration: const InputDecoration(
+              labelText: 'Wybierz model pasujący do tej baterii',
+              border: OutlineInputBorder(),
+              isDense: true,
+              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            ),
+            items: matchingCodes
+                .map((c) => DropdownMenuItem<String>(
+                      value: c,
+                      child: Text(
+                        AwexModelCatalog.toPrefixedDisplay(c),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ))
+                .toList(),
+            onChanged: (pickedCode) {
+              if (pickedCode == null) return;
+              _markDirty(() {
+                _modelCtrl.text = AwexModelCatalog.toPrefixedDisplay(pickedCode);
+                _isModelUnverified = false;
+              });
+            },
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: Colors.green.shade700,
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: () {
+                  _markDirty(() {
+                    _modelCtrl.text = bestDisplay;
+                    _isModelUnverified = false;
+                  });
+                },
+                icon: const Icon(Icons.auto_fix_high, size: 16),
+                label: Text('Zamień na $bestCode', style: const TextStyle(fontSize: 12)),
+              ),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.red.shade900,
+                  side: BorderSide(color: Colors.red.shade400),
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: () {
+                  _markDirty(() {
+                    final curCom = _commentCtrl.text.trim();
+                    _commentCtrl.text = curCom.isEmpty
+                        ? 'wyjątek rodzaju baterii'
+                        : '$curCom; wyjątek rodzaju baterii';
+                    _isModelUnverified = false;
+                  });
+                },
+                icon: const Icon(Icons.verified_user_outlined, size: 16),
+                label: const Text('Zaakceptuj wyjątek', style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
   }
 
   ({String baseSymbol, String displayLabel}) _parseLegendSymbol(String rawText) {

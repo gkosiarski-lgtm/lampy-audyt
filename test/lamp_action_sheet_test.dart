@@ -203,10 +203,14 @@ void main() {
       expect(env.imagePicker.lastSource, ImageSource.camera);
       expect(find.textContaining('Nowe zdjęcie:'), findsOneWidget);
 
-      // Zapisz formularz
+      // Zapisz formularz i potwierdz model oprawy w nowym oknie przypomnienia
       await tester.ensureVisible(find.text('ZAPISZ DO KOLEJKI / SYNC'));
       await tester.tap(find.text('ZAPISZ DO KOLEJKI / SYNC'));
       await tester.pumpAndSettle();
+      if (find.text('Potwierdź model').evaluate().isNotEmpty) {
+        await tester.tap(find.text('Potwierdź model'));
+        await tester.pumpAndSettle();
+      }
 
       expect(result, isNotNull);
       expect(result!.saved, isTrue);
@@ -286,6 +290,10 @@ void main() {
       expect(find.text('Numer należy już do innej oprawy'), findsOneWidget);
       await tester.tap(find.text('Zapisz mimo to'));
       await tester.pumpAndSettle();
+      if (find.text('Potwierdź model').evaluate().isNotEmpty) {
+        await tester.tap(find.text('Potwierdź model'));
+        await tester.pumpAndSettle();
+      }
 
       expect(result, isNotNull);
       expect(result!.saved, isTrue);

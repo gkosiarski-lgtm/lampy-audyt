@@ -51,6 +51,79 @@ class StatisticsScreen extends StatefulWidget {
     return up;
   }
 
+
+  static ({
+    Set<String> allMismatchIds,
+    Map<String, Set<String>> mismatchIdsByModel,
+    Map<String, List<String>> matchingModelsByCap,
+    Map<String, String> dominantCapByModel,
+  }) analyzeModelBatteryConsistency(Iterable<LampStatus> statuses) {
+    final active = statuses.where((s) => !s.isDeleted).toList();
+    // 1. Zliczamy czestosc par (model -> pojemnosc) wsrod wykonanych opraw bez adnotacji wyjatku
+    final Map<String, Map<String, int>> capCountsByModel = {};
+    final Map<String, Map<String, int>> modelCountsByCap = {};
+
+    for (final s in active) {
+      if (!s.hasBattery) continue;
+      if (s.comment.toLowerCase().contains('wyjątek rodzaju baterii')) continue;
+      final baseCode = normalizeLegendBaseCode(s.lampModel);
+      final cap = AwexModelCatalog.normalizeBatteryToMah(s.batteryCapacity);
+      if (baseCode.isEmpty || cap.isEmpty) continue;
+      capCountsByModel.putIfAbsent(baseCode, () => <String, int>{})[cap] =
+          (capCountsByModel[baseCode]?[cap] ?? 0) + 1;
+      modelCountsByCap.putIfAbsent(cap, () => <String, int>{})[baseCode] =
+          (modelCountsByCap[cap]?[baseCode] ?? 0) + 1;
+    }
+
+    // Dominujaca pojemnosc dla kazdego modelu (jesli probka >= 2 szt.)
+    final Map<String, String> dominantCapForModel = {};
+    capCountsByModel.forEach((mod, counts) {
+      final sorted = counts.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+      if (sorted.isNotEmpty && sorted.first.value >= 2) {
+        dominantCapForModel[mod] = sorted.first.key;
+      }
+    });
+
+    final Map<String, List<String>> matchingModelsByCap = {};
+    modelCountsByCap.forEach((cap, counts) {
+      final sorted = counts.entries.where((e) => e.value >= 2).toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+      if (sorted.isNotEmpty) {
+        matchingModelsByCap[cap] = sorted.map((e) => e.key).toList();
+      }
+    });
+
+    final Set<String> allMismatchIds = {};
+    final Map<String, Set<String>> mismatchIdsByModel = {};
+
+    for (final s in active) {
+      if (!s.hasBattery) continue;
+      if (s.comment.toLowerCase().contains('wyjątek rodzaju baterii')) continue;
+      final baseCode = normalizeLegendBaseCode(s.lampModel);
+      final cap = AwexModelCatalog.normalizeBatteryToMah(s.batteryCapacity);
+      if (baseCode.isEmpty || cap.isEmpty) continue;
+      final expectedCap = dominantCapForModel[baseCode];
+      if (expectedCap != null && expectedCap != cap) {
+        final normId = _normStatId(
+          s.actualId.trim().isNotEmpty && s.actualId.trim().toLowerCase() != 'brak'
+              ? s.actualId
+              : s.baseId,
+        );
+        if (normId.isNotEmpty) {
+          allMismatchIds.add(normId);
+          mismatchIdsByModel.putIfAbsent(baseCode, () => <String>{}).add(normId);
+        }
+      }
+    }
+
+    return (
+      allMismatchIds: allMismatchIds,
+      mismatchIdsByModel: mismatchIdsByModel,
+      matchingModelsByCap: matchingModelsByCap,
+      dominantCapByModel: dominantCapForModel,
+    );
+  }
+
   static String extractBatteryTech(LampStatus s) {
     final direct = s.batteryTech.trim();
     if (direct.isNotEmpty) {
@@ -178,7 +251,8 @@ class _StatBucket {
 }
 class _StatisticsScreenState extends State<StatisticsScreen> {
   bool _loading = true;
-  final Set<String> _allDoneIds = {}, _allRemainingIds = {};
+  final Set<String> _allDoneIds = {}, _allRemainingIds = {}, _allMismatchIds = {};
+  Map<String, Set<String>> _mismatchByModel = {};
   List<_StatBucket> _batteryBuckets = [], _modelBuckets = [];
 
   @override
@@ -235,8 +309,11 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
       if (ia >= 0) return -1; if (ib >= 0) return 1;
       return b.total.compareTo(a.total);
     });
+    final consistency = StatisticsScreen.analyzeModelBatteryConsistency(active);
     if (!mounted) return;
     setState(() {
+      _allMismatchIds..clear()..addAll(consistency.allMismatchIds);
+      _mismatchByModel = consistency.mismatchIdsByModel;
       _batteryBuckets = batMap.values.toList()..sort((a, b) => b.total.compareTo(a.total));
       _modelBuckets = modList; _loading = false;
     });
@@ -288,6 +365,37 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
               Text('● Do wymiany (prawa): ${_allRemainingIds.length}', style: TextStyle(fontSize: 12, color: Colors.amber.shade900, fontWeight: FontWeight.w600)),
             ]),
           ]))),
+          if (_allMismatchIds.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Card(
+              color: Colors.red.shade50,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10), side: BorderSide(color: Colors.red.shade400, width: 1.5)),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: () => _openOnMap('Rozbieżności model ↔ bateria (${_allMismatchIds.length})', _allMismatchIds),
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Row(
+                    children: [
+                      Icon(Icons.warning_amber_rounded, color: Colors.red.shade800, size: 26),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Rozbieżności model ↔ bateria: ${_allMismatchIds.length} szt.', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Colors.red.shade900)),
+                            const SizedBox(height: 2),
+                            Text('Dotknij, aby przejrzeć na planie ze strzałkami < > i poprawić lub zaakceptować wyjątek.', style: TextStyle(fontSize: 11, color: Colors.red.shade800)),
+                          ],
+                        ),
+                      ),
+                      Icon(Icons.chevron_right, color: Colors.red.shade800),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
           const Text('1. Zapotrzebowanie na baterie (wg pojemności i technologii)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           const SizedBox(height: 6),
@@ -306,7 +414,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                 Container(width: 48, padding: const EdgeInsets.symmetric(vertical: 4), decoration: BoxDecoration(color: Colors.grey.shade100, borderRadius: BorderRadius.circular(8)), child: Column(children: [SizedBox(width: 36, height: 20, child: CustomPaint(painter: _StatLegendPainter(m.symbol))), const SizedBox(height: 2), Text(m.title, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800))])),
                 const SizedBox(width: 10),
                 Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text('Model ${m.title}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)), Text('Razem: ${m.total}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12))]),
+                  Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Expanded(child: Row(children: [Text('Model ${m.title}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)), if ((_mismatchByModel[m.symbol]?.isNotEmpty ?? false)) ...[const SizedBox(width: 6), InkWell(onTap: () => _openOnMap('Niezgodne baterie: Model ${m.title}', _mismatchByModel[m.symbol]!), child: Container(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2), decoration: BoxDecoration(color: Colors.red.shade100, borderRadius: BorderRadius.circular(6), border: Border.all(color: Colors.red.shade400)), child: Text('⚠️ ${_mismatchByModel[m.symbol]!.length}', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.red.shade900))))]])), Text('Razem: ${m.total}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12))]),
                   if (m.subtitle.isNotEmpty) Text(m.subtitle, maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: Colors.grey.shade700)),
                 ])),
               ]),
