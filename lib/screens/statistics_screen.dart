@@ -251,6 +251,7 @@ class _StatBucket {
 }
 class _StatisticsScreenState extends State<StatisticsScreen> {
   bool _loading = true;
+  int _moduleBatteryMode = 0;
   final Set<String> _allDoneIds = {}, _allRemainingIds = {}, _allMismatchIds = {};
   Map<String, Set<String>> _mismatchByModel = {};
   List<_StatBucket> _batteryBuckets = [], _modelBuckets = [];
@@ -293,15 +294,20 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
       final batLabel = resolveBatteryLabel(s, parsed, baseCode, tech);
       final normId = _normStatId(s.actualId.trim().isNotEmpty && s.actualId.trim().toLowerCase() != 'brak' ? s.actualId : s.baseId);
       final keyId = normId.isNotEmpty ? normId : 'IDL_${s.idl}';
-      if (s.hasBattery) { _allDoneIds.add(keyId); } else { _allRemainingIds.add(keyId); }
+      final bool countAsRemaining = !s.hasBattery && (
+        _moduleBatteryMode == 2
+            ? true
+            : (_moduleBatteryMode == 1 ? s.hasModule : !s.hasModule)
+      );
+      if (s.hasBattery) { _allDoneIds.add(keyId); } else if (countAsRemaining) { _allRemainingIds.add(keyId); }
       final bBucket = batMap.putIfAbsent(batLabel, () => _StatBucket(key: batLabel, title: batLabel, isSpecialTech: tech.toUpperCase() != 'NIMH'));
-      if (s.hasBattery) { bBucket.doneIds.add(keyId); } else { bBucket.remainingIds.add(keyId); }
+      if (s.hasBattery) { bBucket.doneIds.add(keyId); } else if (countAsRemaining) { bBucket.remainingIds.add(keyId); }
       final modKey = baseCode.isNotEmpty ? baseCode : 'INNE';
       final fullName = StatisticsScreen.legendDescriptions[baseCode] ?? (parsed.fullName.isNotEmpty ? parsed.fullName : 'Brak przypisanego modelu');
       final mBucket = modMap.putIfAbsent(modKey, () => _StatBucket(key: modKey, title: baseCode.isNotEmpty ? baseCode : 'Nieznany', subtitle: fullName, symbol: baseCode));
-      if (s.hasBattery) { mBucket.doneIds.add(keyId); } else { mBucket.remainingIds.add(keyId); }
+      if (s.hasBattery) { mBucket.doneIds.add(keyId); } else if (countAsRemaining) { mBucket.remainingIds.add(keyId); }
       final prev = mBucket.batteryBreakdown[batLabel] ?? (done: 0, remaining: 0);
-      mBucket.batteryBreakdown[batLabel] = (done: prev.done + (s.hasBattery ? 1 : 0), remaining: prev.remaining + (s.hasBattery ? 0 : 1));
+      mBucket.batteryBreakdown[batLabel] = (done: prev.done + (s.hasBattery ? 1 : 0), remaining: prev.remaining + (countAsRemaining ? 1 : 0));
     }
     final modList = modMap.values.toList()..sort((a, b) {
       final ia = StatisticsScreen.legendOrder.indexOf(a.symbol), ib = StatisticsScreen.legendOrder.indexOf(b.symbol);
@@ -355,6 +361,23 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
       body: _loading ? const Center(child: CircularProgressIndicator()) : ListView(
         padding: EdgeInsets.fromLTRB(16, 12, 16, 24 + MediaQuery.of(context).viewPadding.bottom),
         children: [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: SegmentedButton<int>(
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment<int>(value: 0, label: Text('Bez samych modułów', style: TextStyle(fontSize: 11.5), textAlign: TextAlign.center)),
+                ButtonSegment<int>(value: 1, label: Text('Tylko moduł', style: TextStyle(fontSize: 11.5), textAlign: TextAlign.center)),
+                ButtonSegment<int>(value: 2, label: Text('Wszystkie', style: TextStyle(fontSize: 11.5), textAlign: TextAlign.center)),
+              ],
+              selected: {_moduleBatteryMode},
+              onSelectionChanged: (sel) {
+                if (sel.isEmpty) return;
+                setState(() => _moduleBatteryMode = sel.first);
+                _loadStats();
+              },
+            ),
+          ),
           Card(child: Padding(padding: const EdgeInsets.all(12), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('Postęp całkowity (dotknij pasek)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)), Text('Razem: $totalAll', style: const TextStyle(fontWeight: FontWeight.w700))]),
             const SizedBox(height: 8),
