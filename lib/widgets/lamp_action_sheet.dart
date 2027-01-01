@@ -1539,9 +1539,12 @@ class _LampActionSheetState extends State<LampActionSheet> {
   }
 
   Widget _buildLampNumberBadge() {
-    final String displayBase = _currentIdCtrl.text.trim().isNotEmpty
-        ? _currentIdCtrl.text.trim()
-        : widget.pin.rawId;
+    final savedActual = (widget.existingStatus?.actualId ?? '').trim();
+    final String displayBase = (savedActual.isNotEmpty && savedActual.toLowerCase() != 'brak')
+        ? savedActual
+        : (widget.pin.currentId.trim().isNotEmpty && widget.pin.currentId.trim().toLowerCase() != 'brak'
+            ? widget.pin.currentId.trim()
+            : widget.pin.rawId);
 
     if (_isDeleted) {
       return CustomPaint(

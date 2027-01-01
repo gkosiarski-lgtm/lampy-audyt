@@ -310,6 +310,31 @@ class LocalDb {
   /// Każdy punkt współrzędnych z bazy musi mieć pinezkę na planie.
   Future<void> ensurePinsFromStatuses() async {
     final db = await database;
+    final allStatuses = (await getAllStatusesMap()).values.toList();
+    // Jesli wiersz w Google Sheets ma juz przypisane wlasne wspolrzedne (coordsRaw),
+    // kasujemy surowe, niedocelowane piny z indeksera (is_manual_pin = 0) dla tego numeru,
+    // aby po reinstalacji lub u technika bez OCR nie zostawaly piny w pustych miejscach!
+    final Set<String> normIdsWithSheetCoords = {};
+    for (final s in allStatuses) {
+      if (GoogleSyncService.parseAllPdfCoords(s.coordsRaw).isNotEmpty) {
+        final b = IdUtils.normalizeRaw(s.baseId).toLowerCase();
+        final a = IdUtils.normalizeRaw(s.actualId).toLowerCase();
+        if (b.isNotEmpty) normIdsWithSheetCoords.add(b);
+        if (a.isNotEmpty && a != 'brak') normIdsWithSheetCoords.add(a);
+      }
+    }
+    if (normIdsWithSheetCoords.isNotEmpty) {
+      final rawAuto = (await db.query('lamp_pins', where: 'is_manual_pin = 0')).map(LampPin.fromMap).toList();
+      for (final ap in rawAuto) {
+        final ar = IdUtils.normalizeRaw(ap.rawId).toLowerCase();
+        final ac = IdUtils.normalizeRaw(ap.currentId).toLowerCase();
+        if ((ar.isNotEmpty && normIdsWithSheetCoords.contains(ar)) ||
+            (ac.isNotEmpty && normIdsWithSheetCoords.contains(ac))) {
+          if (ap.id != null) await db.delete('lamp_pins', where: 'id = ?', whereArgs: [ap.id]);
+        }
+      }
+    }
+
     final pins = (await db.query('lamp_pins')).map(LampPin.fromMap).toList();
     final manual = pins.where((p) => p.isManualPin).toList();
     final autoPins = pins.where((p) => !p.isManualPin).toList();

@@ -1609,7 +1609,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     final closestPin = _hitTestPin(tapX, tapY);
     if (_pendingMapPinPick != null && closestPin != null) {
       final pickState = _pendingMapPinPick!;
-      final isCandidate = pickState.candidates.any((c) => _isSamePin(c, closestPin));
+      final isCandidate = pickState.candidates.any((c) =>
+          _isSamePin(c, closestPin) ||
+          (c.pdfName.toLowerCase() == closestPin.pdfName.toLowerCase() &&
+              c.pageIndex == closestPin.pageIndex &&
+              pinDistance(c, closestPin) <= 14.0));
       if (!isCandidate) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Dotknij jedną z podświetlonych ramek duplikatu (użyj strzałek < >).')),
@@ -1618,7 +1622,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       }
       String entryStr(LampPin p) => GoogleSyncService.formatShortCoordEntry(p.pdfName, p.centerX, p.centerY);
       if (pickState.isSingleLampMultiView) {
-        final ordered = [closestPin, ...pickState.candidates.where((c) => !_isSamePin(c, closestPin))];
+        final ordered = [closestPin, ...pickState.candidates.where((c) =>
+            !_isSamePin(c, closestPin) &&
+            !(c.pdfName.toLowerCase() == closestPin.pdfName.toLowerCase() &&
+                c.pageIndex == closestPin.pageIndex &&
+                pinDistance(c, closestPin) <= 14.0))];
         await LocalDb.instance.saveFieldDecision(pickState.targetStatus, ordered, ordered.map(entryStr).join(';'));
         if (!mounted) return;
         setState(() {
@@ -1633,7 +1641,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         return;
       } else {
         await LocalDb.instance.saveFieldDecision(pickState.targetStatus, [closestPin], entryStr(closestPin));
-        final nextFree = pickState.candidates.where((c) => !_isSamePin(c, closestPin)).toList();
+        final nextFree = pickState.candidates.where((c) =>
+            !_isSamePin(c, closestPin) &&
+            !(c.pdfName.toLowerCase() == closestPin.pdfName.toLowerCase() &&
+                c.pageIndex == closestPin.pageIndex &&
+                pinDistance(c, closestPin) <= 14.0)).toList();
         if (pickState.remainingRows.isNotEmpty && nextFree.isNotEmpty) {
           final nextRow = pickState.remainingRows.first;
           final nextPin = nextFree.first;
@@ -2109,7 +2121,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           isSingleLampMultiView: true,
         );
       });
-      WidgetsBinding.instance.addPostFrameCallback((_) {
+      Future.delayed(const Duration(milliseconds: 150), () {
         if (mounted) _zoomToPin(firstPin);
       });
       return true;
@@ -2135,7 +2147,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           isSingleLampMultiView: false,
         );
       });
-      WidgetsBinding.instance.addPostFrameCallback((_) {
+      Future.delayed(const Duration(milliseconds: 150), () {
         if (mounted) _zoomToPin(firstPin);
       });
       return true;
