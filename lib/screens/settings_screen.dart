@@ -1464,7 +1464,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ],
           ),
         ),
-        actions: [FilledButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Zamknij'))],
+        actions: [TextButton.icon(
+            onPressed: () async {
+              Navigator.of(ctx).pop();
+              setState(() { _busy = true; _statusLog = 'Generowanie i wysyłanie raportu zgodności na Google Drive...'; });
+              try {
+                final msg = await RedOcrCalibratorService.generateAndUploadAuditReport(throwOnError: true);
+                if (mounted) {
+                  setState(() { _busy = false; _statusLog = msg; });
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+                }
+              } catch (e) {
+                if (mounted) {
+                  setState(() { _busy = false; _statusLog = 'Błąd wysyłki raportu: $e'; });
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Błąd wysyłki raportu: $e')));
+                }
+              }
+            },
+            icon: const Icon(Icons.cloud_upload_outlined, size: 18),
+            label: const Text('Wyślij raport na Dysk'),
+          ),
+          FilledButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Zamknij'))],
       ),
     );
   }

@@ -481,7 +481,19 @@ await tileFile.delete();
 } catch (_) {}
 }
 }
-final StringBuffer reportBuf = StringBuffer();
+    await generateAndUploadAuditReport(throwOnError: false);
+
+    return OcrCalibrationSummary(
+      totalPinsCreated: totalCalibratedOrAdded,
+      plansProcessed: processedPlans,
+      pinsByPdf: resultByPdf,
+    );
+  }
+
+  static Future<String> generateAndUploadAuditReport({bool throwOnError = true}) async {
+    final appDir = await getApplicationDocumentsDirectory();
+    final diagLogFile = File(p.join(appDir.path, 'raport_zgodnosci_latest.txt'));
+    final StringBuffer reportBuf = StringBuffer();
     reportBuf.writeln('=== RAPORT ZGODNOSCI: GOOGLE SHEETS <-> PLANY PDF (${DateTime.now().toIso8601String()}) ===');
     await LocalDb.instance.ensurePinsFromStatuses();
     final allFinalPins = await LocalDb.instance.getAllPins();
@@ -557,14 +569,15 @@ final StringBuffer reportBuf = StringBuffer();
     reportBuf.writeln('=== PODSUMOWANIE DUPLIKATOW: Duplikaty rzutu (klatki)=$duplikatyRzutuCount | Osobne oprawy o tym samym ID=$osobneOprawyDupCount ===');
 
     reportBuf.writeln('=== PODSUMOWANIE: Wierszy w bazie=${allStatuses.length} | Pinow na planach=${allFinalPins.length} | Brak na PDF=$missingOnPdfCount | Nadmiar na PDF=$extraOnPdfCount ===');
-    try { await diagLogFile.writeAsString(reportBuf.toString(), flush: true); await GoogleSyncService.uploadDiagnosticLogToDrive(diagLogFile); } catch (_) {}
-
-    return OcrCalibrationSummary(
-totalPinsCreated: totalCalibratedOrAdded,
-plansProcessed: processedPlans,
-pinsByPdf: resultByPdf,
-);
-}
+    await diagLogFile.writeAsString(reportBuf.toString(), flush: true);
+    try {
+      await GoogleSyncService.uploadDiagnosticLogToDrive(diagLogFile);
+      return 'Wysłano raport zgodności na Google Drive.';
+    } catch (e) {
+      if (throwOnError) rethrow;
+      return 'Zapisano lokalnie, ale błąd wysyłki na Dysk: $e';
+    }
+  }
 }
 class _IsolateTilePayload {
 final int width;
