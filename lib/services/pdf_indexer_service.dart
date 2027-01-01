@@ -876,4 +876,103 @@ class PdfIndexerService {
     await LocalDb.instance.replacePinsForPdf(pdfName, filteredPins);
     return filteredPins.length;
   }
+
+  /// Przelicza symbole modeli (Q1-Y4) dla juz docelowanych wspolrzednych OCR na podstawie wektorowych etykiet w PDF.
+  static Future<List<LampPin>> recalibrateModelsForPins({
+    required String filePath,
+    required List<LampPin> pins,
+  }) async {
+    if (pins.isEmpty) return pins;
+    final File f = File(filePath);
+    if (!f.existsSync()) return pins;
+
+    final bytes = await f.readAsBytes();
+    final PdfDocument document = PdfDocument(inputBytes: bytes);
+    final PdfTextExtractor extractor = PdfTextExtractor(document);
+
+    final Map<int, List<_ModelToken>> tokensByPage = {};
+    for (int pageIdx = 0; pageIdx < document.pages.count; pageIdx++) {
+      final lines = extractor.extractTextLines(startPageIndex: pageIdx, endPageIndex: pageIdx);
+      final List<_ModelToken> pageTokens = [];
+      for (final line in lines) {
+        for (final word in line.wordCollection) {
+          final rawTxt = word.text.trim();
+          if (rawTxt.isEmpty) continue;
+          final wRaw = (word.bounds.right - word.bounds.left).abs();
+          final hRaw = (word.bounds.bottom - word.bounds.top).abs();
+          final shortRaw = min(wRaw, hRaw);
+          final longRaw = max(wRaw, hRaw);
+          final modelTag = _extractModelLabel(rawTxt);
+          if (modelTag != null && shortRaw <= 28.0 && longRaw <= 65.0) {
+            pageTokens.add(
+              _ModelToken(
+                model: modelTag,
+                cx: (word.bounds.left + word.bounds.right) / 2.0,
+                cy: (word.bounds.top + word.bounds.bottom) / 2.0,
+              ),
+            );
+          }
+        }
+      }
+      tokensByPage[pageIdx] = pageTokens;
+    }
+    document.dispose();
+
+    final List<LampPin> updated = [];
+    for (final pin in pins) {
+      final pageTokens = tokensByPage[pin.pageIndex] ?? const <_ModelToken>[];
+      if (pageTokens.isEmpty) {
+        updated.add(pin);
+        continue;
+      }
+      final double rawCx = pin.centerX;
+      final double rawCy = pin.centerY;
+      final bool isVertical = (pin.y1 - pin.y0).abs() > (pin.x1 - pin.x0).abs() * 1.25;
+
+      String bestModel = '';
+      double bestScore = 80.0;
+      for (final tok in pageTokens) {
+        final dx = tok.cx - rawCx;
+        final dy = tok.cy - rawCy;
+        final double weightedDist;
+        if (isVertical) {
+          weightedDist = (dx <= 12.0 && dx >= -65.0 && dy.abs() <= 55.0)
+              ? sqrt(pow(dx * 0.5, 2) + pow(dy * 0.6, 2))
+              : sqrt(pow(dx, 2) + pow(dy, 2));
+        } else {
+          weightedDist = (dy <= 8.0 && dy >= -65.0 && dx.abs() <= 45.0)
+              ? sqrt(pow(dx * 0.6, 2) + pow(dy * 0.5, 2))
+              : sqrt(pow(dx, 2) + pow(dy, 2));
+        }
+        if (weightedDist < bestScore) {
+          bestScore = weightedDist;
+          bestModel = tok.model;
+        }
+      }
+
+      if (bestModel.isNotEmpty && bestModel != pin.detectedModel) {
+        updated.add(
+          LampPin(
+            id: pin.id,
+            pdfName: pin.pdfName,
+            pageIndex: pin.pageIndex,
+            rawId: pin.rawId,
+            currentId: pin.currentId,
+            idl: pin.idl,
+            detectedModel: bestModel,
+            x0: pin.x0,
+            y0: pin.y0,
+            x1: pin.x1,
+            y1: pin.y1,
+            pageWidth: pin.pageWidth,
+            pageHeight: pin.pageHeight,
+            isManualPin: pin.isManualPin,
+          ),
+        );
+      } else {
+        updated.add(pin);
+      }
+    }
+    return updated;
+  }
 }

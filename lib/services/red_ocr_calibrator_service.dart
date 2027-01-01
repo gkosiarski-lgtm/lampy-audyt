@@ -462,8 +462,13 @@ deduplicatedPins[dupIdx] = p;
           final sKey = '${dp.pageIndex}|${(dp.centerX / 18.0).round()}|${(dp.centerY / 18.0).round()}';
           return (idsPerSpot[sKey]?.length ?? 0) <= 2;
         }).toList();
-        await LocalDb.instance.replacePinsForPdf(pdfName, cleanFinalPins);
-        resultByPdf[pdfName] = cleanFinalPins;
+        emitLog(pIdx + 1, plans.length, pdfName, 1, 1, 'Krok 3/3: Dopasowanie modeli opraw wg docelowanych ramek…');
+        final recalibratedPins = await PdfIndexerService.recalibrateModelsForPins(
+          filePath: plan.filePath,
+          pins: cleanFinalPins,
+        );
+        await LocalDb.instance.replacePinsForPdf(pdfName, recalibratedPins);
+        resultByPdf[pdfName] = recalibratedPins;
 totalCalibratedOrAdded += calibratedPinIndices.length;
 processedPlans++;
 }
