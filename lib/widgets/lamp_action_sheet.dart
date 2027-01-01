@@ -1107,6 +1107,87 @@ class _LampActionSheetState extends State<LampActionSheet> {
       }
     }
 
+    if (!_isDeleted) {
+      final currentModelTxt = _modelCtrl.text.trim().isNotEmpty
+          ? _modelCtrl.text.trim()
+          : _mapSuggestedModel.trim();
+      if (_isModelUnverified || currentModelTxt.isEmpty) {
+        if (!mounted) return;
+        final confirmModel = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Potwierdź model oprawy'),
+            content: Text(
+              currentModelTxt.isNotEmpty
+                  ? 'Nie potwierdzono jeszcze rodzaju oprawy:\n\n$currentModelTxt\n\nCzy potwierdzasz ten model?'
+                  : 'Nie wybrano rodzaju oprawy. Wróć do karty i wybierz model z listy.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Wróć do karty'),
+              ),
+              if (currentModelTxt.isNotEmpty)
+                FilledButton(
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                  child: const Text('Potwierdź model'),
+                ),
+            ],
+          ),
+        );
+        if (confirmModel != true || !mounted) return;
+        setState(() {
+          _modelCtrl.text = currentModelTxt;
+          _isModelUnverified = false;
+          _applyTypicalBatteryForConfirmedModel(currentModelTxt);
+        });
+      }
+
+      if (_hasBattery) {
+        final chosenCap = AwexModelCatalog.normalizeBatteryToMah(_batCapCtrl.text);
+        final confirmedBase = StatisticsScreen.normalizeLegendBaseCode(_modelCtrl.text);
+        final hasExceptionNote = _commentCtrl.text.toLowerCase().contains('wyjątek rodzaju baterii');
+        if (chosenCap.isNotEmpty && confirmedBase.isNotEmpty && !hasExceptionNote) {
+          final analysis = StatisticsScreen.analyzeModelBatteryConsistency(widget.allStatuses.values);
+          final expectedCap = analysis.dominantCapByModel[confirmedBase] ?? '';
+          if (expectedCap.isNotEmpty && expectedCap != chosenCap) {
+            if (!mounted) return;
+            final acceptException = await showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: Row(
+                  children: [
+                    Icon(Icons.warning_amber_rounded, color: Colors.red.shade700),
+                    const SizedBox(width: 8),
+                    const Expanded(child: Text('Niewłaściwa bateria')),
+                  ],
+                ),
+                content: Text(
+                  'Dla oprawy $confirmedBase typowa bateria w bazie to $expectedCap, a wybrano $chosenCap.\n\nCo chcesz zrobić?',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(ctx).pop(false),
+                    child: const Text('Wróć i popraw baterię'),
+                  ),
+                  FilledButton(
+                    style: FilledButton.styleFrom(backgroundColor: Colors.deepOrange.shade700),
+                    onPressed: () => Navigator.of(ctx).pop(true),
+                    child: const Text('Zaakceptuj wyjątek baterii'),
+                  ),
+                ],
+              ),
+            );
+            if (acceptException != true || !mounted) return;
+            final curCom = _commentCtrl.text.trim();
+            _commentCtrl.text = curCom.isEmpty
+                ? 'wyjątek rodzaju baterii'
+                : '$curCom; wyjątek rodzaju baterii';
+          }
+        }
+      }
+    }
+
     setState(() => _saving = true);
 
     try {
@@ -2153,6 +2234,8 @@ class _LampActionSheetState extends State<LampActionSheet> {
                         _modelCtrl.text = val;
                         _isModelUnverified = false;
                         _applyTypicalBatteryForConfirmedModel(val);
+                        _applyTypicalBatteryForConfirmedModel(val);
+                        _applyTypicalBatteryForConfirmedModel(val);
                         final parsedVal = AwexModelCatalog.parseModelEntry(val);
                         if (parsedVal.code.isNotEmpty) {
                           _estimatedModelBattery = AwexModelCatalog.defaultBatteryForCode(parsedVal.code);
@@ -2503,6 +2586,8 @@ class _LampActionSheetState extends State<LampActionSheet> {
     _markDirty(() {
       _modelCtrl.text = _mapSuggestedModel;
       _isModelUnverified = false;
+      _applyTypicalBatteryForConfirmedModel(_mapSuggestedModel);
+      _applyTypicalBatteryForConfirmedModel(_mapSuggestedModel);
       _applyTypicalBatteryForConfirmedModel(_mapSuggestedModel);
       if (_batCapCtrl.text.trim().isEmpty && _estimatedModelBattery.isNotEmpty) {
         _batCapCtrl.text = _estimatedModelBattery;

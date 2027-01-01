@@ -294,6 +294,10 @@ void main() {
         await tester.tap(find.text('Potwierdź model'));
         await tester.pumpAndSettle();
       }
+      if (find.text('Potwierdź model').evaluate().isNotEmpty) {
+        await tester.tap(find.text('Potwierdź model'));
+        await tester.pumpAndSettle();
+      }
 
       expect(result, isNotNull);
       expect(result!.saved, isTrue);
