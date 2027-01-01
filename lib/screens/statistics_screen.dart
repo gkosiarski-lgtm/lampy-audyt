@@ -3,8 +3,53 @@ import '../models/lamp_record.dart';
 import '../services/awex_model_catalog.dart';
 import '../services/local_db.dart';
 
+class StatMapFilterResult {
+  final String title;
+  final Set<String> normIds;
+  const StatMapFilterResult({required this.title, required this.normIds});
+}
+
 class StatisticsScreen extends StatefulWidget {
   const StatisticsScreen({super.key});
+
+  static const Map<String, String> legendDescriptions = {
+    'Q1': 'Oprawa typu AXPO/6W/B/2/SE/RU/WH IP65 firmy AWEX',
+    'Q2': 'Oprawa typu AXPC/6W/B/2/SE/RU/WH IP65 firmy AWEX',
+    'Q5': 'Oprawa typu AXNO/6W/B/2/SE/RU/WH IP65 firmy AWEX',
+    'Q6': 'Oprawa typu AXNC/6W/B/2/SE/RU/WH IP65 firmy AWEX',
+    'R1': 'Oprawa typu AXNA/6W/B/2/SE/RU/WH IP65 firmy AWEX',
+    'H1': 'Oprawa typu HWM/3,2W/B/2/SE/RU/TR IP65 firmy AWEX',
+    'H3': 'Oprawa typu HWD/3x1W/B/2/SE/RU/TR IP65 z soczewkami do wysokości 12m firmy AWEX',
+    'P2': 'Oprawa typu TL/3,2W/B/2/SE/RU/TR IP65 firmy AWEX',
+    'P4': 'Oprawa typu ODB/3x1W/B/2/SE/RU/WH IP65 + termostat HTR20 i grzałka firmy AWEX',
+    'Y2': 'Oprawa typu IFAS/1,2W/B/2/SA/RU/GR IP44 + piktogram firmy AWEX',
+    'Y3': 'Oprawa typu HL/1,2W/B/2/SA/RU/OP IP65 + piktogram firmy AWEX',
+    'Y4': 'Oprawa typu HLD/1,2W/B/2/SA/RU/OP IP65 + piktogram firmy AWEX',
+  };
+
+  static const List<String> legendOrder = ['Q1', 'Q2', 'Q5', 'Q6', 'R1', 'H1', 'H3', 'P2', 'P4', 'Y2', 'Y3', 'Y4'];
+
+  static String normalizeLegendBaseCode(String rawLampModel) {
+    final parsed = AwexModelCatalog.parseModelEntry(rawLampModel);
+    final rawCode = parsed.code.isNotEmpty
+        ? parsed.code
+        : (AwexModelCatalog.extractPlanModelCode(rawLampModel) ?? '');
+    final up = rawCode.trim().toUpperCase().replaceAll(' ', '');
+    if (up.isEmpty) return '';
+    if (up.startsWith('Q1')) return 'Q1';
+    if (up.startsWith('Q2')) return 'Q2';
+    if (up.startsWith('Q5')) return 'Q5';
+    if (up.startsWith('Q6')) return 'Q6';
+    if (up.startsWith('R1')) return 'R1';
+    if (up.startsWith('H1')) return 'H1';
+    if (up.startsWith('H3')) return 'H3';
+    if (up.startsWith('P2')) return 'P2';
+    if (up.startsWith('P4')) return 'P4';
+    if (up.startsWith('Y2')) return 'Y2';
+    if (up.startsWith('Y3')) return 'Y3';
+    if (up.startsWith('Y4')) return 'Y4';
+    return up;
+  }
 
   static String extractBatteryTech(LampStatus s) {
     final direct = s.batteryTech.trim();
@@ -34,13 +79,13 @@ class StatisticsScreen extends StatefulWidget {
     if (s.startsWith('$d.$m.$y') || s.startsWith('$d-$m-$y') || s.startsWith('$d/$m/$y')) return true;
     return false;
   }
-
-  static Future<void> showDailySummaryDialog(BuildContext context) async {
+  static Future<StatMapFilterResult?> showDailySummaryDialog(BuildContext context) async {
     final now = DateTime.now();
     final statusesMap = await LocalDb.instance.getAllStatusesMap();
     final active = statusesMap.values.where((s) => !s.isDeleted).toList();
     int todayAllOps = 0, todayBatteries = 0, todayModules = 0;
-    final Map<String, int> todayBatByType = {};
+    final Map<String, Set<String>> todayIdsByType = {};
+    final Set<String> allTodayBatIds = {};
 
     for (final s in active) {
       if (!isTodayDateString(s.updatedAt, now)) continue;
@@ -48,79 +93,65 @@ class StatisticsScreen extends StatefulWidget {
       if (s.hasModule) todayModules++;
       if (s.hasBattery) {
         todayBatteries++;
+        final normId = _normStatId(s.actualId.trim().isNotEmpty && s.actualId.trim().toLowerCase() != 'brak' ? s.actualId : s.baseId);
+        if (normId.isNotEmpty) allTodayBatIds.add(normId);
         final parsed = AwexModelCatalog.parseModelEntry(s.lampModel);
-        final cap = AwexModelCatalog.normalizeBatteryToMah(
-          s.batteryCapacity.trim().isNotEmpty ? s.batteryCapacity : parsed.batteryCapacity,
-        );
+        final cap = AwexModelCatalog.normalizeBatteryToMah(s.batteryCapacity.trim().isNotEmpty ? s.batteryCapacity : parsed.batteryCapacity);
         final tech = extractBatteryTech(s);
         final label = '${cap.isNotEmpty ? cap : "Nieokreślona"} ($tech)';
-        todayBatByType[label] = (todayBatByType[label] ?? 0) + 1;
+        if (normId.isNotEmpty) todayIdsByType.putIfAbsent(label, () => <String>{}).add(normId);
       }
     }
-    final sortedTypes = todayBatByType.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
-    if (!context.mounted) return;
+    final sortedTypes = todayIdsByType.entries.toList()..sort((a, b) => b.value.length.compareTo(a.value.length));
+    if (!context.mounted) return null;
 
-    await showDialog<void>(
+    return await showDialog<StatMapFilterResult>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Row(
-          children: [
-            Icon(Icons.today, color: Colors.indigo.shade700),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                'Bilans dnia (${now.day.toString().padLeft(2, '0')}.${now.month.toString().padLeft(2, '0')}.${now.year})',
-                style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-              ),
+        title: Row(children: [
+          Icon(Icons.today, color: Colors.indigo.shade700),
+          const SizedBox(width: 8),
+          Expanded(child: Text('Bilans dnia (${now.day.toString().padLeft(2, '0')}.${now.month.toString().padLeft(2, '0')}.${now.year})', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold))),
+        ]),
+        content: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          InkWell(
+            onTap: allTodayBatIds.isEmpty ? null : () => Navigator.of(ctx).pop(StatMapFilterResult(title: 'Dzisiejsze wymiany baterii (${allTodayBatIds.length})', normIds: allTodayBatIds)),
+            child: Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: Colors.green.shade50, borderRadius: BorderRadius.circular(8), border: Border.all(color: Colors.green.shade300)),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('Wymienione baterie dzisiaj: $todayBatteries szt.', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.green.shade900)),
+                const SizedBox(height: 4),
+                Text('Wszystkie obsłużone oprawy dzisiaj: $todayAllOps szt.', style: const TextStyle(fontSize: 13)),
+                if (todayModules > 0) Text('Wymienione moduły dzisiaj: $todayModules szt.', style: const TextStyle(fontSize: 13)),
+              ]),
             ),
-          ],
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.green.shade50,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: Colors.green.shade300),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Wymienione baterie dzisiaj: $todayBatteries szt.', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15, color: Colors.green.shade900)),
-                    const SizedBox(height: 4),
-                    Text('Wszystkie obsłużone oprawy dzisiaj: $todayAllOps szt.', style: const TextStyle(fontSize: 13)),
-                    if (todayModules > 0) Text('Wymienione moduły dzisiaj: $todayModules szt.', style: const TextStyle(fontSize: 13)),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-              const Text('Zużyte baterie dzisiaj (wg typu i technologii):', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
-              const SizedBox(height: 6),
-              if (sortedTypes.isEmpty)
-                Text('Brak zapisanych wymian baterii z dzisiejszą datą.', style: TextStyle(fontSize: 12, color: Colors.grey.shade700))
-              else
-                ...sortedTypes.map((e) => Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 3),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Expanded(child: Text('• ${e.key}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600))),
-                          Text('${e.value} szt.', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
-                        ],
-                      ),
-                    )),
-            ],
           ),
-        ),
+          const SizedBox(height: 12),
+          const Text('Zużyte baterie dzisiaj (dotknij, aby pokazać na planie):', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+          const SizedBox(height: 6),
+          if (sortedTypes.isEmpty)
+            Text('Brak zapisanych wymian baterii z dzisiejszą datą.', style: TextStyle(fontSize: 12, color: Colors.grey.shade700))
+          else
+            ...sortedTypes.map((e) => InkWell(
+                  onTap: () => Navigator.of(ctx).pop(StatMapFilterResult(title: 'Dzisiaj: ${e.key}', normIds: e.value)),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 5),
+                    child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                      Expanded(child: Text('• ${e.key}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, decoration: TextDecoration.underline))),
+                      Text('${e.value.length} szt.', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+                    ]),
+                  ),
+                )),
+        ])),
         actions: [
           TextButton(
-            onPressed: () {
+            onPressed: () async {
               Navigator.of(ctx).pop();
-              Navigator.of(context).push(MaterialPageRoute(builder: (_) => const StatisticsScreen()));
+              final res = await Navigator.of(context).push<StatMapFilterResult>(MaterialPageRoute(builder: (_) => const StatisticsScreen()));
+              if (res != null && context.mounted) {
+                // Wynik przekazany wyzej
+              }
             },
             child: const Text('Pełna statystyka'),
           ),
@@ -133,25 +164,25 @@ class StatisticsScreen extends StatefulWidget {
   @override
   State<StatisticsScreen> createState() => _StatisticsScreenState();
 }
+
 class _StatBucket {
   final String key, title, subtitle, symbol;
   final bool isSpecialTech;
-  int done = 0, remaining = 0;
+  final Set<String> doneIds = {};
+  final Set<String> remainingIds = {};
   final Map<String, ({int done, int remaining})> batteryBreakdown = {};
   _StatBucket({required this.key, required this.title, this.subtitle = '', this.symbol = '', this.isSpecialTech = false});
+  int get done => doneIds.length;
+  int get remaining => remainingIds.length;
   int get total => done + remaining;
 }
-
 class _StatisticsScreenState extends State<StatisticsScreen> {
   bool _loading = true;
-  int _totalDone = 0, _totalRemaining = 0;
+  final Set<String> _allDoneIds = {}, _allRemainingIds = {};
   List<_StatBucket> _batteryBuckets = [], _modelBuckets = [];
 
   @override
-  void initState() {
-    super.initState();
-    _loadStats();
-  }
+  void initState() { super.initState(); _loadStats(); }
 
   Future<void> _loadStats() async {
     setState(() => _loading = true);
@@ -159,9 +190,8 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     final active = statusesMap.values.where((s) => !s.isDeleted).toList();
     final Map<String, Map<String, int>> doneBatFreqByBaseCode = {};
     for (final s in active) {
+      final baseCode = StatisticsScreen.normalizeLegendBaseCode(s.lampModel);
       final parsed = AwexModelCatalog.parseModelEntry(s.lampModel);
-      final rawCode = parsed.code.isNotEmpty ? parsed.code : (AwexModelCatalog.extractPlanModelCode(s.lampModel) ?? '');
-      final baseCode = AwexModelCatalog.baseCodeFromPlanCode(rawCode);
       final normCap = AwexModelCatalog.normalizeBatteryToMah(s.batteryCapacity.trim().isNotEmpty ? s.batteryCapacity : parsed.batteryCapacity);
       if (baseCode.isNotEmpty && normCap.isNotEmpty) {
         final freq = doneBatFreqByBaseCode.putIfAbsent(baseCode, () => <String, int>{});
@@ -181,35 +211,44 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
       return 'Nieokreślona bateria • $tech';
     }
     final Map<String, _StatBucket> batMap = {}, modMap = {};
-    int allDone = 0, allRem = 0;
+    _allDoneIds.clear(); _allRemainingIds.clear();
     for (final s in active) {
       final parsed = AwexModelCatalog.parseModelEntry(s.lampModel);
-      final rawCode = parsed.code.isNotEmpty ? parsed.code : (AwexModelCatalog.extractPlanModelCode(s.lampModel) ?? '');
-      final baseCode = AwexModelCatalog.baseCodeFromPlanCode(rawCode);
+      final baseCode = StatisticsScreen.normalizeLegendBaseCode(s.lampModel);
       final tech = StatisticsScreen.extractBatteryTech(s);
-      final bool isSpecial = tech.toUpperCase() != 'NIMH';
       final batLabel = resolveBatteryLabel(s, parsed, baseCode, tech);
-      if (s.hasBattery) { allDone++; } else { allRem++; }
-      final bBucket = batMap.putIfAbsent(batLabel, () => _StatBucket(key: batLabel, title: batLabel, isSpecialTech: isSpecial));
-      if (s.hasBattery) { bBucket.done++; } else { bBucket.remaining++; }
-      final modKey = rawCode.isNotEmpty ? rawCode : (parsed.fullName.isNotEmpty ? parsed.fullName : 'Brak modelu');
-      final fullName = parsed.fullName.isNotEmpty ? parsed.fullName : (AwexModelCatalog.codeToFullName[baseCode] ?? '');
-      final mBucket = modMap.putIfAbsent(modKey, () => _StatBucket(key: modKey, title: rawCode.isNotEmpty ? rawCode : 'Nieznany', subtitle: fullName, symbol: baseCode));
-      if (s.hasBattery) { mBucket.done++; } else { mBucket.remaining++; }
+      final normId = _normStatId(s.actualId.trim().isNotEmpty && s.actualId.trim().toLowerCase() != 'brak' ? s.actualId : s.baseId);
+      final keyId = normId.isNotEmpty ? normId : 'IDL_${s.idl}';
+      if (s.hasBattery) { _allDoneIds.add(keyId); } else { _allRemainingIds.add(keyId); }
+      final bBucket = batMap.putIfAbsent(batLabel, () => _StatBucket(key: batLabel, title: batLabel, isSpecialTech: tech.toUpperCase() != 'NIMH'));
+      if (s.hasBattery) { bBucket.doneIds.add(keyId); } else { bBucket.remainingIds.add(keyId); }
+      final modKey = baseCode.isNotEmpty ? baseCode : 'INNE';
+      final fullName = StatisticsScreen.legendDescriptions[baseCode] ?? (parsed.fullName.isNotEmpty ? parsed.fullName : 'Brak przypisanego modelu');
+      final mBucket = modMap.putIfAbsent(modKey, () => _StatBucket(key: modKey, title: baseCode.isNotEmpty ? baseCode : 'Nieznany', subtitle: fullName, symbol: baseCode));
+      if (s.hasBattery) { mBucket.doneIds.add(keyId); } else { mBucket.remainingIds.add(keyId); }
       final prev = mBucket.batteryBreakdown[batLabel] ?? (done: 0, remaining: 0);
       mBucket.batteryBreakdown[batLabel] = (done: prev.done + (s.hasBattery ? 1 : 0), remaining: prev.remaining + (s.hasBattery ? 0 : 1));
     }
+    final modList = modMap.values.toList()..sort((a, b) {
+      final ia = StatisticsScreen.legendOrder.indexOf(a.symbol), ib = StatisticsScreen.legendOrder.indexOf(b.symbol);
+      if (ia >= 0 && ib >= 0) return ia.compareTo(ib);
+      if (ia >= 0) return -1; if (ib >= 0) return 1;
+      return b.total.compareTo(a.total);
+    });
     if (!mounted) return;
     setState(() {
-      _totalDone = allDone; _totalRemaining = allRem;
       _batteryBuckets = batMap.values.toList()..sort((a, b) => b.total.compareTo(a.total));
-      _modelBuckets = modMap.values.toList()..sort((a, b) => b.total.compareTo(a.total));
-      _loading = false;
+      _modelBuckets = modList; _loading = false;
     });
   }
 
-  Widget _buildDualProgressBar({required int done, required int remaining, double height = 30}) {
-    final total = done + remaining;
+  void _openOnMap(String label, Set<String> ids) {
+    final cleanIds = ids.where((id) => !id.startsWith('IDL_')).toSet();
+    if (cleanIds.isEmpty) { ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Brak opraw z przypisanym numerem na planie w tej grupie.'))); return; }
+    Navigator.of(context).pop(StatMapFilterResult(title: label, normIds: cleanIds));
+  }
+  Widget _buildDualProgressBar({required String groupTitle, required Set<String> doneIds, required Set<String> remainingIds, double height = 30}) {
+    final done = doneIds.length, remaining = remainingIds.length, total = done + remaining;
     final double ratio = total > 0 ? (done / total).clamp(0.0, 1.0) : 0.0;
     final int doneFlex = total == 0 ? 1 : (ratio * 1000).round().clamp(0, 1000);
     final int remFlex = total == 0 ? 1 : (1000 - doneFlex);
@@ -218,36 +257,35 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
       child: Container(
         height: height,
         decoration: BoxDecoration(border: Border.all(color: Colors.grey.shade400, width: 1), borderRadius: BorderRadius.circular(8)),
-        child: Row(
-          children: [
-            if (done > 0 || total == 0)
-              Expanded(flex: doneFlex == 0 ? 1 : doneFlex, child: Container(color: Colors.green.shade600, alignment: Alignment.center, padding: const EdgeInsets.symmetric(horizontal: 6), child: Text('$done', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 13)))),
-            if (remaining > 0 || total == 0)
-              Expanded(flex: remFlex == 0 ? 1 : remFlex, child: Container(color: Colors.amber.shade700, alignment: Alignment.center, padding: const EdgeInsets.symmetric(horizontal: 6), child: Text('$remaining', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 13)))),
-          ],
-        ),
+        child: Row(children: [
+          if (done > 0 || total == 0)
+            Expanded(flex: doneFlex == 0 ? 1 : doneFlex, child: InkWell(onTap: done > 0 ? () => _openOnMap('$groupTitle — zrobione ($done)', doneIds) : null, child: Container(color: Colors.green.shade600, alignment: Alignment.center, padding: const EdgeInsets.symmetric(horizontal: 6), child: Text('$done', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 13))))),
+          if (remaining > 0 || total == 0)
+            Expanded(flex: remFlex == 0 ? 1 : remFlex, child: InkWell(onTap: remaining > 0 ? () => _openOnMap('$groupTitle — do zrobienia ($remaining)', remainingIds) : null, child: Container(color: Colors.amber.shade700, alignment: Alignment.center, padding: const EdgeInsets.symmetric(horizontal: 6), child: Text('$remaining', style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 13))))),
+        ]),
       ),
     );
   }
+
   @override
   Widget build(BuildContext context) {
-    final totalAll = _totalDone + _totalRemaining;
+    final totalAll = _allDoneIds.length + _allRemainingIds.length;
     return Scaffold(
       appBar: AppBar(title: const Text('Statystyka wymiany baterii'), actions: [
-        IconButton(tooltip: 'Bilans dzisiejszy', icon: const Icon(Icons.today), onPressed: () => StatisticsScreen.showDailySummaryDialog(context)),
+        IconButton(tooltip: 'Bilans dzisiejszy', icon: const Icon(Icons.today), onPressed: () async { final res = await StatisticsScreen.showDailySummaryDialog(context); if (res != null && mounted) Navigator.of(context).pop(res); }),
         IconButton(tooltip: 'Odśwież', icon: const Icon(Icons.refresh), onPressed: _loading ? null : _loadStats),
       ]),
       body: _loading ? const Center(child: CircularProgressIndicator()) : ListView(
         padding: EdgeInsets.fromLTRB(16, 12, 16, 24 + MediaQuery.of(context).viewPadding.bottom),
         children: [
           Card(child: Padding(padding: const EdgeInsets.all(12), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('Postęp całkowity (aktywne oprawy)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)), Text('Razem: $totalAll', style: const TextStyle(fontWeight: FontWeight.w700))]),
+            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [const Text('Postęp całkowity (dotknij pasek)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)), Text('Razem: $totalAll', style: const TextStyle(fontWeight: FontWeight.w700))]),
             const SizedBox(height: 8),
-            _buildDualProgressBar(done: _totalDone, remaining: _totalRemaining, height: 34),
+            _buildDualProgressBar(groupTitle: 'Wszystkie oprawy', doneIds: _allDoneIds, remainingIds: _allRemainingIds, height: 34),
             const SizedBox(height: 6),
             Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-              Text('● Wymienione (lewa): $_totalDone', style: TextStyle(fontSize: 12, color: Colors.green.shade800, fontWeight: FontWeight.w600)),
-              Text('● Do wymiany (prawa): $_totalRemaining', style: TextStyle(fontSize: 12, color: Colors.amber.shade900, fontWeight: FontWeight.w600)),
+              Text('● Wymienione (lewa): ${_allDoneIds.length}', style: TextStyle(fontSize: 12, color: Colors.green.shade800, fontWeight: FontWeight.w600)),
+              Text('● Do wymiany (prawa): ${_allRemainingIds.length}', style: TextStyle(fontSize: 12, color: Colors.amber.shade900, fontWeight: FontWeight.w600)),
             ]),
           ]))),
           const SizedBox(height: 12),
@@ -256,20 +294,16 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
           ..._batteryBuckets.map((b) => Card(color: b.isSpecialTech ? Colors.deepPurple.shade50 : null, margin: const EdgeInsets.only(bottom: 8), child: Padding(padding: const EdgeInsets.all(10), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Expanded(child: Text(b.title, style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: b.isSpecialTech ? Colors.deepPurple.shade900 : null))), Text('Suma: ${b.total} szt.', style: TextStyle(fontSize: 12, color: Colors.grey.shade700, fontWeight: FontWeight.w600))]),
             const SizedBox(height: 6),
-            _buildDualProgressBar(done: b.done, remaining: b.remaining, height: 28),
+            _buildDualProgressBar(groupTitle: b.title, doneIds: b.doneIds, remainingIds: b.remainingIds, height: 28),
           ])))),
           const SizedBox(height: 12),
-          const Text('2. Modele opraw z legendy (wg typu oprawy)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          const Text('2. Modele opraw z legendy (Q1–Y4)', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           const SizedBox(height: 6),
           ..._modelBuckets.map((m) {
             final breakdownText = m.batteryBreakdown.entries.map((e) => '${e.key}: zrobione ${e.value.done} / zostało ${e.value.remaining}').join('\n');
             return Card(margin: const EdgeInsets.only(bottom: 8), child: Padding(padding: const EdgeInsets.all(10), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Row(children: [
-                Container(width: 48, padding: const EdgeInsets.symmetric(vertical: 4), decoration: BoxDecoration(color: Colors.grey.shade100, borderRadius: BorderRadius.circular(8)), child: Column(children: [
-                  SizedBox(width: 36, height: 20, child: CustomPaint(painter: _StatLegendPainter(m.symbol))),
-                  const SizedBox(height: 2),
-                  Text(m.title, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800)),
-                ])),
+                Container(width: 48, padding: const EdgeInsets.symmetric(vertical: 4), decoration: BoxDecoration(color: Colors.grey.shade100, borderRadius: BorderRadius.circular(8)), child: Column(children: [SizedBox(width: 36, height: 20, child: CustomPaint(painter: _StatLegendPainter(m.symbol))), const SizedBox(height: 2), Text(m.title, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800))])),
                 const SizedBox(width: 10),
                 Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [Text('Model ${m.title}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14)), Text('Razem: ${m.total}', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12))]),
@@ -277,7 +311,7 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
                 ])),
               ]),
               const SizedBox(height: 8),
-              _buildDualProgressBar(done: m.done, remaining: m.remaining, height: 28),
+              _buildDualProgressBar(groupTitle: 'Model ${m.title}', doneIds: m.doneIds, remainingIds: m.remainingIds, height: 28),
               if (breakdownText.isNotEmpty) ...[const SizedBox(height: 5), Text(breakdownText, style: TextStyle(fontSize: 11, color: Colors.blueGrey.shade800))],
             ])));
           }),
@@ -286,7 +320,6 @@ class _StatisticsScreenState extends State<StatisticsScreen> {
     );
   }
 }
-
 class _StatLegendPainter extends CustomPainter {
   final String symbol;
   const _StatLegendPainter(this.symbol);
@@ -319,3 +352,5 @@ class _StatLegendPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _StatLegendPainter oldDelegate) => oldDelegate.symbol != symbol;
 }
+
+String _normStatId(String raw) => raw.trim().toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');

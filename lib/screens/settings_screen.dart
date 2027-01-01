@@ -827,7 +827,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          SizedBox(width: double.infinity, child: FilledButton.icon(style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), backgroundColor: Colors.indigo.shade700), onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const StatisticsScreen())), icon: const Icon(Icons.bar_chart_rounded), label: const Text('STATYSTYKA (postęp wymiany i baterie)', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)))),
+          SizedBox(width: double.infinity, child: FilledButton.icon(style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14), backgroundColor: Colors.indigo.shade700), onPressed: () async { final res = await Navigator.of(context).push<StatMapFilterResult>(MaterialPageRoute(builder: (_) => const StatisticsScreen())); if (res != null && mounted) Navigator.of(context).pop(res); }, icon: const Icon(Icons.bar_chart_rounded), label: const Text('STATYSTYKA (postęp wymiany i baterie)', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)))),
           const SizedBox(height: 8),
           SizedBox(
             width: double.infinity,
@@ -1309,6 +1309,85 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
   }
+
+  Future<void> _showQueueDiagnosticsDialog() async {
+    final rows = await LocalDb.instance.getQueueDiagnostics(limit: 40);
+    if (!mounted) return;
+    final pendingCnt = rows.where((r) => (r['synced'] as int? ?? 0) == 0).length;
+    final errorCnt = rows.where((r) => (r['synced'] as int? ?? 0) == 0 && (r['last_error']?.toString().trim().isNotEmpty ?? false)).length;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Kolejka wysyłania (oczekujące: $pendingCnt, błędy: $errorCnt)', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: rows.isEmpty
+              ? const Text('Brak wpisów w historii kolejki.')
+              : ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: rows.length,
+                  separatorBuilder: (_, __) => const Divider(height: 10),
+                  itemBuilder: (_, i) {
+                    final r = rows[i];
+                    final synced = (r['synced'] as int? ?? 0) == 1;
+                    final idl = (r['idl'] ?? '').toString().trim();
+                    final baseId = (r['base_id'] ?? '').toString().trim();
+                    final actualId = (r['actual_id'] ?? '').toString().trim();
+                    final hasPhoto = (r['photo_local_path'] ?? '').toString().trim().isNotEmpty ||
+                        (r['module_photo_local_path'] ?? '').toString().trim().isNotEmpty;
+                    final attempts = r['attempts'] as int? ?? 0;
+                    final lastErr = (r['last_error'] ?? '').toString().trim();
+                    final verifiedAt = (r['verified_at'] ?? '').toString().trim();
+                    final lastAttempt = (r['last_attempt_at'] ?? '').toString().trim();
+                    final statusLabel = synced
+                        ? 'Wysłano${verifiedAt.isNotEmpty ? " ($verifiedAt)" : ""}'
+                        : (lastErr.isNotEmpty ? 'BŁĄD (prób: $attempts)' : 'Oczekuje (prób: $attempts)');
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              synced ? Icons.check_circle : (lastErr.isNotEmpty ? Icons.error : Icons.schedule),
+                              size: 16,
+                              color: synced ? Colors.green : (lastErr.isNotEmpty ? Colors.red : Colors.amber.shade800),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                '${actualId.isNotEmpty ? actualId : baseId}${idl.isNotEmpty ? " [IDL $idl]" : ""}${hasPhoto ? " + ZDJĘCIE" : ""}',
+                                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+                              ),
+                            ),
+                          ],
+                        ),
+                        Text(statusLabel, style: TextStyle(fontSize: 11, color: synced ? Colors.green.shade800 : (lastErr.isNotEmpty ? Colors.red.shade800 : Colors.grey.shade800))),
+                        if (lastAttempt.isNotEmpty && !synced)
+                          Text('Ostatnia próba: $lastAttempt', style: TextStyle(fontSize: 10, color: Colors.grey.shade600)),
+                        if (lastErr.isNotEmpty)
+                          Text(lastErr, style: const TextStyle(fontSize: 11, color: Colors.red)),
+                      ],
+                    );
+                  },
+                ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              Navigator.of(ctx).pop();
+              await GoogleSyncService.instance.flushOfflineQueue();
+            },
+            child: const Text('Wymuś wysyłkę'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Zamknij'),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _DrivePickerDialog extends StatefulWidget {
@@ -1384,85 +1463,6 @@ class _DrivePickerDialogState extends State<_DrivePickerDialog> {
           child: const Text('Anuluj'),
         ),
       ],
-    );
-  }
-
-  Future<void> _showQueueDiagnosticsDialog() async {
-    final rows = await LocalDb.instance.getQueueDiagnostics(limit: 40);
-    if (!mounted) return;
-    final pendingCnt = rows.where((r) => (r['synced'] as int? ?? 0) == 0).length;
-    final errorCnt = rows.where((r) => (r['synced'] as int? ?? 0) == 0 && (r['last_error']?.toString().trim().isNotEmpty ?? false)).length;
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Kolejka wysyłania (oczekujące: $pendingCnt, błędy: $errorCnt)', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: rows.isEmpty
-              ? const Text('Brak wpisów w historii kolejki.')
-              : ListView.separated(
-                  shrinkWrap: true,
-                  itemCount: rows.length,
-                  separatorBuilder: (_, __) => const Divider(height: 10),
-                  itemBuilder: (_, i) {
-                    final r = rows[i];
-                    final synced = (r['synced'] as int? ?? 0) == 1;
-                    final idl = (r['idl'] ?? '').toString().trim();
-                    final baseId = (r['base_id'] ?? '').toString().trim();
-                    final actualId = (r['actual_id'] ?? '').toString().trim();
-                    final hasPhoto = (r['photo_local_path'] ?? '').toString().trim().isNotEmpty ||
-                        (r['module_photo_local_path'] ?? '').toString().trim().isNotEmpty;
-                    final attempts = r['attempts'] as int? ?? 0;
-                    final lastErr = (r['last_error'] ?? '').toString().trim();
-                    final verifiedAt = (r['verified_at'] ?? '').toString().trim();
-                    final lastAttempt = (r['last_attempt_at'] ?? '').toString().trim();
-                    final statusLabel = synced
-                        ? 'Wysłano${verifiedAt.isNotEmpty ? " ($verifiedAt)" : ""}'
-                        : (lastErr.isNotEmpty ? 'BŁĄD (prób: $attempts)' : 'Oczekuje (prób: $attempts)');
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(
-                              synced ? Icons.check_circle : (lastErr.isNotEmpty ? Icons.error : Icons.schedule),
-                              size: 16,
-                              color: synced ? Colors.green : (lastErr.isNotEmpty ? Colors.red : Colors.amber.shade800),
-                            ),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                '${actualId.isNotEmpty ? actualId : baseId}${idl.isNotEmpty ? " [IDL $idl]" : ""}${hasPhoto ? " + ZDJĘCIE" : ""}',
-                                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
-                              ),
-                            ),
-                          ],
-                        ),
-                        Text(statusLabel, style: TextStyle(fontSize: 11, color: synced ? Colors.green.shade800 : (lastErr.isNotEmpty ? Colors.red.shade800 : Colors.grey.shade800))),
-                        if (lastAttempt.isNotEmpty && !synced)
-                          Text('Ostatnia próba: $lastAttempt', style: TextStyle(fontSize: 10, color: Colors.grey.shade600)),
-                        if (lastErr.isNotEmpty)
-                          Text(lastErr, style: const TextStyle(fontSize: 11, color: Colors.red)),
-                      ],
-                    );
-                  },
-                ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              Navigator.of(ctx).pop();
-              await _syncNow();
-            },
-            child: const Text('Wymuś wysyłkę'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Zamknij'),
-          ),
-        ],
-      ),
     );
   }
 }

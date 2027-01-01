@@ -2815,7 +2815,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           IconButton(
             tooltip: 'Dzienne zestawienie wymiany',
             icon: const Icon(Icons.today_outlined),
-            onPressed: () => StatisticsScreen.showDailySummaryDialog(context),
+            onPressed: () async { final statFilter = await StatisticsScreen.showDailySummaryDialog(context); await _applyStatMapFilter(statFilter); },
           ),
           IconButton(
             tooltip: 'Przybliż',
@@ -2868,8 +2868,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
             tooltip: 'Ustawienia',
             icon: const Icon(Icons.settings),
             onPressed: () async {
-              await Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SettingsScreen()));
+              final statFilter = await Navigator.of(context).push<StatMapFilterResult>(MaterialPageRoute(builder: (_) => const SettingsScreen()));
               await _reloadAll();
+              await _applyStatMapFilter(statFilter);
             },
           ),
         ],
@@ -3488,6 +3489,29 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         ],
       ),
     );
+  }
+
+  Future<void> _applyStatMapFilter(StatMapFilterResult? statFilter) async {
+    if (statFilter == null || statFilter.normIds.isEmpty || !mounted) return;
+    final matchedPins = _dedupPinsForConflict((await LocalDb.instance.getAllPins())
+        .where((p) => statFilter.normIds.contains(IdUtils.normalizeRaw(p.rawId)) || (p.currentId.isNotEmpty && statFilter.normIds.contains(IdUtils.normalizeRaw(p.currentId))))
+        .toList());
+    if (matchedPins.isEmpty || !mounted) return;
+    final first = matchedPins.first;
+    if (_selectedPdf != first.pdfName || _selectedPage != first.pageIndex) {
+      setState(() { _selectedPdf = first.pdfName; _selectedPage = first.pageIndex; });
+      await _loadPdfPageData(first.pdfName, first.pageIndex);
+    }
+    if (!mounted) return;
+    setState(() {
+      _conflictPins = matchedPins;
+      _conflictQueryId = statFilter.title;
+      _conflictIndex = 0;
+      _conflictSheetCount = matchedPins.length;
+      _lastHighlightedPinId = first.id;
+      _lastHighlightedId = first.rawId;
+    });
+    Future.delayed(const Duration(milliseconds: 150), () { if (mounted) _zoomToPin(first); });
   }
 }
 
