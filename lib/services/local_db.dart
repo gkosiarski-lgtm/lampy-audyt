@@ -1288,4 +1288,13 @@ class LocalDb {
     if (localUpdatedAtMs == null) return !dirtyLocal;
     return remoteUpdatedAtMs > localUpdatedAtMs;
   }
+
+  Future<List<Map<String, dynamic>>> getQueueDiagnostics({int limit = 40}) async {
+    final db = await database;
+    return await db.query(
+      'sync_queue',
+      orderBy: 'synced ASC, id DESC',
+      limit: limit,
+    );
+  }
 }

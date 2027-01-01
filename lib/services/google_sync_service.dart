@@ -1587,17 +1587,22 @@ class GoogleSyncService {
     final run = _flushChain.then((_) async {
       try {
         String lastMsg = 'Wszystkie dane są już zsynchronizowane.';
+        bool pulledSheetThisRun = false;
         while (true) {
-          // KOLEJKA 1 (wysoki priorytet): dane tekstowe -> Google Sheets + pobranie zmian z bazy
+          // KOLEJKA 1 (wysoki priorytet): dane tekstowe -> Google Sheets + jednorazowe pobranie zmian z bazy
+          if (_textPriorityPending) pulledSheetThisRun = false;
           _textPriorityPending = false;
           _abortPhotoUpload = false;
           _photosDeferred = false;
           activity.value = 'Wysyłanie danych…';
           lastMsg = await _flushOfflineQueueInternal(withPhotos: false);
 
-          // Po wysłaniu danych tekstowych od razu pobieramy zmiany z bazy
-          activity.value = 'Pobieranie zmian z bazy…';
-          await pullSheetStateToLocal();
+          // Pobieramy arkusz tylko raz w jednym cyklu synchronizacji (unikamy podwójnego pobierania po zdjęciach)
+          if (!pulledSheetThisRun) {
+            activity.value = 'Pobieranie zmian z bazy…';
+            await pullSheetStateToLocal();
+            pulledSheetThisRun = true;
+          }
 
           // Jeśli w międzyczasie użytkownik zapisał nowe dane tekstowe — ponawiamy Kolejkę 1
           if (_textPriorityPending) {
