@@ -70,6 +70,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
   String? _diagInfo;
   String? _pendingRelocateBaseId;
   LampPin? _pendingRelocatePin;
+  ({String bannerText, List<LampPin> candidates, LampStatus targetStatus, List<LampStatus> remainingRows, bool isSingleLampMultiView})? _pendingMapPinPick;
   String? _pendingNewLampIdToPlace;
   ({double x, double y, int pageIndex, double pageW, double pageH, String id, bool asNew})? _pendingAddSpot;
   ({double x, double y, int pageIndex, double pageW, double pageH, String id, bool asNew})? _peekAddDraft;
@@ -511,6 +512,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
   }
 
   Future<void> _reloadAll() async {
+    final Matrix4? savedMatrix = _pdfController.isReady ? _pdfController.value.clone() : null;
     await LocalDb.instance.ensurePinsFromStatuses();
     final prefs = await SharedPreferences.getInstance();
     final diagPref = prefs.getBool('diag_coords_enabled') ?? false;
@@ -609,6 +611,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       _pinStatusCache = pinCacheNext;
       _pendingSyncCount = pending;
     });
+    if (savedMatrix != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _pdfController.isReady) {
+          _pdfController.value = savedMatrix;
+        }
+      });
+    }
   }
 
   Future<void> _loadPdfPageData(String pdfName, int pageIndex) async {
@@ -1059,6 +1068,15 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       return;
     }
 
+    final hitStatus = _resolveStatusForPin(hitPin);
+    final hitNorm = IdUtils.normalizeRaw(hitPin.rawId);
+    final hitUniquePins = hitNorm.isEmpty
+        ? const <LampPin>[]
+        : _dedupPinsForConflict((await LocalDb.instance.getAllPins())
+            .where((p) => IdUtils.normalizeRaw(p.rawId) == hitNorm || IdUtils.normalizeRaw(p.currentId) == hitNorm)
+            .toList());
+    final bool hasMultipleViewsOnPlan = hitUniquePins.length > 1 || (hitStatus?.coordsRaw ?? '').contains(';');
+
     if (!mounted) return;
       final action = await showModalBottomSheet<String>(
         context: context,
@@ -1072,6 +1090,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
                 subtitle: Text('Oznacz ${hitPin.displayId} jako skreśloną na planie'),
                 onTap: () => Navigator.of(ctx).pop('strike'),
               ),
+              if (hasMultipleViewsOnPlan)
+                ListTile(
+                  leading: const Icon(Icons.layers_clear, color: Colors.deepOrange),
+                  title: const Text('Usuń tylko ten rzut z planu (zachowaj wiersz)'),
+                  subtitle: Text('Usuwa wyłącznie ten wskazany rzut ${hitPin.displayId} z mapy i arkusza, pozostawiając drugi rzut i dane w bazie'),
+                  onTap: () => Navigator.of(ctx).pop('delete_manual'),
+                ),
               ListTile(
                 leading: const Icon(Icons.delete_forever, color: Colors.red),
                 title: const Text('Usuń z mapy, bazy i wyczyść wiersz (z zachowaniem IDL)'),
@@ -1567,7 +1592,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           oldPin.centerX,
           oldPin.centerY,
         );
-        pickedCoords = GoogleSyncService.mergeCoordEntries(withoutMovedSpot, newSpotCoord);
+        final hasOtherViews = existingOldSt.coordsRaw.contains(';');
+        pickedCoords = hasOtherViews ? GoogleSyncService.mergeCoordEntries(withoutMovedSpot, newSpotCoord) : newSpotCoord;
       }
       await _openLampActionSheet(
         newPin,
@@ -1581,6 +1607,72 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     }
 
     final closestPin = _hitTestPin(tapX, tapY);
+    if (_pendingMapPinPick != null && closestPin != null) {
+      final pickState = _pendingMapPinPick!;
+      final isCandidate = pickState.candidates.any((c) => _isSamePin(c, closestPin));
+      if (!isCandidate) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Dotknij jedną z podświetlonych ramek duplikatu (użyj strzałek < >).')),
+        );
+        return;
+      }
+      String entryStr(LampPin p) => GoogleSyncService.formatShortCoordEntry(p.pdfName, p.centerX, p.centerY);
+      if (pickState.isSingleLampMultiView) {
+        final ordered = [closestPin, ...pickState.candidates.where((c) => !_isSamePin(c, closestPin))];
+        await LocalDb.instance.saveFieldDecision(pickState.targetStatus, ordered, ordered.map(entryStr).join(';'));
+        if (!mounted) return;
+        setState(() {
+          _pendingMapPinPick = null;
+          _conflictPins = const [];
+        });
+        await _reloadAll();
+        GoogleSyncService.instance.flushOfflineQueue().then((_) { if (mounted) _reloadAll(); });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Przypisano główny rzut dla IDL ${pickState.targetStatus.idl}.')),
+        );
+        return;
+      } else {
+        await LocalDb.instance.saveFieldDecision(pickState.targetStatus, [closestPin], entryStr(closestPin));
+        final nextFree = pickState.candidates.where((c) => !_isSamePin(c, closestPin)).toList();
+        if (pickState.remainingRows.isNotEmpty && nextFree.isNotEmpty) {
+          final nextRow = pickState.remainingRows.first;
+          final nextPin = nextFree.first;
+          if (_selectedPdf != nextPin.pdfName || _selectedPage != nextPin.pageIndex) {
+            setState(() { _selectedPdf = nextPin.pdfName; _selectedPage = nextPin.pageIndex; });
+            await _loadPdfPageData(nextPin.pdfName, nextPin.pageIndex);
+          }
+          if (!mounted) return;
+          setState(() {
+            _conflictPins = nextFree;
+            _conflictIndex = 0;
+            _pendingMapPinPick = (
+              bannerText: 'Przełączaj strzałkami < > i dotknij na planie oprawę dla IDL ${nextRow.idl}',
+              candidates: nextFree,
+              targetStatus: nextRow,
+              remainingRows: pickState.remainingRows.skip(1).toList(),
+              isSingleLampMultiView: false,
+            );
+          });
+          WidgetsBinding.instance.addPostFrameCallback((_) { if (mounted) _zoomToPin(nextPin); });
+          return;
+        }
+        for (var i = 0; i < nextFree.length; i++) {
+          final blank = LampStatus(idl: 'TMP-DUP-${DateTime.now().microsecondsSinceEpoch}-$i', baseId: pickState.targetStatus.baseId);
+          await LocalDb.instance.saveFieldDecision(blank, [nextFree[i]], entryStr(nextFree[i]));
+        }
+        if (!mounted) return;
+        setState(() {
+          _pendingMapPinPick = null;
+          _conflictPins = const [];
+        });
+        await _reloadAll();
+        GoogleSyncService.instance.flushOfflineQueue().then((_) { if (mounted) _reloadAll(); });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Rozdzielono osobne oprawy na planie.')),
+        );
+        return;
+      }
+    }
     if (closestPin != null) {
       final idxInConflict = _conflictPins.indexWhere((p) => _isSamePin(p, closestPin));
       setState(() {
@@ -1998,29 +2090,55 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           await LocalDb.instance.queueClearRow(other);
         }
       }
-      await LocalDb.instance.saveFieldDecision(
-          keep, fields, fields.map(entry).join(';'));
+      final firstPin = fields.first;
+      if (_selectedPdf != firstPin.pdfName || _selectedPage != firstPin.pageIndex) {
+        setState(() { _selectedPdf = firstPin.pdfName; _selectedPage = firstPin.pageIndex; });
+        await _loadPdfPageData(firstPin.pdfName, firstPin.pageIndex);
+      }
+      if (!mounted) return true;
+      setState(() {
+        _conflictPins = fields;
+        _conflictQueryId = effectiveRaw;
+        _conflictIndex = 0;
+        _conflictSheetCount = rows.length;
+        _pendingMapPinPick = (
+          bannerText: 'Przełączaj strzałkami < > i dotknij na planie główny rzut dla ${info(keep)}',
+          candidates: fields,
+          targetStatus: keep,
+          remainingRows: const [],
+          isSingleLampMultiView: true,
+        );
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _zoomToPin(firstPin);
+      });
+      return true;
     } else {
       if (rows.length > fields.length) return true;
-      final free = [...fields];
-      final assigned = <LampStatus, LampPin>{};
-      for (final s in rows) {
-        final picked = await _pick<LampPin>(
-          'Gdzie są dane ${info(s)}?', '', {for (final p in free) place(p): p});
-        if (picked == null) return true;
-        assigned[s] = picked;
-        free.remove(picked);
+      final firstRow = rows.first;
+      final firstPin = fields.first;
+      if (_selectedPdf != firstPin.pdfName || _selectedPage != firstPin.pageIndex) {
+        setState(() { _selectedPdf = firstPin.pdfName; _selectedPage = firstPin.pageIndex; });
+        await _loadPdfPageData(firstPin.pdfName, firstPin.pageIndex);
       }
-      for (final e in assigned.entries) {
-        await LocalDb.instance.saveFieldDecision(e.key, [e.value], entry(e.value));
-      }
-      for (var i = 0; i < free.length; i++) {
-        final blank = LampStatus(
-          idl: 'TMP-DUP-${DateTime.now().microsecondsSinceEpoch}-$i',
-          baseId: rows.first.baseId,
+      if (!mounted) return true;
+      setState(() {
+        _conflictPins = fields;
+        _conflictQueryId = effectiveRaw;
+        _conflictIndex = 0;
+        _conflictSheetCount = rows.length;
+        _pendingMapPinPick = (
+          bannerText: 'Przełączaj strzałkami < > i dotknij na planie oprawę dla ${info(firstRow)}',
+          candidates: fields,
+          targetStatus: firstRow,
+          remainingRows: rows.skip(1).toList(),
+          isSingleLampMultiView: false,
         );
-        await LocalDb.instance.saveFieldDecision(blank, [free[i]], entry(free[i]));
-      }
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _zoomToPin(firstPin);
+      });
+      return true;
     }
 
     if (mounted) setState(() => _conflictPins = const []);
@@ -2119,11 +2237,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       );
       final allMatchingPinsCount = dupNumber.isEmpty
           ? 0
-          : (await LocalDb.instance.getAllPins())
+          : _dedupPinsForConflict((await LocalDb.instance.getAllPins())
               .where((p) =>
                   IdUtils.normalizeRaw(p.rawId) == dupNumber ||
                   (p.currentId.isNotEmpty && IdUtils.normalizeRaw(p.currentId) == dupNumber))
-              .length;
+              .toList()).length;
       final allMatchingRowsCount = dupNumber.isEmpty
           ? 0
           : _statuses.values
@@ -2192,6 +2310,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
       }
 
       if (res?.requestRelocateOnMap == true) {
+        final Matrix4? relocMatrix = _pdfController.isReady ? _pdfController.value.clone() : null;
         final targetId = IdUtils.formatMacId(activePin.rawId, mask: _lampMask);
         if (!mounted) return;
         setState(() {
@@ -2200,6 +2319,11 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           _pendingNewLampIdToPlace = null;
         });
 
+        if (relocMatrix != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _pdfController.isReady) _pdfController.value = relocMatrix;
+          });
+        }
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Dotknij na planie nowe miejsce dla $targetId')),
         );
@@ -3133,6 +3257,28 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
               ),
             ),
 
+          if (_pendingMapPinPick != null)
+            Container(
+              width: double.infinity,
+              color: Colors.indigo.shade800,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              child: Row(
+                children: [
+                  const Icon(Icons.touch_app, color: Colors.white, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _pendingMapPinPick!.bannerText,
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close, color: Colors.white, size: 18),
+                    onPressed: () => setState(() { _pendingMapPinPick = null; _conflictPins = const []; }),
+                  ),
+                ],
+              ),
+            ),
           if (_pendingRelocateBaseId != null)
             Container(
               width: double.infinity,
@@ -3144,7 +3290,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Dotknij nowe miejsce dla oprawy $_pendingRelocateBaseId (stare zostanie skreślone)',
+                      'Dotknij nowe miejsce dla oprawy $_pendingRelocateBaseId (ramka zostanie przesunięta w nowe miejsce)',
                       style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
                     ),
                   ),
